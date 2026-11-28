@@ -1,0 +1,534 @@
+package com.example.domain
+
+import com.example.model.AiDifficulty
+import com.example.model.BUILD_COST_CITY
+import com.example.model.BUILD_COST_DEV
+import com.example.model.BUILD_COST_ROAD
+import com.example.model.BUILD_COST_SETTLEMENT
+import com.example.model.Building
+import com.example.model.BuildingType
+import com.example.model.DevCardType
+import com.example.model.EdgeTerrain
+import com.example.model.GameBoard
+import com.example.model.HarborType
+import com.example.model.KnightPiece
+import com.example.model.PIPS
+import com.example.model.PlayerState
+import com.example.model.ResourceType
+import com.example.model.SeafarersScenario
+import com.example.model.ShipPiece
+import com.example.model.TerrainType
+import kotlin.random.Random
+
+object CatanRulesEngine {
+
+    fun createDevDeck(random: Random = Random.Default): List<DevCardType> {
+        val deck = mutableListOf<DevCardType>()
+        repeat(14) { deck.add(DevCardType.KNIGHT) }
+        repeat(5) { deck.add(DevCardType.VP) }
+        repeat(2) { deck.add(DevCardType.ROAD_BUILDING) }
+        repeat(2) { deck.add(DevCardType.YEAR_OF_PLENTY) }
+        repeat(2) { deck.add(DevCardType.MONOPOLY) }
+        return deck.shuffled(random)
+    }
+
+    fun canAfford(player: PlayerState, cost: Map<ResourceType, Int>): Boolean {
+        return cost.all { (res, needed) -> (player.res[res] ?: 0) >= needed }
+    }
+
+    fun spendResources(
+        resMap: Map<ResourceType, Int>,
+        cost: Map<ResourceType, Int>
+    ): Map<ResourceType, Int> {
+        val mutable = resMap.toMutableMap()
+        cost.forEach { (r, n) ->
+            mutable[r] = ((mutable[r] ?: 0) - n).coerceAtLeast(0)
+        }
+        return mutable
+    }
+
+    fun getPlayerPorts(
+        pid: Int,
+        board: GameBoard,
+        buildings: Map<Int, Building>
+    ): Set<HarborType> {
+        val ports = mutableSetOf<HarborType>()
+        buildings.forEach { (vid, b) ->
+            if (b.owner == pid) {
+                board.vertices.getOrNull(vid)?.port?.let { ports.add(it) }
+            }
+        }
+        return ports
+    }
+
+    fun getTradeRate(
+        pid: Int,
+        res: ResourceType,
+        board: GameBoard,
+        buildings: Map<Int, Building>
+    ): Int {
+        val ports = getPlayerPorts(pid, board, buildings)
+        if (ports.any { it.resource == res }) return 2
+        if (ports.contains(HarborType.ANY)) return 3
+        return 4
+    }
+
+    fun getValidSettlementVertices(
+        pid: Int,
+        isSetup: Boolean,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        roads: Map<Int, Int>,
+        ships: Map<Int, ShipPiece> = emptyMap(),
+        knights: Map<Int, KnightPiece> = emptyMap()
+    ): List<Int> {
+        return board.vertices.filter { v ->
+            if (!v.hexes.any { hid -> board.hexes[hid].isVisibleLand }) return@filter false
+            if (buildings.containsKey(v.id) || knights.containsKey(v.id)) return@filter false
+            if (v.neighbors.any { nid -> buildings.containsKey(nid) }) return@filter false
+            if (isSetup) {
+                if (board.expansionMode.hasSeafarers) {
+                    when (board.seafarersScenario) {
+                        SeafarersScenario.NEW_SHORES,
+                        SeafarersScenario.FORGOTTEN_TRIBE -> {
+                            return@filter v.hexes.any { hid ->
+                                val h = board.hexes[hid]
+                                h.isVisibleLand && h.islandId == 1
+                            }
+                        }
+                        SeafarersScenario.THROUGH_THE_DESERT -> {
+                            val touchesHomeland = v.hexes.any { hid ->
+                                val h = board.hexes[hid]
+                                h.isVisibleLand && h.islandId == 1
+                            }
+                            val touchesBeyondDesert = v.hexes.any { hid ->
+                                board.hexes[hid].islandId == 2
+                            }
+                            return@filter touchesHomeland && !touchesBeyondDesert
+                        }
+                        else -> {}
+                    }
+                }
+                return@filter true
+            }
+            v.edges.any { eid -> roads[eid] == pid || ships[eid]?.owner == pid }
+        }.map { it.id }
+    }
+
+    fun getValidRoadEdges(
+        pid: Int,
+        anchorVertex: Int?,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        roads: Map<Int, Int>,
+        ships: Map<Int, ShipPiece> = emptyMap(),
+        knights: Map<Int, KnightPiece> = emptyMap()
+    ): List<Int> {
+        return board.edges.filter { e ->
+            if (e.edgeTerrain == EdgeTerrain.SEA) return@filter false
+            if (roads.containsKey(e.id) || ships.containsKey(e.id)) return@filter false
+            if (anchorVertex != null) {
+                return@filter e.v1 == anchorVertex || e.v2 == anchorVertex
+            }
+            listOf(e.v1, e.v2).any { vid ->
+                val b = buildings[vid]
+                if (b != null && b.owner == pid) return@any true
+                if (b != null && b.owner != pid) return@any false // Blocked by opponent settlement
+                val k = knights[vid]
+                if (k != null && k.owner != pid) return@any false // Blocked by opponent knight
+                board.vertices[vid].edges.any { eid -> roads[eid] == pid }
+            }
+        }.map { it.id }
+    }
+
+    fun getValidCityVertices(
+        pid: Int,
+        buildings: Map<Int, Building>
+    ): List<Int> {
+        return buildings.entries
+            .filter { (_, b) -> b.owner == pid && b.type == BuildingType.SETTLEMENT }
+            .map { it.key }
+    }
+
+    // Exact DFS Longest Road respecting enemy settlement splits, returning the ordered edge IDs
+    fun computeLongestRoadPath(
+        pid: Int,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        roads: Map<Int, Int>
+    ): List<Int> {
+        data class AdjEdge(val to: Int, val eid: Int)
+        val adj = mutableMapOf<Int, MutableList<AdjEdge>>()
+        roads.forEach { (eid, owner) ->
+            if (owner == pid) {
+                val e = board.edges[eid]
+                adj.getOrPut(e.v1) { mutableListOf() }.add(AdjEdge(e.v2, eid))
+                adj.getOrPut(e.v2) { mutableListOf() }.add(AdjEdge(e.v1, eid))
+            }
+        }
+        var bestPath = emptyList<Int>()
+        val used = mutableSetOf<Int>()
+        val currentPath = mutableListOf<Int>()
+
+        fun dfs(v: Int) {
+            if (currentPath.size > bestPath.size) {
+                bestPath = currentPath.toList()
+            }
+            val nexts = adj[v] ?: emptyList()
+            for (edge in nexts) {
+                if (used.contains(edge.eid)) continue
+                used.add(edge.eid)
+                currentPath.add(edge.eid)
+                val blocker = buildings[edge.to]?.let { it.owner != pid } ?: false
+                if (blocker) {
+                    if (currentPath.size > bestPath.size) {
+                        bestPath = currentPath.toList()
+                    }
+                } else {
+                    dfs(edge.to)
+                }
+                currentPath.removeAt(currentPath.lastIndex)
+                used.remove(edge.eid)
+            }
+        }
+
+        for (startV in adj.keys) {
+            dfs(startV)
+        }
+        return bestPath
+    }
+
+    fun computeLongestRoad(
+        pid: Int,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        roads: Map<Int, Int>
+    ): Int {
+        return computeLongestRoadPath(pid, board, buildings, roads).size
+    }
+
+    fun calcVP(
+        pid: Int,
+        includeSecret: Boolean,
+        players: List<PlayerState>,
+        buildings: Map<Int, Building>,
+        longestRoadOwner: Int?,
+        largestArmyOwner: Int?
+    ): Int {
+        var vp = 0
+        buildings.values.forEach { b ->
+            if (b.owner == pid) {
+                vp += if (b.type == BuildingType.CITY) 2 else 1
+            }
+        }
+        if (longestRoadOwner == pid) vp += 2
+        if (largestArmyOwner == pid) vp += 2
+        if (includeSecret) {
+            val p = players.getOrNull(pid)
+            if (p != null) {
+                vp += (p.dev + p.newDev).count { it == DevCardType.VP }
+            }
+        }
+        return vp
+    }
+
+    fun getStealTargets(
+        hexId: Int,
+        thiefId: Int,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        players: List<PlayerState>
+    ): List<Int> {
+        val set = linkedSetOf<Int>()
+        board.hexes[hexId].vertices.forEach { vid ->
+            val b = buildings[vid]
+            if (b != null && b.owner != thiefId && players[b.owner].totalCards > 0) {
+                set.add(b.owner)
+            }
+        }
+        return set.toList()
+    }
+
+    fun scoreVertex(
+        vid: Int,
+        board: GameBoard
+    ): Float {
+        val v = board.vertices[vid]
+        var score = 0f
+        val seenRes = mutableSetOf<ResourceType>()
+        v.hexes.forEach { hid ->
+            val h = board.hexes[hid]
+            if (h.isFog) return@forEach
+            val res = h.terrain.resource
+            val num = h.number
+            if (h.terrain == TerrainType.GOLD && num != null) {
+                val p = PIPS[num] ?: 0
+                score += p * 4.4f + 4.0f
+            } else if (res != null && num != null) {
+                val p = PIPS[num] ?: 0
+                score += p * 3.2f
+                if (seenRes.add(res)) {
+                    score += 2.8f
+                }
+                if (res == ResourceType.GRAIN || res == ResourceType.ORE) {
+                    score += p * 0.4f
+                }
+            }
+        }
+        when (v.port) {
+            HarborType.ANY -> score += 3.2f
+            null -> {}
+            else -> score += 2.6f
+        }
+        return score + Random.nextFloat() * 0.6f
+    }
+
+    fun chooseAIRobberHex(
+        aiId: Int,
+        robberHex: Int,
+        vpTarget: Int,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        players: List<PlayerState>,
+        longestRoadOwner: Int?,
+        largestArmyOwner: Int?
+    ): Int {
+        val landHexes = board.hexes.filter { it.isVisibleLand && it.id != robberHex }
+        if (landHexes.isEmpty()) return robberHex
+        var bestId = landHexes.first().id
+        var bestScore = -999f
+        landHexes.forEach { h ->
+            var sc = (PIPS[h.number] ?: 0) * if (h.terrain == TerrainType.GOLD) 2.2f else 1.4f
+            h.vertices.forEach { vid ->
+                val b = buildings[vid] ?: return@forEach
+                if (b.owner == aiId) {
+                    sc -= 22f
+                } else {
+                    val mult = if (b.type == BuildingType.CITY) 2f else 1f
+                    val ownerVp = calcVP(b.owner, false, players, buildings, longestRoadOwner, largestArmyOwner)
+                    val vpBonus = if (ownerVp >= vpTarget - 3) 6f else 0f
+                    val cardBonus = if (players[b.owner].totalCards > 0) 4f else 0f
+                    sc += (8f + vpBonus) * mult + cardBonus
+                }
+            }
+            if (sc > bestScore) {
+                bestScore = sc
+                bestId = h.id
+            }
+        }
+        return bestId
+    }
+
+    /**
+     * Evaluates a custom trade offer (any resource amounts offered vs requested) against AI players.
+     *
+     * @param giveMap Resources and quantities offered by the human player.
+     * @param getMap Resources and quantities requested from the AI.
+     * @param candidates List of AI PlayerStates to consider (all AI or a targeted AI).
+     * @return Pair of (Accepting AI PlayerState?, Rejection Reason if null).
+     */
+    fun evaluateAiTradePartner(
+        giveMap: Map<ResourceType, Int>,
+        getMap: Map<ResourceType, Int>,
+        candidates: List<PlayerState>,
+        difficulty: AiDifficulty = AiDifficulty.MEDIUM
+    ): Pair<PlayerState?, String> {
+        val activeGives = giveMap.filterValues { it > 0 }
+        val activeGets = getMap.filterValues { it > 0 }
+
+        if (activeGives.isEmpty() || activeGets.isEmpty()) {
+            return null to "Select at least 1 resource to give and 1 to receive."
+        }
+        if (activeGives.keys.intersect(activeGets.keys).isNotEmpty()) {
+            return null to "Cannot offer and request the same resource type in one trade."
+        }
+
+        // Filter AI candidates that actually possess all the requested resource amounts
+        val capableCandidates = candidates.filter { ai ->
+            activeGets.all { (res, qty) -> (ai.res[res] ?: 0) >= qty }
+        }
+
+        if (capableCandidates.isEmpty()) {
+            val targetLabel = if (candidates.size == 1) candidates.first().name else "No AI opponent"
+            return null to "$targetLabel currently holds enough of the requested resources."
+        }
+
+        val minUtility = when (difficulty) {
+            AiDifficulty.EASY -> -0.55f
+            AiDifficulty.MEDIUM -> -0.05f
+            AiDifficulty.HARD -> 0.20f
+            AiDifficulty.MASTER -> 0.40f
+        }
+
+        var bestPartner: PlayerState? = null
+        var bestUtility = Float.NEGATIVE_INFINITY
+
+        for (ai in capableCandidates) {
+            var utility = 0f
+
+            // Value of resources the AI receives from the human player
+            activeGives.forEach { (res, qty) ->
+                val currentHeld = ai.res[res] ?: 0
+                for (i in 0 until qty) {
+                    val heldAfter = currentHeld + i
+                    val cardVal = when {
+                        heldAfter == 0 -> 1.45f // AI needs this missing resource
+                        heldAfter == 1 -> 1.15f // Useful second copy
+                        heldAfter == 2 -> 0.90f
+                        else -> 0.70f
+                    }
+                    utility += cardVal
+                }
+            }
+
+            // Cost of resources the AI gives up to the human player
+            activeGets.forEach { (res, qty) ->
+                val currentHeld = ai.res[res] ?: 0
+                for (i in 0 until qty) {
+                    val remainingBeforeGive = currentHeld - i
+                    val cardCost = when {
+                        remainingBeforeGive >= 3 -> 0.85f // AI has high surplus
+                        remainingBeforeGive == 2 -> 1.05f // AI has a spare copy
+                        else -> 1.55f // AI is giving away its last copy of this resource
+                    }
+                    utility -= cardCost
+                }
+            }
+
+            if (utility >= minUtility && utility > bestUtility) {
+                bestUtility = utility
+                bestPartner = ai
+            }
+        }
+
+        return if (bestPartner != null) {
+            bestPartner to ""
+        } else {
+            val who = if (candidates.size == 1) candidates.first().name else "The AI opponents"
+            null to "$who declined — try offering more resources or requesting a resource they have in surplus."
+        }
+    }
+
+    fun formatResourceBundle(bundle: Map<ResourceType, Int>): String {
+        return bundle.entries
+            .filter { it.value > 0 }
+            .joinToString(", ") { (res, qty) -> "$qty ${res.displayName}" }
+    }
+
+    /**
+     * Determines if an AI on its turn has a strategic trade it wants to offer to the entire table.
+     * It looks at the AI's closest build target (City, Settlement, Dev Card, or Road) where the AI
+     * is missing 1–2 cards and holds a surplus resource it can offer to the table at a better rate
+     * than a 4:1 bank trade.
+     *
+     * @return Pair(proposerOffersMap, proposerRequestsMap) or null if no trade is needed/possible.
+     */
+    fun computeAiTurnTableOffer(
+        ai: PlayerState,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        roads: Map<Int, Int>,
+        devDeckNotEmpty: Boolean
+    ): Pair<Map<ResourceType, Int>, Map<ResourceType, Int>>? {
+        if (ai.totalCards < 2) return null
+
+        val candidateTargets = buildList<Map<ResourceType, Int>> {
+            if (ai.citiesLeft > 0 && getValidCityVertices(ai.id, buildings).isNotEmpty()) {
+                add(BUILD_COST_CITY)
+            }
+            if (ai.settlementsLeft > 0 && getValidSettlementVertices(ai.id, false, board, buildings, roads).isNotEmpty()) {
+                add(BUILD_COST_SETTLEMENT)
+            }
+            if (devDeckNotEmpty) {
+                add(BUILD_COST_DEV)
+            }
+            if (ai.roadsLeft > 0 && getValidRoadEdges(ai.id, null, board, buildings, roads).isNotEmpty()) {
+                add(BUILD_COST_ROAD)
+            }
+        }
+
+        for (cost in candidateTargets) {
+            // Skip if AI can already afford this target outright
+            if (canAfford(ai, cost)) continue
+
+            val missing = mutableMapOf<ResourceType, Int>()
+            cost.forEach { (r, needed) ->
+                val have = ai.res[r] ?: 0
+                if (have < needed) {
+                    missing[r] = needed - have
+                }
+            }
+            val totalMissing = missing.values.sum()
+            if (totalMissing !in 1..2) continue
+
+            val reqRes = missing.entries.first().key
+            val reqQty = 1
+
+            // Find a resource the AI has in surplus above what this target cost requires
+            val surplusEntry = ResourceType.entries
+                .filter { it != reqRes }
+                .map { r ->
+                    val have = ai.res[r] ?: 0
+                    val reserve = cost[r] ?: 0
+                    r to (have - reserve)
+                }
+                .filter { (_, spare) -> spare >= 1 }
+                .maxByOrNull { (_, spare) -> spare }
+
+            if (surplusEntry != null) {
+                val (offerRes, spareCount) = surplusEntry
+                val offerQty = if (spareCount >= 3) 2 else 1
+                return mapOf(offerRes to offerQty) to mapOf(reqRes to reqQty)
+            }
+        }
+
+        // Fallback: if AI has >= 5 cards and at least 3 of a single resource, offer 1-2 of that surplus for a missing resource
+        val heavySurplus = ResourceType.entries
+            .filter { (ai.res[it] ?: 0) >= 3 }
+            .maxByOrNull { ai.res[it] ?: 0 }
+        val scarceRes = ResourceType.entries
+            .filter { it != heavySurplus && (ai.res[it] ?: 0) == 0 }
+            .firstOrNull()
+        if (heavySurplus != null && scarceRes != null) {
+            return mapOf(heavySurplus to 1) to mapOf(scarceRes to 1)
+        }
+
+        return null
+    }
+
+    /**
+     * Evaluates whether another AI at the table wants to accept the active AI's open table broadcast offer.
+     * Respects victory point threat blocking (won't trade with a proposer within 2 VP of winning).
+     */
+    fun evaluateOtherAiTableAcceptance(
+        proposerId: Int,
+        proposerOffers: Map<ResourceType, Int>,
+        proposerRequests: Map<ResourceType, Int>,
+        players: List<PlayerState>,
+        buildings: Map<Int, Building>,
+        longestRoadOwner: Int?,
+        largestArmyOwner: Int?,
+        vpTarget: Int,
+        difficulty: AiDifficulty = AiDifficulty.MEDIUM
+    ): PlayerState? {
+        val proposerVp = calcVP(proposerId, false, players, buildings, longestRoadOwner, largestArmyOwner)
+        val embargoMargin = when (difficulty) {
+            AiDifficulty.EASY -> 0
+            AiDifficulty.MEDIUM -> 2
+            AiDifficulty.HARD -> 2
+            AiDifficulty.MASTER -> 3
+        }
+        if (proposerVp >= vpTarget - embargoMargin) return null
+
+        val otherAis = players.filter { !it.isHuman && it.id != proposerId }
+        val (partner, _) = evaluateAiTradePartner(
+            giveMap = proposerOffers,
+            getMap = proposerRequests,
+            candidates = otherAis,
+            difficulty = difficulty
+        )
+        return partner
+    }
+}
+
+
