@@ -2,7 +2,9 @@ package com.example.ui.components
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -18,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -29,19 +32,29 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionRulesEngine
 import com.example.model.BoardPieceAnim
@@ -77,6 +90,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 data class BoardViewportTransform(
@@ -129,6 +143,7 @@ fun HexBoardCanvas(
     localSeatId: Int = 0,
     uiMode: UiMode = UiMode.IDLE,
     setupLastSettlement: Int? = null,
+    setupRouteIsShip: Boolean = false,
     roads: Map<Int, Int> = emptyMap(),
     buildings: Map<Int, Building> = emptyMap(),
     ships: Map<Int, ShipPiece> = emptyMap(),
@@ -160,30 +175,6 @@ fun HexBoardCanvas(
     onEdgeTap: ((Int) -> Unit)? = null,
     onHexTap: ((Int) -> Unit)? = null
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "board_pulse")
-    val pulseProgress by infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(720, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "target_pulse"
-    )
-
-    // Smooth 60fps clock driven ONLY while a physical tabletop piece drop/glide/flip is active
-    var animClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(pieceAnims) {
-        if (pieceAnims.isEmpty()) return@LaunchedEffect
-        val endMs = pieceAnims.maxOf { it.createdAtMs + it.durationMs + 60L }
-        while (System.currentTimeMillis() < endMs) {
-            withFrameMillis {
-                animClockMs = System.currentTimeMillis()
-            }
-        }
-        animClockMs = System.currentTimeMillis()
-    }
-
     val bMinX = board.minX
     val bMinY = board.minY
     val bWUnits = (board.maxX - board.minX).coerceAtLeast(1f)
@@ -229,56 +220,69 @@ fun HexBoardCanvas(
         }
     }
 
-    val validEdges = remember(
-        board, uiMode, currentPlayer, setupLastSettlement, buildings, roads, ships, knights, pirateHex, selectedMoveShipEdge, turnNumber
+    val routeEdgesInfo = remember(
+        board, uiMode, currentPlayer, setupLastSettlement, setupRouteIsShip, players, buildings, roads, ships, knights, pirateHex, selectedMoveShipEdge, turnNumber
     ) {
-        if (isPreview) emptyList()
+        if (isPreview) emptyList<Int>() to false
         else when (uiMode) {
             UiMode.SETUP_ROAD -> {
                 val roadE = CatanRulesEngine.getValidRoadEdges(
                     currentPlayer, setupLastSettlement, board, buildings, roads, ships, knights
                 )
-                val shipE = if (board.expansionMode.hasSeafarers) {
+                val shipsLeft = players.getOrNull(currentPlayer)?.shipsLeft ?: 0
+                val shipE = if (board.expansionMode.hasSeafarers && shipsLeft > 0) {
                     ExpansionRulesEngine.getValidShipEdges(
                         currentPlayer, setupLastSettlement, board, buildings, roads, ships, knights, pirateHex
                     )
                 } else emptyList()
-                (roadE + shipE).distinct()
+                val shipMode = when {
+                    shipE.isNotEmpty() && (setupRouteIsShip || roadE.isEmpty()) -> true
+                    else -> false
+                }
+                (if (shipMode) shipE else roadE) to shipMode
             }
             UiMode.BUILD_ROAD -> CatanRulesEngine.getValidRoadEdges(
                 currentPlayer, null, board, buildings, roads, ships, knights
-            )
+            ) to false
             UiMode.FREE_ROAD -> {
                 val roadE = CatanRulesEngine.getValidRoadEdges(
                     currentPlayer, null, board, buildings, roads, ships, knights
                 )
-                val shipE = if (board.expansionMode.hasSeafarers) {
+                val shipsLeft = players.getOrNull(currentPlayer)?.shipsLeft ?: 0
+                val shipE = if (board.expansionMode.hasSeafarers && shipsLeft > 0) {
                     ExpansionRulesEngine.getValidShipEdges(
                         currentPlayer, null, board, buildings, roads, ships, knights, pirateHex
                     )
                 } else emptyList()
-                (roadE + shipE).distinct()
+                val shipMode = when {
+                    shipE.isNotEmpty() && (setupRouteIsShip || roadE.isEmpty()) -> true
+                    else -> false
+                }
+                (if (shipMode) shipE else roadE) to shipMode
             }
             UiMode.BUILD_SHIP -> ExpansionRulesEngine.getValidShipEdges(
                 currentPlayer, null, board, buildings, roads, ships, knights, pirateHex
-            )
+            ) to true
             UiMode.MOVE_SHIP_SELECT -> ExpansionRulesEngine.getMovableShipEdges(
                 currentPlayer, turnNumber, board, buildings, ships, pirateHex
-            )
+            ) to true
             UiMode.MOVE_SHIP_DEST -> {
                 val fromE = selectedMoveShipEdge
-                if (fromE != null) {
+                val dests = if (fromE != null) {
                     ExpansionRulesEngine.getValidMoveShipDestinations(
                         fromE, currentPlayer, board, buildings, roads, ships, knights, pirateHex
                     )
                 } else emptyList()
+                dests to true
             }
             UiMode.DIPLOMAT_REMOVE_ROAD -> ExpansionRulesEngine.getRemovableDiplomatRoads(
                 board, buildings, roads
-            )
-            else -> emptyList()
+            ) to false
+            else -> emptyList<Int>() to false
         }
     }
+    val validEdges = routeEdgesInfo.first
+    val isRouteShipHighlight = routeEdgesInfo.second
 
     val validHexes = remember(board, uiMode, robberHex, pirateHex, currentPlayer, buildings, inventorFirstHexId) {
         if (isPreview) emptyList()
@@ -458,569 +462,848 @@ fun HexBoardCanvas(
                 } else Modifier
             )
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val baseScale = min(size.width / bWUnits, size.height / bHUnits)
-            val totalScale = baseScale * zoomScale
-            val boardW = bWUnits * totalScale
-            val boardH = bHUnits * totalScale
-            val originX = (size.width - boardW) / 2f + panOffset.x + shakeOffsetPx.x
-            val originY = (size.height - boardH) / 2f + panOffset.y + shakeOffsetPx.y
+        // =====================================================================
+        // LAYER 1: GPU-CACHED STATIC BOARD TERRAIN, WATER, COASTLINES & HARBORS
+        // Isolated from animation clocks/flights so moving pieces never trigger
+        // full procedural hex re-rasterization.
+        // =====================================================================
+        StaticBoardTerrainLayer(
+            board = board,
+            isPreview = isPreview,
+            zoomScale = zoomScale,
+            panOffset = panOffset,
+            shakeOffsetPx = shakeOffsetPx,
+            numberPaint = numberPaint,
+            labelPaint = labelPaint
+        )
 
+        // =====================================================================
+        // LAYER 2: LIGHTWEIGHT 60/120 FPS DYNAMIC PIECES, FLIGHTS & PULSE LAYER
+        // =====================================================================
+        if (!isPreview) {
+            DynamicBoardOverlayLayer(
+                board = board,
+                players = players,
+                uiMode = uiMode,
+                validVertices = validVertices,
+                validEdges = validEdges,
+                isRouteShipHighlight = isRouteShipHighlight,
+                validHexes = validHexes,
+                roads = roads,
+                buildings = buildings,
+                ships = ships,
+                knights = knights,
+                cityWalls = cityWalls,
+                metropolises = metropolises,
+                merchant = merchant,
+                robberHex = robberHex,
+                robberInFlight = robberInFlight,
+                robberFlight = robberFlight,
+                robberShockwave = robberShockwave,
+                pirateHex = pirateHex,
+                pirateInFlight = pirateInFlight,
+                pirateFlight = pirateFlight,
+                pieceAnims = pieceAnims,
+                rolledHighlight = rolledHighlight,
+                highlightedRoadEdges = highlightedRoadEdges,
+                highlightedArmyOwner = highlightedArmyOwner,
+                zoomScale = zoomScale,
+                panOffset = panOffset,
+                shakeOffsetPx = shakeOffsetPx,
+                labelPaint = labelPaint
+            )
+        }
+    }
+}
+
+@Composable
+private fun rememberBoardPulseState(): State<Float> {
+    val infiniteTransition = rememberInfiniteTransition(label = "board_pulse")
+    return infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(720, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "target_pulse"
+    )
+}
+
+private class CachedBoardTerrain(
+    val bitmap: ImageBitmap,
+    val worldLeft: Float,
+    val worldTop: Float,
+    val worldW: Float,
+    val worldH: Float
+)
+
+@Composable
+private fun StaticBoardTerrainLayer(
+    board: GameBoard,
+    isPreview: Boolean,
+    zoomScale: Float,
+    panOffset: Offset,
+    shakeOffsetPx: Offset,
+    numberPaint: Paint,
+    labelPaint: Paint
+) {
+    val bMinX = board.minX
+    val bMinY = board.minY
+    val bWUnits = (board.maxX - board.minX).coerceAtLeast(1f)
+    val bHUnits = (board.maxY - board.minY).coerceAtLeast(1f)
+
+    // Pre-render all static procedural hexes, parchment, coastlines & harbors ONCE per board/fog state
+    // into an offscreen bitmap so panning, zooming, camera shake, and robber moves use 1 GPU blit.
+    val cachedTerrain = remember(board, isPreview) {
+        val padWorld = 52f
+        val worldLeft = bMinX - padWorld
+        val worldTop = bMinY - padWorld
+        val worldW = bWUnits + padWorld * 2f
+        val worldH = bHUnits + padWorld * 2f
+        val maxDim = if (isPreview) 960 else 1440
+        val bmpScale = maxDim.toFloat() / maxOf(worldW, worldH)
+        val bmpW = (worldW * bmpScale).roundToInt().coerceAtLeast(64)
+        val bmpH = (worldH * bmpScale).roundToInt().coerceAtLeast(64)
+        try {
+            val bitmap = ImageBitmap(bmpW, bmpH, ImageBitmapConfig.Argb8888)
+            val canvas = ComposeCanvas(bitmap)
+            val drawScope = CanvasDrawScope()
+            drawScope.draw(
+                density = Density(1f),
+                layoutDirection = LayoutDirection.Ltr,
+                canvas = canvas,
+                size = Size(bmpW.toFloat(), bmpH.toFloat())
+            ) {
+                withTransform({
+                    scale(scaleX = bmpScale, scaleY = bmpScale, pivot = Offset.Zero)
+                    translate(left = -worldLeft, top = -worldTop)
+                }) {
+                    drawAncientCartographyAndRealmBorder(
+                        board = board,
+                        labelPaint = labelPaint,
+                        drawShorelines = !board.expansionMode.hasSeafarers
+                    )
+                    if (board.expansionMode.hasSeafarers) {
+                        board.hexes.forEach { hex ->
+                            if (hex.isVisibleWater) {
+                                drawPainterlyHex(
+                                    hex = hex,
+                                    isRobbed = false,
+                                    tokenLift = 0f,
+                                    numberPaint = numberPaint
+                                )
+                            }
+                        }
+                        drawIslandCoastShorelines(board)
+                    }
+                    board.hexes.forEach { hex ->
+                        if (board.expansionMode.hasSeafarers && hex.isVisibleWater) return@forEach
+                        drawPainterlyHex(
+                            hex = hex,
+                            isRobbed = false,
+                            tokenLift = 0f,
+                            numberPaint = numberPaint
+                        )
+                    }
+                    drawHarbors(board, labelPaint)
+                    if (isPreview) {
+                        val dh = board.hexes[board.desertHexId]
+                        drawRobberFigurine(dh.cx, dh.cy - 2f, 0.92f)
+                        board.initialPirateHexId?.let { pHexId ->
+                            val ph = board.hexes.getOrNull(pHexId)
+                            if (ph != null) drawPirateFigurine(ph.cx, ph.cy, 0.92f)
+                        }
+                    }
+                }
+            }
+            CachedBoardTerrain(
+                bitmap = bitmap,
+                worldLeft = worldLeft,
+                worldTop = worldTop,
+                worldW = worldW,
+                worldH = worldH
+            )
+        } catch (_: OutOfMemoryError) {
+            null
+        }
+    }
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer()
+    ) {
+        val baseScale = min(size.width / bWUnits, size.height / bHUnits)
+        val totalScale = baseScale * zoomScale
+        val boardW = bWUnits * totalScale
+        val boardH = bHUnits * totalScale
+        val originX = (size.width - boardW) / 2f + panOffset.x + shakeOffsetPx.x
+        val originY = (size.height - boardH) / 2f + panOffset.y + shakeOffsetPx.y
+
+        if (cachedTerrain != null) {
+            val dstLeft = (originX + (cachedTerrain.worldLeft - bMinX) * totalScale).roundToInt()
+            val dstTop = (originY + (cachedTerrain.worldTop - bMinY) * totalScale).roundToInt()
+            val dstW = (cachedTerrain.worldW * totalScale).roundToInt().coerceAtLeast(1)
+            val dstH = (cachedTerrain.worldH * totalScale).roundToInt().coerceAtLeast(1)
+            drawImage(
+                image = cachedTerrain.bitmap,
+                dstOffset = IntOffset(dstLeft, dstTop),
+                dstSize = IntSize(dstW, dstH),
+                filterQuality = FilterQuality.Medium
+            )
+        } else {
             withTransform({
                 translate(left = originX, top = originY)
                 scale(scaleX = totalScale, scaleY = totalScale, pivot = Offset.Zero)
                 translate(left = -bMinX, top = -bMinY)
             }) {
-                // 1. Aged Parchment Cartography & Hammered Copper Sun-Compass Backdrop
                 drawAncientCartographyAndRealmBorder(board, labelPaint, drawShorelines = !board.expansionMode.hasSeafarers)
-
-                val activeRobberId = if (isPreview) board.desertHexId else robberHex
-
-                // 2. Seafarers Open Sea Tiles (drawn beneath island shorelines & harbors so harbors never get buried!)
                 if (board.expansionMode.hasSeafarers) {
                     board.hexes.forEach { hex ->
-                        if (hex.isVisibleWater) {
-                            drawPainterlyHex(
-                                hex = hex,
-                                isRobbed = !isPreview && hex.id == pirateHex,
-                                tokenLift = 0f,
-                                numberPaint = numberPaint
-                            )
-                        }
+                        if (hex.isVisibleWater) drawPainterlyHex(hex, false, 0f, numberPaint)
                     }
                     drawIslandCoastShorelines(board)
                 }
-
-                // 3. Painterly Land Hexes, Uncharted Fog Hexes & Minted Cardboard Number Chits
                 board.hexes.forEach { hex ->
                     if (board.expansionMode.hasSeafarers && hex.isVisibleWater) return@forEach
-                    val isProducingNow = !isPreview &&
-                        !hex.isFog &&
-                        rolledHighlight != null &&
-                        rolledHighlight.hexIds.contains(hex.id) &&
-                        !rolledHighlight.blockedHexIds.contains(hex.id)
-                    val chitLift = if (isProducingNow) 0.45f + 0.55f * pulseProgress else 0f
-                    drawPainterlyHex(
-                        hex = hex,
-                        isRobbed = !isPreview && !hex.isFog && (hex.id == activeRobberId || hex.id == pirateHex),
-                        tokenLift = chitLift,
-                        numberPaint = numberPaint
-                    )
+                    drawPainterlyHex(hex, false, 0f, numberPaint)
                 }
-
-                // 4. Trade Harbors (drawn above sea hexes & coastlines, below roads, ships, and settlements)
                 drawHarbors(board, labelPaint)
+            }
+        }
+    }
+}
 
-                // If preview mode only, draw resting robber on desert & pirate on sea if Seafarers
-                if (isPreview) {
-                    val dh = board.hexes[board.desertHexId]
-                    drawRobberFigurine(dh.cx, dh.cy - 2f, 0.92f)
-                    board.initialPirateHexId?.let { pHexId ->
-                        val ph = board.hexes.getOrNull(pHexId)
-                        if (ph != null) drawPirateFigurine(ph.cx, ph.cy, 0.92f)
+@Composable
+private fun DynamicBoardOverlayLayer(
+    board: GameBoard,
+    players: List<PlayerState>,
+    uiMode: UiMode,
+    validVertices: List<Int>,
+    validEdges: List<Int>,
+    isRouteShipHighlight: Boolean,
+    validHexes: List<Int>,
+    roads: Map<Int, Int>,
+    buildings: Map<Int, Building>,
+    ships: Map<Int, ShipPiece>,
+    knights: Map<Int, KnightPiece>,
+    cityWalls: Set<Int>,
+    metropolises: Map<CityImprovementTrack, MetropolisClaim>,
+    merchant: MerchantPiece?,
+    robberHex: Int,
+    robberInFlight: Boolean,
+    robberFlight: RobberFlightAnim?,
+    robberShockwave: RobberLandingShockwave?,
+    pirateHex: Int?,
+    pirateInFlight: Boolean,
+    pirateFlight: RobberFlightAnim?,
+    pieceAnims: List<BoardPieceAnim>,
+    rolledHighlight: RolledHexHighlight?,
+    highlightedRoadEdges: Set<Int>,
+    highlightedArmyOwner: Int?,
+    zoomScale: Float,
+    panOffset: Offset,
+    shakeOffsetPx: Offset,
+    labelPaint: Paint
+) {
+    // Only run the infinite pulse animation while interactive targets or highlights are on screen,
+    // and read its State inside DrawScope so thinking on a turn triggers 0 Compose recompositions.
+    val needsPulse = uiMode != UiMode.IDLE ||
+        rolledHighlight != null ||
+        highlightedRoadEdges.isNotEmpty() ||
+        highlightedArmyOwner != null
+    val pulseState: State<Float>? = if (needsPulse) rememberBoardPulseState() else null
+
+    // Native 60/120 FPS vsynced Robber flight Animatable (read in Draw phase only — zero recomposition)
+    val robberFlightProgress = remember { Animatable(0f) }
+    LaunchedEffect(robberFlight?.id) {
+        if (robberFlight != null) {
+            robberFlightProgress.snapTo(0f)
+            robberFlightProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = robberFlight.durationMs.coerceAtLeast(120), easing = LinearEasing)
+            )
+        } else {
+            robberFlightProgress.snapTo(0f)
+        }
+    }
+
+    // Native 60/120 FPS vsynced Pirate flight Animatable
+    val pirateFlightProgress = remember { Animatable(0f) }
+    LaunchedEffect(pirateFlight?.id) {
+        if (pirateFlight != null) {
+            pirateFlightProgress.snapTo(0f)
+            pirateFlightProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = pirateFlight.durationMs.coerceAtLeast(120), easing = LinearEasing)
+            )
+        } else {
+            pirateFlightProgress.snapTo(0f)
+        }
+    }
+
+    // Native 60/120 FPS smooth expanding landing shockwave Animatable
+    val shockwaveProgress = remember { Animatable(0f) }
+    LaunchedEffect(robberShockwave?.id) {
+        if (robberShockwave != null) {
+            shockwaveProgress.snapTo(0f)
+            shockwaveProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = robberShockwave.durationMs.coerceAtLeast(180), easing = FastOutSlowInEasing)
+            )
+        } else {
+            shockwaveProgress.snapTo(0f)
+        }
+    }
+
+    // Smooth vsync clock driven ONLY while a physical tabletop piece drop/glide/flip is active
+    var animClockMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(pieceAnims) {
+        if (pieceAnims.isEmpty()) return@LaunchedEffect
+        val endMs = pieceAnims.maxOf { it.createdAtMs + it.durationMs + 60L }
+        while (System.currentTimeMillis() < endMs) {
+            withFrameMillis {
+                animClockMs = System.currentTimeMillis()
+            }
+        }
+        animClockMs = System.currentTimeMillis()
+    }
+
+    val bMinX = board.minX
+    val bMinY = board.minY
+    val bWUnits = (board.maxX - board.minX).coerceAtLeast(1f)
+    val bHUnits = (board.maxY - board.minY).coerceAtLeast(1f)
+
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val baseScale = min(size.width / bWUnits, size.height / bHUnits)
+        val totalScale = baseScale * zoomScale
+        val boardW = bWUnits * totalScale
+        val boardH = bHUnits * totalScale
+        val originX = (size.width - boardW) / 2f + panOffset.x + shakeOffsetPx.x
+        val originY = (size.height - boardH) / 2f + panOffset.y + shakeOffsetPx.y
+
+        withTransform({
+            translate(left = originX, top = originY)
+            scale(scaleX = totalScale, scaleY = totalScale, pivot = Offset.Zero)
+            translate(left = -bMinX, top = -bMinY)
+        }) {
+            val pulseProgress = pulseState?.value ?: 0f
+            val nowMs = animClockMs
+
+            // 0. Robber & Pirate red hazard hex overlays (drawn here so moving them never rebuilds static terrain cache)
+            val hazardHexIds = if (board.expansionMode.hasSeafarers && pirateHex != null) {
+                listOf(robberHex, pirateHex)
+            } else {
+                listOf(robberHex)
+            }
+            hazardHexIds.forEach { hid ->
+                val hex = board.hexes.getOrNull(hid)
+                if (hex != null && !hex.isFog && hex.corners.size >= 3) {
+                    val hPath = Path().apply {
+                        moveTo(hex.corners[0].x, hex.corners[0].y)
+                        for (i in 1 until hex.corners.size) {
+                            lineTo(hex.corners[i].x, hex.corners[i].y)
+                        }
+                        close()
                     }
-                    return@withTransform
+                    drawPath(path = hPath, color = Color(0xFFE11D48).copy(alpha = 0.24f))
+                    drawPath(path = hPath, color = Color(0xFFFB7185), style = Stroke(width = 3.5f))
                 }
+            }
 
-                // Active tabletop piece animations indexed for O(1) lookup
-                val nowMs = animClockMs
-                fun activeAnimForEdge(eid: Int, vararg kinds: BoardPieceAnimKind): Pair<BoardPieceAnim, Float>? {
-                    val found = pieceAnims.lastOrNull { it.edgeId == eid && it.kind in kinds } ?: return null
-                    val elapsed = (nowMs - found.createdAtMs).coerceAtLeast(0L)
-                    if (elapsed >= found.durationMs) return null
-                    return found to (elapsed.toFloat() / found.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+            fun activeAnimForEdge(eid: Int, vararg kinds: BoardPieceAnimKind): Pair<BoardPieceAnim, Float>? {
+                val found = pieceAnims.lastOrNull { it.edgeId == eid && it.kind in kinds } ?: return null
+                val elapsed = (nowMs - found.createdAtMs).coerceAtLeast(0L)
+                if (elapsed >= found.durationMs) return null
+                return found to (elapsed.toFloat() / found.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+            }
+            fun activeAnimForVertex(vid: Int, vararg kinds: BoardPieceAnimKind): Pair<BoardPieceAnim, Float>? {
+                val found = pieceAnims.lastOrNull { it.vertexId == vid && it.kind in kinds } ?: return null
+                val elapsed = (nowMs - found.createdAtMs).coerceAtLeast(0L)
+                if (elapsed >= found.durationMs) return null
+                return found to (elapsed.toFloat() / found.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
+            }
+            fun dropPhysics(t: Float): Pair<Float, Float> {
+                return if (t < 0.72f) {
+                    val u = t / 0.72f
+                    val easeIn = u * u
+                    val lift = (1f - easeIn) * 13f
+                    val sc = 1f + (1f - easeIn) * 0.14f
+                    lift to sc
+                } else {
+                    val u = (t - 0.72f) / 0.28f
+                    val bounce = sin(u * PI).toFloat()
+                    val lift = bounce * 2.2f
+                    val sc = 1f + bounce * 0.03f
+                    lift to sc
                 }
-                fun activeAnimForVertex(vid: Int, vararg kinds: BoardPieceAnimKind): Pair<BoardPieceAnim, Float>? {
-                    val found = pieceAnims.lastOrNull { it.vertexId == vid && it.kind in kinds } ?: return null
-                    val elapsed = (nowMs - found.createdAtMs).coerceAtLeast(0L)
-                    if (elapsed >= found.durationMs) return null
-                    return found to (elapsed.toFloat() / found.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f)
-                }
-                fun dropPhysics(t: Float): Pair<Float, Float> {
-                    // Drops from z=13f -> 0f with a subtle cushioned wooden bounce on contact
-                    return if (t < 0.72f) {
-                        val u = t / 0.72f
-                        val easeIn = u * u
-                        val lift = (1f - easeIn) * 13f
-                        val sc = 1f + (1f - easeIn) * 0.14f
-                        lift to sc
-                    } else {
-                        val u = (t - 0.72f) / 0.28f
-                        val bounce = sin(u * PI).toFloat()
-                        val lift = bounce * 2.2f
-                        val sc = 1f + bounce * 0.03f
-                        lift to sc
-                    }
-                }
+            }
 
-                // 4. Tactile Wooden Road Dowels (with physical drop-and-settle animation)
-                roads.forEach { (eid, pid) ->
-                    val e = board.edges[eid]
-                    val v1 = board.vertices[e.v1]
-                    val v2 = board.vertices[e.v2]
-                    val pal = players.paletteFor(pid)
-                    val isWhiteToken = players.getOrNull(pid)?.tokenColor == TokenColor.WHITE
-                    val roadAnim = activeAnimForEdge(eid, BoardPieceAnimKind.ROAD_DROP)
-                    val (lift, _) = if (roadAnim != null) dropPhysics(roadAnim.second) else (0f to 1f)
-                    val shadowSpread = 1f + lift * 0.04f
-                    val shadowAlpha = (0.58f - lift * 0.018f).coerceIn(0.24f, 0.62f)
-                    val shadowShiftX = 1.8f + lift * 0.35f
-                    val shadowShiftY = 3.4f + lift * 0.55f
+            // 1. Tactile Wooden Road Dowels (with physical drop-and-settle animation)
+            roads.forEach { (eid, pid) ->
+                val e = board.edges[eid]
+                val v1 = board.vertices[e.v1]
+                val v2 = board.vertices[e.v2]
+                val pal = players.paletteFor(pid)
+                val isWhiteToken = players.getOrNull(pid)?.tokenColor == TokenColor.WHITE
+                val roadAnim = activeAnimForEdge(eid, BoardPieceAnimKind.ROAD_DROP)
+                val (lift, _) = if (roadAnim != null) dropPhysics(roadAnim.second) else (0f to 1f)
+                val shadowSpread = 1f + lift * 0.04f
+                val shadowAlpha = (0.58f - lift * 0.018f).coerceIn(0.24f, 0.62f)
+                val shadowShiftX = 1.8f + lift * 0.35f
+                val shadowShiftY = 3.4f + lift * 0.55f
 
-                    // Grounded directional drop shadow (stays on board as wooden dowel drops down)
+                drawLine(
+                    color = Color.Black.copy(alpha = shadowAlpha),
+                    start = Offset(v1.x + shadowShiftX, v1.y + shadowShiftY),
+                    end = Offset(v2.x + shadowShiftX, v2.y + shadowShiftY),
+                    strokeWidth = 13.5f * shadowSpread,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = pal.outline,
+                    start = Offset(v1.x, v1.y - lift),
+                    end = Offset(v2.x, v2.y - lift),
+                    strokeWidth = 12.6f,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = pal.dark,
+                    start = Offset(v1.x, v1.y - lift),
+                    end = Offset(v2.x, v2.y - lift),
+                    strokeWidth = 9.8f,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = pal.color,
+                    start = Offset(v1.x, v1.y - 0.3f - lift),
+                    end = Offset(v2.x, v2.y - 0.3f - lift),
+                    strokeWidth = 7.4f,
+                    cap = StrokeCap.Round
+                )
+                val dx = v2.x - v1.x
+                val dy = v2.y - v1.y
+                val segLen = hypot(dx, dy).let { if (it == 0f) 1f else it }
+                val nx = -dy / segLen * 3.4f
+                val ny = dx / segLen * 3.4f
+                listOf(0.32f, 0.68f).forEach { frac ->
+                    val px = v1.x + dx * frac
+                    val py = v1.y + dy * frac - lift
                     drawLine(
-                        color = Color.Black.copy(alpha = shadowAlpha),
-                        start = Offset(v1.x + shadowShiftX, v1.y + shadowShiftY),
-                        end = Offset(v2.x + shadowShiftX, v2.y + shadowShiftY),
-                        strokeWidth = 13.5f * shadowSpread,
+                        color = Color(0xFF0E0A08).copy(alpha = 0.40f),
+                        start = Offset(px - nx, py - ny),
+                        end = Offset(px + nx, py + ny),
+                        strokeWidth = 1.4f,
                         cap = StrokeCap.Round
                     )
-                    // High-contrast outer ink outline (pewter-silver for Black, dark slate for White, obsidian for others)
-                    drawLine(
-                        color = pal.outline,
-                        start = Offset(v1.x, v1.y - lift),
-                        end = Offset(v2.x, v2.y - lift),
-                        strokeWidth = 12.6f,
-                        cap = StrokeCap.Round
-                    )
-                    // Deep player-tinted wood bevel
-                    drawLine(
-                        color = pal.dark,
-                        start = Offset(v1.x, v1.y - lift),
-                        end = Offset(v2.x, v2.y - lift),
-                        strokeWidth = 9.8f,
-                        cap = StrokeCap.Round
-                    )
-                    // Bold vibrant player core
-                    drawLine(
-                        color = pal.color,
-                        start = Offset(v1.x, v1.y - 0.3f - lift),
-                        end = Offset(v2.x, v2.y - 0.3f - lift),
-                        strokeWidth = 7.4f,
-                        cap = StrokeCap.Round
-                    )
-                    // Subtle carved joint notches along the piece
-                    val dx = v2.x - v1.x
-                    val dy = v2.y - v1.y
-                    val segLen = hypot(dx, dy).let { if (it == 0f) 1f else it }
-                    val nx = -dy / segLen * 3.4f
-                    val ny = dx / segLen * 3.4f
-                    listOf(0.32f, 0.68f).forEach { frac ->
-                        val px = v1.x + dx * frac
-                        val py = v1.y + dy * frac - lift
+                }
+                drawLine(
+                    color = Color.White.copy(alpha = if (isWhiteToken) 0.95f else 0.72f),
+                    start = Offset(v1.x, v1.y - 1.7f - lift),
+                    end = Offset(v2.x, v2.y - 1.7f - lift),
+                    strokeWidth = 1.9f,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            // 2. Seafarers Wooden Ships (with drop-and-settle & smooth sea-lane glide)
+            ships.forEach { (eid, ship) ->
+                val e = board.edges.getOrNull(eid) ?: return@forEach
+                val v1 = board.vertices[e.v1]
+                val v2 = board.vertices[e.v2]
+                val shipAnim = activeAnimForEdge(eid, BoardPieceAnimKind.SHIP_DROP, BoardPieceAnimKind.SHIP_GLIDE)
+                if (shipAnim != null && shipAnim.first.kind == BoardPieceAnimKind.SHIP_GLIDE && shipAnim.first.fromEdgeId != null) {
+                    val srcEdge = board.edges.getOrNull(shipAnim.first.fromEdgeId!!)
+                    if (srcEdge != null) {
+                        val sv1 = board.vertices[srcEdge.v1]
+                        val sv2 = board.vertices[srcEdge.v2]
+                        val smx = (sv1.x + sv2.x) / 2f
+                        val smy = (sv1.y + sv2.y) / 2f
+                        val dmx = (v1.x + v2.x) / 2f
+                        val dmy = (v1.y + v2.y) / 2f
+                        val t = shipAnim.second
+                        val ease = 1f - (1f - t).pow(3)
+                        val curX = smx + (dmx - smx) * ease
+                        val curY = smy + (dmy - smy) * ease
+                        val lift = sin(t * PI).toFloat() * 4.5f
                         drawLine(
-                            color = Color(0xFF0E0A08).copy(alpha = 0.40f),
-                            start = Offset(px - nx, py - ny),
-                            end = Offset(px + nx, py + ny),
-                            strokeWidth = 1.4f,
+                            color = Color(0xFFBAE6FD).copy(alpha = 0.45f * (1f - t)),
+                            start = Offset(smx, smy + 4f),
+                            end = Offset(curX, curY + 4f),
+                            strokeWidth = 5f,
                             cap = StrokeCap.Round
                         )
+                        drawShipPiece(
+                            x1 = curX - (v2.x - v1.x) / 2f,
+                            y1 = curY - (v2.y - v1.y) / 2f,
+                            x2 = curX + (v2.x - v1.x) / 2f,
+                            y2 = curY + (v2.y - v1.y) / 2f,
+                            pal = players.paletteFor(ship.owner),
+                            lift = lift
+                        )
+                    } else {
+                        drawShipPiece(v1.x, v1.y, v2.x, v2.y, players.paletteFor(ship.owner))
                     }
-                    // Crisp top specular ridge
-                    drawLine(
-                        color = Color.White.copy(alpha = if (isWhiteToken) 0.95f else 0.72f),
-                        start = Offset(v1.x, v1.y - 1.7f - lift),
-                        end = Offset(v2.x, v2.y - 1.7f - lift),
-                        strokeWidth = 1.9f,
-                        cap = StrokeCap.Round
+                } else {
+                    val (lift, _) = if (shipAnim != null) dropPhysics(shipAnim.second) else (0f to 1f)
+                    drawShipPiece(v1.x, v1.y, v2.x, v2.y, players.paletteFor(ship.owner), lift = lift)
+                }
+            }
+
+            // 3. City Walls + Buildings + Metropolises + Knights
+            cityWalls.forEach { vid ->
+                val owner = buildings[vid]?.owner ?: return@forEach
+                val v = board.vertices.getOrNull(vid) ?: return@forEach
+                val wallAnim = activeAnimForVertex(vid, BoardPieceAnimKind.CITY_WALL_DROP)
+                val (lift, scale) = if (wallAnim != null) dropPhysics(wallAnim.second) else (0f to 1f)
+                drawCityWallRing(v.x, v.y, players.paletteFor(owner), lift = lift, scale = scale)
+            }
+
+            buildings.forEach { (vid, b) ->
+                val v = board.vertices[vid]
+                val bAnim = activeAnimForVertex(vid, BoardPieceAnimKind.SETTLEMENT_DROP, BoardPieceAnimKind.CITY_DROP)
+                val (lift, scale) = if (bAnim != null) dropPhysics(bAnim.second) else (0f to 1f)
+                drawBuildingPiece(v.x, v.y, b, players.paletteFor(b.owner), lift = lift, scale = scale)
+            }
+
+            metropolises.forEach { (track, claim) ->
+                val v = board.vertices.getOrNull(claim.vertexId) ?: return@forEach
+                drawMetropolisSpire(v.x, v.y, track)
+            }
+
+            knights.forEach { (vid, knight) ->
+                val v = board.vertices.getOrNull(vid) ?: return@forEach
+                val kAnim = activeAnimForVertex(vid, BoardPieceAnimKind.KNIGHT_DROP, BoardPieceAnimKind.KNIGHT_FLIP)
+                val kPal = players.paletteFor(knight.owner)
+                if (kAnim != null && kAnim.first.kind == BoardPieceAnimKind.KNIGHT_FLIP) {
+                    val t = kAnim.second
+                    val flipCos = kotlin.math.abs(cos(t * PI).toFloat()).coerceAtLeast(0.10f)
+                    val flipLift = sin(t * PI).toFloat() * 7.5f
+                    drawKnightPiece(v.x, v.y, knight, kPal, labelPaint, lift = flipLift, flipScaleX = flipCos)
+                } else {
+                    val (lift, scale) = if (kAnim != null) dropPhysics(kAnim.second) else (0f to 1f)
+                    drawKnightPiece(v.x, v.y, knight, kPal, labelPaint, lift = lift, scale = scale)
+                }
+            }
+
+            // 4. Grounded 60/120 FPS Pawn Movement for Robber, Pirate & Merchant Figurines
+            if (!robberInFlight) {
+                val rh = board.hexes[robberHex]
+                val rx = if (rh.number != null) rh.cx + 22f else rh.cx
+                val ry = if (rh.number != null) rh.cy - 18f else rh.cy - 2f
+                drawRobberFigurine(rx, ry, 0.96f)
+            } else if (robberFlight != null) {
+                val t = robberFlightProgress.value.coerceIn(0f, 1f)
+                val e = if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f).pow(2) / 2f
+                val groundX = robberFlight.fromX + (robberFlight.toX - robberFlight.fromX) * e
+                val groundY = robberFlight.fromY + (robberFlight.toY - robberFlight.fromY) * e
+                val arc = sin(t * PI).toFloat() * 44f
+                val sc = 0.96f + sin(t * PI).toFloat() * 0.24f
+                drawOval(
+                    color = Color.Black.copy(alpha = (0.42f - (arc / 44f) * 0.20f).coerceIn(0.16f, 0.45f)),
+                    topLeft = Offset(groundX - 14f + arc * 0.16f, groundY + 9f + arc * 0.12f),
+                    size = Size(28f + arc * 0.22f, 10f + arc * 0.08f)
+                )
+                drawRobberFigurine(groundX, groundY - arc, sc, drawBaseShadow = false)
+            }
+
+            if (!pirateInFlight && pirateHex != null) {
+                val ph = board.hexes.getOrNull(pirateHex)
+                if (ph != null) {
+                    drawPirateFigurine(ph.cx, ph.cy, 0.98f)
+                }
+            } else if (pirateFlight != null) {
+                val t = pirateFlightProgress.value.coerceIn(0f, 1f)
+                val e = if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f).pow(2) / 2f
+                val groundX = pirateFlight.fromX + (pirateFlight.toX - pirateFlight.fromX) * e
+                val groundY = pirateFlight.fromY + (pirateFlight.toY - pirateFlight.fromY) * e
+                val arc = sin(t * PI).toFloat() * 40f
+                val sc = 0.98f + sin(t * PI).toFloat() * 0.22f
+                drawOval(
+                    color = Color.Black.copy(alpha = (0.40f - (arc / 40f) * 0.18f).coerceIn(0.16f, 0.44f)),
+                    topLeft = Offset(groundX - 15f + arc * 0.15f, groundY + 7f + arc * 0.12f),
+                    size = Size(30f + arc * 0.22f, 10f + arc * 0.08f)
+                )
+                drawPirateFigurine(groundX, groundY - arc, sc, drawBaseShadow = false)
+            }
+
+            if (merchant != null) {
+                val mh = board.hexes.getOrNull(merchant.hexId)
+                if (mh != null) {
+                    drawMerchantFigurine(mh.cx - 24f, mh.cy - 18f, players.paletteFor(merchant.ownerId))
+                }
+            }
+
+            // 5. Interactive Pulsing Placement Targets
+            val pulseScale = 1f + pulseProgress * 0.22f
+            val pulseAlpha = 0.92f - pulseProgress * 0.37f
+
+            when (uiMode) {
+                UiMode.SETUP_SETTLEMENT,
+                UiMode.BUILD_SETTLEMENT,
+                UiMode.PLACE_KNIGHT,
+                UiMode.MOVE_KNIGHT_DEST,
+                UiMode.BUILD_CITY_WALL,
+                UiMode.INTRIGUE_REMOVE_KNIGHT,
+                UiMode.DESERTER_PICK_KNIGHT -> {
+                    val ringCol = when (uiMode) {
+                        UiMode.PLACE_KNIGHT, UiMode.MOVE_KNIGHT_DEST -> Color(0xFF38BDF8)
+                        UiMode.BUILD_CITY_WALL -> Color(0xFF34D399)
+                        UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT -> Color(0xFFFB7185)
+                        else -> Color(0xFFFEF08A)
+                    }
+                    val fillCol = ringCol.copy(alpha = 0.32f * pulseAlpha)
+                    validVertices.forEach { vid ->
+                        val v = board.vertices[vid]
+                        drawCircle(color = fillCol, radius = 16f * pulseScale, center = Offset(v.x, v.y))
+                        drawCircle(
+                            color = ringCol.copy(alpha = pulseAlpha),
+                            radius = 16f * pulseScale,
+                            center = Offset(v.x, v.y),
+                            style = Stroke(width = 3f)
+                        )
+                        drawCircle(color = ringCol, radius = 5.5f, center = Offset(v.x, v.y))
+                    }
+                }
+                UiMode.SETUP_ROAD,
+                UiMode.BUILD_ROAD,
+                UiMode.FREE_ROAD,
+                UiMode.BUILD_SHIP,
+                UiMode.MOVE_SHIP_SELECT,
+                UiMode.MOVE_SHIP_DEST,
+                UiMode.DIPLOMAT_REMOVE_ROAD -> {
+                    val isRemoveHighlight = uiMode == UiMode.DIPLOMAT_REMOVE_ROAD
+                    val edgeCol = when {
+                        isRemoveHighlight -> Color(0xFFFB7185)
+                        isRouteShipHighlight -> Color(0xFF38BDF8)
+                        else -> Color(0xFFFDE047)
+                    }
+                    val dotCol = when {
+                        isRemoveHighlight -> Color(0xFFE11D48)
+                        isRouteShipHighlight -> Color(0xFF0EA5E9)
+                        else -> Color(0xFFFBBF24)
+                    }
+                    validEdges.forEach { eid ->
+                        val e = board.edges[eid]
+                        val v1 = board.vertices[e.v1]
+                        val v2 = board.vertices[e.v2]
+                        val mx = (v1.x + v2.x) / 2f
+                        val my = (v1.y + v2.y) / 2f
+                        drawLine(
+                            color = edgeCol.copy(alpha = 0.58f * pulseAlpha),
+                            start = Offset(v1.x, v1.y),
+                            end = Offset(v2.x, v2.y),
+                            strokeWidth = 11f,
+                            cap = StrokeCap.Round
+                        )
+                        drawCircle(color = dotCol, radius = 8f * pulseScale, center = Offset(mx, my))
+                        drawCircle(
+                            color = Color.White,
+                            radius = 8f * pulseScale,
+                            center = Offset(mx, my),
+                            style = Stroke(width = 2f)
+                        )
+                    }
+                }
+                UiMode.BUILD_CITY -> {
+                    validVertices.forEach { vid ->
+                        val v = board.vertices[vid]
+                        drawCircle(
+                            color = Color(0xFFCC7147).copy(alpha = 0.38f * pulseAlpha),
+                            radius = 18f * pulseScale,
+                            center = Offset(v.x, v.y)
+                        )
+                        drawCircle(
+                            color = Color(0xFFFAD8C4).copy(alpha = pulseAlpha),
+                            radius = 18f * pulseScale,
+                            center = Offset(v.x, v.y),
+                            style = Stroke(width = 3.2f)
+                        )
+                        drawCircle(
+                            color = Color(0xFFCC7147).copy(alpha = pulseAlpha),
+                            radius = 12.5f * pulseScale,
+                            center = Offset(v.x, v.y),
+                            style = Stroke(width = 1.6f)
+                        )
+                    }
+                }
+                UiMode.MOVE_ROBBER,
+                UiMode.MOVE_ROBBER_OR_PIRATE,
+                UiMode.PLACE_MERCHANT,
+                UiMode.INVENTOR_PICK_HEX_1,
+                UiMode.INVENTOR_PICK_HEX_2 -> {
+                    validHexes.forEach { hid ->
+                        val h = board.hexes[hid]
+                        val hexRingColor = when {
+                            uiMode == UiMode.PLACE_MERCHANT -> Color(0xFFFBBF24)
+                            uiMode == UiMode.INVENTOR_PICK_HEX_1 || uiMode == UiMode.INVENTOR_PICK_HEX_2 -> Color(0xFF34D399)
+                            h.terrain == TerrainType.SEA -> Color(0xFF38BDF8)
+                            else -> Color(0xFFFDA4AF)
+                        }
+                        drawCircle(
+                            color = hexRingColor.copy(alpha = 0.28f * pulseAlpha),
+                            radius = 26f * pulseScale,
+                            center = Offset(h.cx, h.cy)
+                        )
+                        drawCircle(
+                            color = hexRingColor.copy(alpha = pulseAlpha),
+                            radius = 26f * pulseScale,
+                            center = Offset(h.cx, h.cy),
+                            style = Stroke(width = 3f)
+                        )
+                    }
+                }
+                UiMode.IDLE -> {}
+            }
+
+            // 6. Dedicated Tabletop FX Layer (Warm producing hex rim & blocked ring)
+            if (rolledHighlight != null) {
+                rolledHighlight.hexIds.forEach { hid ->
+                    val h = board.hexes[hid]
+                    val isBlocked = rolledHighlight.blockedHexIds.contains(hid)
+                    val hexPath = buildPolygonPath(h.corners)
+                    val tintColor = if (isBlocked) Color(0xFF881337) else Color(0xFFEAB308)
+                    val strokeColor = if (isBlocked) Color(0xFFFDA4AF) else Color(0xFFFDE68A)
+
+                    drawPath(
+                        path = hexPath,
+                        color = tintColor.copy(alpha = 0.10f + 0.10f * pulseProgress)
                     )
+                    drawPath(
+                        path = hexPath,
+                        color = strokeColor.copy(alpha = 0.72f + 0.22f * pulseProgress),
+                        style = Stroke(width = 3.2f + 1.4f * pulseProgress)
+                    )
+                    if (!isBlocked && h.number != null) {
+                        // Subtle warm beacon ring around the producing number chit
+                        drawCircle(
+                            color = Color(0xFFFDE68A).copy(alpha = 0.35f + 0.35f * pulseProgress),
+                            radius = 18.5f + 3f * pulseProgress,
+                            center = Offset(h.cx, h.cy),
+                            style = Stroke(width = 2.4f)
+                        )
+                    }
+                    if (isBlocked) {
+                        drawBlockedBadge(h.cx, h.cy - 33f, "BLOCKED", labelPaint)
+                    }
                 }
 
-                // 4b. Seafarers Wooden Ships (with drop-and-settle & smooth sea-lane glide)
-                ships.forEach { (eid, ship) ->
+                rolledHighlight.buildingVertexIds.forEach { vid ->
+                    val v = board.vertices[vid]
+                    val b = buildings[vid] ?: return@forEach
+                    val pal = players.paletteFor(b.owner)
+                    drawCircle(
+                        color = pal.color.copy(alpha = 0.22f),
+                        radius = 15.5f + 3f * pulseProgress,
+                        center = Offset(v.x, v.y)
+                    )
+                    drawCircle(
+                        color = Color(0xFFFDE68A).copy(alpha = 0.85f),
+                        radius = 15.5f + 3f * pulseProgress,
+                        center = Offset(v.x, v.y),
+                        style = Stroke(width = 2.0f)
+                    )
+                }
+            }
+
+            if (robberShockwave != null) {
+                val sw = shockwaveProgress.value.coerceIn(0f, 1f)
+                val ringAlpha = (1f - sw).coerceIn(0f, 1f)
+                val settleR = 18f + sw * 28f
+                drawCircle(
+                    color = Color(0xFF1C1410).copy(alpha = 0.30f * ringAlpha),
+                    radius = settleR + 4f,
+                    center = Offset(robberShockwave.cx, robberShockwave.cy)
+                )
+                drawCircle(
+                    color = Color(0xFF9F1239).copy(alpha = 0.82f * ringAlpha),
+                    radius = settleR,
+                    center = Offset(robberShockwave.cx, robberShockwave.cy),
+                    style = Stroke(width = 3.0f - 1.2f * sw)
+                )
+                drawBlockedBadge(robberShockwave.cx, robberShockwave.cy - 33f, "BLOCKED", labelPaint)
+            }
+
+            // 7. Longest Road Celebration Path Illumination
+            if (highlightedRoadEdges.isNotEmpty()) {
+                val roadVertices = mutableSetOf<Int>()
+                highlightedRoadEdges.forEach { eid ->
                     val e = board.edges.getOrNull(eid) ?: return@forEach
                     val v1 = board.vertices[e.v1]
                     val v2 = board.vertices[e.v2]
-                    val shipAnim = activeAnimForEdge(eid, BoardPieceAnimKind.SHIP_DROP, BoardPieceAnimKind.SHIP_GLIDE)
-                    if (shipAnim != null && shipAnim.first.kind == BoardPieceAnimKind.SHIP_GLIDE && shipAnim.first.fromEdgeId != null) {
-                        val srcEdge = board.edges.getOrNull(shipAnim.first.fromEdgeId!!)
-                        if (srcEdge != null) {
-                            val sv1 = board.vertices[srcEdge.v1]
-                            val sv2 = board.vertices[srcEdge.v2]
-                            val smx = (sv1.x + sv2.x) / 2f
-                            val smy = (sv1.y + sv2.y) / 2f
-                            val dmx = (v1.x + v2.x) / 2f
-                            val dmy = (v1.y + v2.y) / 2f
-                            val t = shipAnim.second
-                            val ease = 1f - (1f - t).pow(3)
-                            val curX = smx + (dmx - smx) * ease
-                            val curY = smy + (dmy - smy) * ease
-                            val lift = sin(t * PI).toFloat() * 4.5f
-                            // Soft water glide wake between old and current positions
-                            drawLine(
-                                color = Color(0xFFBAE6FD).copy(alpha = 0.45f * (1f - t)),
-                                start = Offset(smx, smy + 4f),
-                                end = Offset(curX, curY + 4f),
-                                strokeWidth = 5f,
-                                cap = StrokeCap.Round
-                            )
-                            drawShipPiece(
-                                x1 = curX - (v2.x - v1.x) / 2f,
-                                y1 = curY - (v2.y - v1.y) / 2f,
-                                x2 = curX + (v2.x - v1.x) / 2f,
-                                y2 = curY + (v2.y - v1.y) / 2f,
-                                pal = players.paletteFor(ship.owner),
-                                lift = lift
-                            )
-                        } else {
-                            drawShipPiece(v1.x, v1.y, v2.x, v2.y, players.paletteFor(ship.owner))
-                        }
-                    } else {
-                        val (lift, _) = if (shipAnim != null) dropPhysics(shipAnim.second) else (0f to 1f)
-                        drawShipPiece(v1.x, v1.y, v2.x, v2.y, players.paletteFor(ship.owner), lift = lift)
-                    }
+                    roadVertices.add(e.v1)
+                    roadVertices.add(e.v2)
+                    val pid = roads[eid]
+                    val playerColor = if (pid != null) players.paletteFor(pid).color else Color(0xFFFACC15)
+
+                    drawLine(
+                        color = Color(0xFFFACC15).copy(alpha = 0.45f + 0.35f * pulseProgress),
+                        start = Offset(v1.x, v1.y),
+                        end = Offset(v2.x, v2.y),
+                        strokeWidth = 17f + 5f * pulseProgress,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = playerColor,
+                        start = Offset(v1.x, v1.y),
+                        end = Offset(v2.x, v2.y),
+                        strokeWidth = 9.5f,
+                        cap = StrokeCap.Round
+                    )
+                    drawLine(
+                        color = Color(0xFFFEF08A),
+                        start = Offset(v1.x, v1.y),
+                        end = Offset(v2.x, v2.y),
+                        strokeWidth = 3.5f + 1.5f * pulseProgress,
+                        cap = StrokeCap.Round
+                    )
                 }
 
-                // 5. City Walls + Buildings + Metropolises + Knights (with drop-and-settle & disk flip)
-                cityWalls.forEach { vid ->
-                    val owner = buildings[vid]?.owner ?: return@forEach
-                    val v = board.vertices.getOrNull(vid) ?: return@forEach
-                    val wallAnim = activeAnimForVertex(vid, BoardPieceAnimKind.CITY_WALL_DROP)
-                    val (lift, scale) = if (wallAnim != null) dropPhysics(wallAnim.second) else (0f to 1f)
-                    drawCityWallRing(v.x, v.y, players.paletteFor(owner), lift = lift, scale = scale)
-                }
-
-                buildings.forEach { (vid, b) ->
+                roadVertices.forEach { vid ->
                     val v = board.vertices[vid]
-                    val bAnim = activeAnimForVertex(vid, BoardPieceAnimKind.SETTLEMENT_DROP, BoardPieceAnimKind.CITY_DROP)
-                    val (lift, scale) = if (bAnim != null) dropPhysics(bAnim.second) else (0f to 1f)
-                    drawBuildingPiece(v.x, v.y, b, players.paletteFor(b.owner), lift = lift, scale = scale)
-                }
-
-                metropolises.forEach { (track, claim) ->
-                    val v = board.vertices.getOrNull(claim.vertexId) ?: return@forEach
-                    drawMetropolisSpire(v.x, v.y, track)
-                }
-
-                knights.forEach { (vid, knight) ->
-                    val v = board.vertices.getOrNull(vid) ?: return@forEach
-                    val kAnim = activeAnimForVertex(vid, BoardPieceAnimKind.KNIGHT_DROP, BoardPieceAnimKind.KNIGHT_FLIP)
-                    val kPal = players.paletteFor(knight.owner)
-                    if (kAnim != null && kAnim.first.kind == BoardPieceAnimKind.KNIGHT_FLIP) {
-                        val t = kAnim.second
-                        val flipCos = kotlin.math.abs(cos(t * PI).toFloat()).coerceAtLeast(0.10f)
-                        val flipLift = sin(t * PI).toFloat() * 7.5f
-                        drawKnightPiece(v.x, v.y, knight, kPal, labelPaint, lift = flipLift, flipScaleX = flipCos)
-                    } else {
-                        val (lift, scale) = if (kAnim != null) dropPhysics(kAnim.second) else (0f to 1f)
-                        drawKnightPiece(v.x, v.y, knight, kPal, labelPaint, lift = lift, scale = scale)
-                    }
-                }
-
-                // 6. Grounded Pawn Movement for Robber, Pirate & Merchant Figurines
-                if (!robberInFlight) {
-                    val rh = board.hexes[robberHex]
-                    val rx = if (rh.number != null) rh.cx + 22f else rh.cx
-                    val ry = if (rh.number != null) rh.cy - 18f else rh.cy - 2f
-                    drawRobberFigurine(rx, ry, 0.96f)
-                } else if (robberFlight != null) {
-                    val t = robberFlight.progress
-                    val e = if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f).pow(2) / 2f
-                    val groundX = robberFlight.fromX + (robberFlight.toX - robberFlight.fromX) * e
-                    val groundY = robberFlight.fromY + (robberFlight.toY - robberFlight.fromY) * e
-                    val arc = sin(t * PI).toFloat() * 44f
-                    val sc = 0.96f + sin(t * PI).toFloat() * 0.24f
-                    // Separated grounded tabletop shadow drifts subtly on the board surface below the lifted pawn
-                    drawOval(
-                        color = Color.Black.copy(alpha = (0.42f - (arc / 44f) * 0.20f).coerceIn(0.16f, 0.45f)),
-                        topLeft = Offset(groundX - 14f + arc * 0.16f, groundY + 9f + arc * 0.12f),
-                        size = Size(28f + arc * 0.22f, 10f + arc * 0.08f)
+                    drawCircle(
+                        color = Color(0xFFFACC15).copy(alpha = 0.35f + 0.3f * pulseProgress),
+                        radius = 10f + 4f * pulseProgress,
+                        center = Offset(v.x, v.y)
                     )
-                    drawRobberFigurine(groundX, groundY - arc, sc, drawBaseShadow = false)
-                }
-
-                if (!pirateInFlight && pirateHex != null) {
-                    val ph = board.hexes.getOrNull(pirateHex)
-                    if (ph != null) {
-                        drawPirateFigurine(ph.cx, ph.cy, 0.98f)
-                    }
-                } else if (pirateFlight != null) {
-                    val t = pirateFlight.progress
-                    val e = if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f).pow(2) / 2f
-                    val groundX = pirateFlight.fromX + (pirateFlight.toX - pirateFlight.fromX) * e
-                    val groundY = pirateFlight.fromY + (pirateFlight.toY - pirateFlight.fromY) * e
-                    val arc = sin(t * PI).toFloat() * 40f
-                    val sc = 0.98f + sin(t * PI).toFloat() * 0.22f
-                    drawOval(
-                        color = Color.Black.copy(alpha = (0.40f - (arc / 40f) * 0.18f).coerceIn(0.16f, 0.44f)),
-                        topLeft = Offset(groundX - 15f + arc * 0.15f, groundY + 7f + arc * 0.12f),
-                        size = Size(30f + arc * 0.22f, 10f + arc * 0.08f)
+                    drawCircle(
+                        color = Color(0xFFFEF9C3),
+                        radius = 4.5f + 1.5f * pulseProgress,
+                        center = Offset(v.x, v.y)
                     )
-                    drawPirateFigurine(groundX, groundY - arc, sc, drawBaseShadow = false)
                 }
+            }
 
-                if (merchant != null) {
-                    val mh = board.hexes.getOrNull(merchant.hexId)
-                    if (mh != null) {
-                        drawMerchantFigurine(mh.cx - 24f, mh.cy - 18f, players.paletteFor(merchant.ownerId))
-                    }
-                }
-
-                // 7. Interactive Pulsing Placement Targets
-                val pulseScale = 1f + pulseProgress * 0.22f
-                val pulseAlpha = 0.92f - pulseProgress * 0.37f
-
-                when (uiMode) {
-                    UiMode.SETUP_SETTLEMENT,
-                    UiMode.BUILD_SETTLEMENT,
-                    UiMode.PLACE_KNIGHT,
-                    UiMode.MOVE_KNIGHT_DEST,
-                    UiMode.BUILD_CITY_WALL,
-                    UiMode.INTRIGUE_REMOVE_KNIGHT,
-                    UiMode.DESERTER_PICK_KNIGHT -> {
-                        val ringCol = when (uiMode) {
-                            UiMode.PLACE_KNIGHT, UiMode.MOVE_KNIGHT_DEST -> Color(0xFF38BDF8)
-                            UiMode.BUILD_CITY_WALL -> Color(0xFF34D399)
-                            UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT -> Color(0xFFFB7185)
-                            else -> Color(0xFFFEF08A)
-                        }
-                        val fillCol = ringCol.copy(alpha = 0.32f * pulseAlpha)
-                        validVertices.forEach { vid ->
-                            val v = board.vertices[vid]
-                            drawCircle(color = fillCol, radius = 16f * pulseScale, center = Offset(v.x, v.y))
-                            drawCircle(
-                                color = ringCol.copy(alpha = pulseAlpha),
-                                radius = 16f * pulseScale,
-                                center = Offset(v.x, v.y),
-                                style = Stroke(width = 3f)
-                            )
-                            drawCircle(color = ringCol, radius = 5.5f, center = Offset(v.x, v.y))
-                        }
-                    }
-                    UiMode.SETUP_ROAD,
-                    UiMode.BUILD_ROAD,
-                    UiMode.FREE_ROAD,
-                    UiMode.BUILD_SHIP,
-                    UiMode.MOVE_SHIP_SELECT,
-                    UiMode.MOVE_SHIP_DEST,
-                    UiMode.DIPLOMAT_REMOVE_ROAD -> {
-                        val isShipHighlight = uiMode in listOf(UiMode.BUILD_SHIP, UiMode.MOVE_SHIP_SELECT, UiMode.MOVE_SHIP_DEST)
-                        val isRemoveHighlight = uiMode == UiMode.DIPLOMAT_REMOVE_ROAD
-                        val edgeCol = when {
-                            isRemoveHighlight -> Color(0xFFFB7185)
-                            isShipHighlight -> Color(0xFF38BDF8)
-                            else -> Color(0xFFFDE047)
-                        }
-                        val dotCol = when {
-                            isRemoveHighlight -> Color(0xFFE11D48)
-                            isShipHighlight -> Color(0xFF0EA5E9)
-                            else -> Color(0xFFFBBF24)
-                        }
-                        validEdges.forEach { eid ->
-                            val e = board.edges[eid]
-                            val v1 = board.vertices[e.v1]
-                            val v2 = board.vertices[e.v2]
-                            val mx = (v1.x + v2.x) / 2f
-                            val my = (v1.y + v2.y) / 2f
-                            drawLine(
-                                color = edgeCol.copy(alpha = 0.58f * pulseAlpha),
-                                start = Offset(v1.x, v1.y),
-                                end = Offset(v2.x, v2.y),
-                                strokeWidth = 11f,
-                                cap = StrokeCap.Round
-                            )
-                            drawCircle(color = dotCol, radius = 8f * pulseScale, center = Offset(mx, my))
-                            drawCircle(
-                                color = Color.White,
-                                radius = 8f * pulseScale,
-                                center = Offset(mx, my),
-                                style = Stroke(width = 2f)
-                            )
-                        }
-                    }
-                    UiMode.BUILD_CITY -> {
-                        validVertices.forEach { vid ->
-                            val v = board.vertices[vid]
-                            drawCircle(
-                                color = Color(0xFFCC7147).copy(alpha = 0.38f * pulseAlpha),
-                                radius = 18f * pulseScale,
-                                center = Offset(v.x, v.y)
-                            )
-                            drawCircle(
-                                color = Color(0xFFFAD8C4).copy(alpha = pulseAlpha),
-                                radius = 18f * pulseScale,
-                                center = Offset(v.x, v.y),
-                                style = Stroke(width = 3.2f)
-                            )
-                            drawCircle(
-                                color = Color(0xFFCC7147).copy(alpha = pulseAlpha),
-                                radius = 12.5f * pulseScale,
-                                center = Offset(v.x, v.y),
-                                style = Stroke(width = 1.6f)
-                            )
-                        }
-                    }
-                    UiMode.MOVE_ROBBER,
-                    UiMode.MOVE_ROBBER_OR_PIRATE,
-                    UiMode.PLACE_MERCHANT,
-                    UiMode.INVENTOR_PICK_HEX_1,
-                    UiMode.INVENTOR_PICK_HEX_2 -> {
-                        validHexes.forEach { hid ->
-                            val h = board.hexes[hid]
-                            val hexRingColor = when {
-                                uiMode == UiMode.PLACE_MERCHANT -> Color(0xFFFBBF24)
-                                uiMode == UiMode.INVENTOR_PICK_HEX_1 || uiMode == UiMode.INVENTOR_PICK_HEX_2 -> Color(0xFF34D399)
-                                h.terrain == TerrainType.SEA -> Color(0xFF38BDF8)
-                                else -> Color(0xFFFDA4AF)
-                            }
-                            drawCircle(
-                                color = hexRingColor.copy(alpha = 0.28f * pulseAlpha),
-                                radius = 26f * pulseScale,
-                                center = Offset(h.cx, h.cy)
-                            )
-                            drawCircle(
-                                color = hexRingColor.copy(alpha = pulseAlpha),
-                                radius = 26f * pulseScale,
-                                center = Offset(h.cx, h.cy),
-                                style = Stroke(width = 3f)
-                            )
-                        }
-                    }
-                    UiMode.IDLE -> {}
-                }
-
-                // 8. Dedicated Tabletop FX Layer (Warm producing hex rim & quiet matte blocked ring)
-                if (rolledHighlight != null) {
-                    rolledHighlight.hexIds.forEach { hid ->
-                        val h = board.hexes[hid]
-                        val isBlocked = rolledHighlight.blockedHexIds.contains(hid)
-                        val hexPath = buildPolygonPath(h.corners)
-                        val tintColor = if (isBlocked) Color(0xFF881337) else Color(0xFFEAB308)
-                        val strokeColor = if (isBlocked) Color(0xFFFDA4AF) else Color(0xFFFDE68A)
-
-                        drawPath(
-                            path = hexPath,
-                            color = tintColor.copy(alpha = 0.10f + 0.10f * pulseProgress)
-                        )
-                        drawPath(
-                            path = hexPath,
-                            color = strokeColor.copy(alpha = 0.72f + 0.22f * pulseProgress),
-                            style = Stroke(width = 3.2f + 1.4f * pulseProgress)
-                        )
-                        if (isBlocked) {
-                            drawBlockedBadge(h.cx, h.cy - 33f, "BLOCKED", labelPaint)
-                        }
-                    }
-
-                    rolledHighlight.buildingVertexIds.forEach { vid ->
+            // 8. Largest Army Celebration Chivalric Stronghold Aura
+            if (highlightedArmyOwner != null) {
+                val pal = players.paletteFor(highlightedArmyOwner)
+                buildings.forEach { (vid, b) ->
+                    if (b.owner == highlightedArmyOwner) {
                         val v = board.vertices[vid]
-                        val b = buildings[vid] ?: return@forEach
-                        val pal = players.paletteFor(b.owner)
+                        val rOuter = 20f + 12f * pulseProgress
+                        val rInner = 15f + 6f * pulseProgress
                         drawCircle(
-                            color = pal.color.copy(alpha = 0.22f),
-                            radius = 15.5f + 3f * pulseProgress,
+                            color = pal.color.copy(alpha = 0.28f * (1.2f - pulseProgress)),
+                            radius = rOuter,
                             center = Offset(v.x, v.y)
                         )
                         drawCircle(
-                            color = Color(0xFFFDE68A).copy(alpha = 0.85f),
-                            radius = 15.5f + 3f * pulseProgress,
+                            color = Color(0xFFFACC15).copy(alpha = 0.9f - 0.3f * pulseProgress),
+                            radius = rOuter,
                             center = Offset(v.x, v.y),
-                            style = Stroke(width = 2.0f)
+                            style = Stroke(width = 3f)
                         )
-                    }
-                }
-
-                if (robberShockwave != null) {
-                    // Grounded matte tabletop shadow ring (replaces neon arcade shockwave)
-                    val settleR = 26f + pulseProgress * 6f
-                    drawCircle(
-                        color = Color(0xFF1C1410).copy(alpha = 0.28f),
-                        radius = settleR + 4f,
-                        center = Offset(robberShockwave.cx, robberShockwave.cy)
-                    )
-                    drawCircle(
-                        color = Color(0xFF9F1239).copy(alpha = 0.72f),
-                        radius = settleR,
-                        center = Offset(robberShockwave.cx, robberShockwave.cy),
-                        style = Stroke(width = 2.6f)
-                    )
-                    drawBlockedBadge(robberShockwave.cx, robberShockwave.cy - 33f, "BLOCKED", labelPaint)
-                }
-
-                // 9. Longest Road Celebration Path Illumination
-                if (highlightedRoadEdges.isNotEmpty()) {
-                    val roadVertices = mutableSetOf<Int>()
-                    highlightedRoadEdges.forEach { eid ->
-                        val e = board.edges.getOrNull(eid) ?: return@forEach
-                        val v1 = board.vertices[e.v1]
-                        val v2 = board.vertices[e.v2]
-                        roadVertices.add(e.v1)
-                        roadVertices.add(e.v2)
-                        val pid = roads[eid]
-                        val playerColor = if (pid != null) players.paletteFor(pid).color else Color(0xFFFACC15)
-
-                        // Outer golden aura pulse
-                        drawLine(
-                            color = Color(0xFFFACC15).copy(alpha = 0.45f + 0.35f * pulseProgress),
-                            start = Offset(v1.x, v1.y),
-                            end = Offset(v2.x, v2.y),
-                            strokeWidth = 17f + 5f * pulseProgress,
-                            cap = StrokeCap.Round
-                        )
-                        // Player color core
-                        drawLine(
-                            color = playerColor,
-                            start = Offset(v1.x, v1.y),
-                            end = Offset(v2.x, v2.y),
-                            strokeWidth = 9.5f,
-                            cap = StrokeCap.Round
-                        )
-                        // Bright royal gold inner filament
-                        drawLine(
+                        drawCircle(
                             color = Color(0xFFFEF08A),
-                            start = Offset(v1.x, v1.y),
-                            end = Offset(v2.x, v2.y),
-                            strokeWidth = 3.5f + 1.5f * pulseProgress,
-                            cap = StrokeCap.Round
-                        )
-                    }
-
-                    // Glowing milestone beacons at every vertex along the winning longest road
-                    roadVertices.forEach { vid ->
-                        val v = board.vertices[vid]
-                        drawCircle(
-                            color = Color(0xFFFACC15).copy(alpha = 0.35f + 0.3f * pulseProgress),
-                            radius = 10f + 4f * pulseProgress,
-                            center = Offset(v.x, v.y)
-                        )
-                        drawCircle(
-                            color = Color(0xFFFEF9C3),
-                            radius = 4.5f + 1.5f * pulseProgress,
-                            center = Offset(v.x, v.y)
-                        )
-                    }
-                }
-
-                // 10. Largest Army Celebration Chivalric Stronghold Aura
-                if (highlightedArmyOwner != null) {
-                    val pal = players.paletteFor(highlightedArmyOwner)
-                    buildings.forEach { (vid, b) ->
-                        if (b.owner == highlightedArmyOwner) {
-                            val v = board.vertices[vid]
-                            val rOuter = 20f + 12f * pulseProgress
-                            val rInner = 15f + 6f * pulseProgress
-                            drawCircle(
-                                color = pal.color.copy(alpha = 0.28f * (1.2f - pulseProgress)),
-                                radius = rOuter,
-                                center = Offset(v.x, v.y)
+                            radius = rInner,
+                            center = Offset(v.x, v.y),
+                            style = Stroke(
+                                width = 2.2f,
+                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), pulseProgress * 12f)
                             )
-                            drawCircle(
-                                color = Color(0xFFFACC15).copy(alpha = 0.9f - 0.3f * pulseProgress),
-                                radius = rOuter,
-                                center = Offset(v.x, v.y),
-                                style = Stroke(width = 3f)
-                            )
-                            drawCircle(
-                                color = Color(0xFFFEF08A),
-                                radius = rInner,
-                                center = Offset(v.x, v.y),
-                                style = Stroke(
-                                    width = 2.2f,
-                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), pulseProgress * 12f)
-                                )
-                            )
-                            drawBlockedBadge(v.x, v.y - 25f, "ARMY +2", labelPaint)
-                        }
+                        )
+                        drawBlockedBadge(v.x, v.y - 25f, "ARMY +2", labelPaint)
                     }
                 }
             }

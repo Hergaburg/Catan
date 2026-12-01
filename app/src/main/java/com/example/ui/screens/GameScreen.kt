@@ -75,6 +75,7 @@ import com.example.model.CommodityType
 import com.example.model.DevCardType
 import com.example.model.DiceRollRecord
 import com.example.model.GamePhase
+import com.example.model.GeminiAiStatus
 import com.example.model.PIPS
 import com.example.model.PlayMode
 import com.example.model.PlayerState
@@ -220,6 +221,7 @@ fun GameScreen(
                     localSeatId = state.localSeatId,
                     uiMode = state.uiMode,
                     setupLastSettlement = state.setupLastSettlement,
+                    setupRouteIsShip = state.setupRouteIsShip,
                     roads = state.roads,
                     buildings = state.buildings,
                     ships = state.ships,
@@ -269,20 +271,51 @@ fun GameScreen(
                 val isRound2City = state.phase == GamePhase.SETUP &&
                     state.setupIdx >= state.players.size &&
                     state.board.expansionMode.hasCitiesAndKnights
+
+                // Check whether both Road and Ship edges are legal during Seafarers setup or free routes
+                val routeToggleChoices = remember(
+                    state.board, state.uiMode, state.currentPlayer, state.setupLastSettlement,
+                    state.players, state.buildings, state.roads, state.ships, state.knights, state.pirateHex
+                ) {
+                    if (!state.board.expansionMode.hasSeafarers ||
+                        (state.uiMode != UiMode.SETUP_ROAD && state.uiMode != UiMode.FREE_ROAD)
+                    ) {
+                        false to false
+                    } else {
+                        val anchor = if (state.uiMode == UiMode.SETUP_ROAD) state.setupLastSettlement else null
+                        val hasRoad = CatanRulesEngine.getValidRoadEdges(
+                            state.currentPlayer, anchor, state.board, state.buildings, state.roads, state.ships, state.knights
+                        ).isNotEmpty()
+                        val shipsLeft = state.players.getOrNull(state.currentPlayer)?.shipsLeft ?: 0
+                        val hasShip = shipsLeft > 0 && ExpansionRulesEngine.getValidShipEdges(
+                            state.currentPlayer, anchor, state.board, state.buildings, state.roads, state.ships, state.knights, state.pirateHex
+                        ).isNotEmpty()
+                        hasRoad to hasShip
+                    }
+                }
+                val showRoutePieceToggle = routeToggleChoices.first && routeToggleChoices.second
+                val effectiveShipMode = routeToggleChoices.second && (state.setupRouteIsShip || !routeToggleChoices.first)
+
                 val promptText = when (state.uiMode) {
                     UiMode.SETUP_SETTLEMENT -> if (isRound2City) {
                         "Tap a glowing corner to place your starting City"
                     } else {
                         "Tap a glowing corner to place your Settlement"
                     }
-                    UiMode.SETUP_ROAD -> if (state.board.expansionMode.hasSeafarers) {
-                        "Tap a glowing edge next to your piece for a Road or Ship"
-                    } else {
-                        "Tap a glowing edge next to your Settlement to place a Road"
+                    UiMode.SETUP_ROAD -> when {
+                        showRoutePieceToggle && effectiveShipMode -> "Place starting Ship"
+                        showRoutePieceToggle -> "Place starting Road"
+                        effectiveShipMode -> "Tap a glowing coastal edge to launch a Ship"
+                        else -> "Tap a glowing edge next to your Settlement for a Road"
                     }
                     UiMode.BUILD_SETTLEMENT -> "Tap a glowing intersection to build a Settlement"
                     UiMode.BUILD_ROAD -> "Tap a glowing edge to build a Road"
-                    UiMode.FREE_ROAD -> "Tap a glowing edge for a free route (${state.freeRoadsLeft} left)"
+                    UiMode.FREE_ROAD -> when {
+                        showRoutePieceToggle && effectiveShipMode -> "Free Ship (${state.freeRoadsLeft} left)"
+                        showRoutePieceToggle -> "Free Road (${state.freeRoadsLeft} left)"
+                        effectiveShipMode -> "Tap a sea/coastal edge for a free Ship (${state.freeRoadsLeft} left)"
+                        else -> "Tap a glowing edge for a free route (${state.freeRoadsLeft} left)"
+                    }
                     UiMode.BUILD_CITY -> "Tap one of your Settlements to upgrade to a City"
                     UiMode.MOVE_ROBBER -> "Tap any highlighted land hex to move the Robber"
                     UiMode.MOVE_ROBBER_OR_PIRATE -> "Tap a land hex (Robber) or sea hex (Pirate)"
@@ -312,26 +345,102 @@ fun GameScreen(
                         UiMode.MOVE_KNIGHT_DEST,
                         UiMode.BUILD_CITY_WALL
                     )
+                    val promptBorderColor = if (showRoutePieceToggle && effectiveShipMode) {
+                        Color(0xFF38BDF8)
+                    } else {
+                        BronzeHairlineBright
+                    }
                     Row(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .padding(top = 8.dp, start = 12.dp, end = 12.dp)
                             .clip(AncientShapes.Panel)
                             .background(ObsidianMattePanel.copy(alpha = 0.95f))
-                            .border(1.dp, BronzeHairlineBright, AncientShapes.Panel)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .border(1.dp, promptBorderColor, AncientShapes.Panel)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
                             text = promptText,
-                            color = Amber200,
+                            color = if (showRoutePieceToggle && effectiveShipMode) Color(0xFFBAE6FD) else Amber200,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (showRoutePieceToggle) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(AncientShapes.Small)
+                                    .background(ObsidianMatteDeep)
+                                    .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
+                                    .padding(2.dp),
+                                horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val roadActive = !effectiveShipMode
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 32.dp)
+                                        .clip(AncientShapes.Micro)
+                                        .background(if (roadActive) ObsidianMatteSelected else Color.Transparent)
+                                        .border(
+                                            width = if (roadActive) 1.dp else 0.dp,
+                                            color = if (roadActive) Amber400 else Color.Transparent,
+                                            shape = AncientShapes.Micro
+                                        )
+                                        .clickable { viewModel.setSetupRouteIsShip(false) }
+                                        .testTag("btn_route_mode_road")
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    AncientGlyphIcon(
+                                        glyph = AncientGlyph.ROAD,
+                                        tint = if (roadActive) Amber300 else Slate400,
+                                        size = 12.dp,
+                                        contentDescription = "Place Road"
+                                    )
+                                    Text(
+                                        text = "Road",
+                                        color = if (roadActive) Amber200 else Slate400,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .heightIn(min = 32.dp)
+                                        .clip(AncientShapes.Micro)
+                                        .background(if (effectiveShipMode) Color(0xFF0C4A6E) else Color.Transparent)
+                                        .border(
+                                            width = if (effectiveShipMode) 1.dp else 0.dp,
+                                            color = if (effectiveShipMode) Color(0xFF38BDF8) else Color.Transparent,
+                                            shape = AncientShapes.Micro
+                                        )
+                                        .clickable { viewModel.setSetupRouteIsShip(true) }
+                                        .testTag("btn_route_mode_ship")
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    AncientGlyphIcon(
+                                        glyph = AncientGlyph.SHIP,
+                                        tint = if (effectiveShipMode) Color(0xFF38BDF8) else Slate400,
+                                        size = 12.dp,
+                                        contentDescription = "Place Ship"
+                                    )
+                                    Text(
+                                        text = "Ship",
+                                        color = if (effectiveShipMode) Color(0xFFE0F2FE) else Slate400,
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                }
+                            }
+                        }
                         if (canCancel) {
                             Box(
                                 modifier = Modifier
@@ -1003,6 +1112,21 @@ private fun TopGameHud(
                         onClick = { viewModel.toggleAiSpeed() },
                         tag = "btn_speed"
                     )
+                    val hasAiRivals = state.players.any { !it.isHuman }
+                    if (hasAiRivals && (state.geminiAiEnabled || state.geminiAiStatus is GeminiAiStatus.Error)) {
+                        val (aiText, aiColor) = when (state.geminiAiStatus) {
+                            GeminiAiStatus.Ready -> "AI" to Emerald400
+                            is GeminiAiStatus.Thinking -> "AI..." to Amber300
+                            is GeminiAiStatus.Error -> "AI Err" to Rose400
+                            GeminiAiStatus.Disabled -> "AI Off" to Slate400
+                        }
+                        HudSlabButton(
+                            text = aiText,
+                            textColor = aiColor,
+                            onClick = { viewModel.openModal(ActiveModal.Menu) },
+                            tag = "btn_gemini_status"
+                        )
+                    }
                     if (state.playMode == PlayMode.SOLO && state.aiTradeOffersMuted) {
                         HudSlabButton(
                             text = "Offers: Off",
@@ -1052,16 +1176,22 @@ private fun TopGameHud(
                     val pal = state.players.paletteFor(p.id)
                     val active = p.id == state.currentPlayer && state.phase != GamePhase.GAMEOVER
                     val pulsed = state.hudPulsePlayerId == p.id
-                    val vp = ExpansionRulesEngine.calcTotalVP(
-                        pid = p.id,
-                        includeSecret = p.id == state.localSeatId || state.phase == GamePhase.GAMEOVER,
-                        players = state.players,
-                        buildings = state.buildings,
-                        longestRoadOwner = state.longestRoadOwner,
-                        largestArmyOwner = state.largestArmyOwner,
-                        metropolises = state.metropolises,
-                        merchant = state.merchant
-                    )
+                    val vp = remember(
+                        p,
+                        state.localSeatId, state.phase, state.players, state.buildings,
+                        state.longestRoadOwner, state.largestArmyOwner, state.metropolises, state.merchant
+                    ) {
+                        ExpansionRulesEngine.calcTotalVP(
+                            pid = p.id,
+                            includeSecret = p.id == state.localSeatId || state.phase == GamePhase.GAMEOVER,
+                            players = state.players,
+                            buildings = state.buildings,
+                            longestRoadOwner = state.longestRoadOwner,
+                            largestArmyOwner = state.largestArmyOwner,
+                            metropolises = state.metropolises,
+                            merchant = state.merchant
+                        )
+                    }
                     val borderColor = when {
                         pulsed -> BronzeGoldTrim
                         active -> BronzeHairlineBright
@@ -1207,10 +1337,12 @@ private fun TopGameHud(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    val knightStat = if (state.board.expansionMode.hasCitiesAndKnights) {
-                                        ExpansionRulesEngine.computePlayerActiveKnightStrength(p.id, state.knights)
-                                    } else {
-                                        p.knights
+                                    val knightStat = remember(state.board.expansionMode, p.id, p.knights, state.knights) {
+                                        if (state.board.expansionMode.hasCitiesAndKnights) {
+                                            ExpansionRulesEngine.computePlayerActiveKnightStrength(p.id, state.knights)
+                                        } else {
+                                            p.knights
+                                        }
                                     }
                                     AncientGlyphIcon(
                                         glyph = if (state.board.expansionMode.hasCitiesAndKnights) AncientGlyph.SHIELD else AncientGlyph.SWORD,
@@ -1413,34 +1545,49 @@ private fun BottomPlayerDock(
     val myTurn = state.phase == GamePhase.PLAY && state.isLocalPlayersTurn && !state.busy
     val canAct = myTurn && state.hasRolled && state.uiMode !in blockingModes && state.freeRoadsLeft == 0
 
-    val canRoad = canAct && p.roadsLeft > 0 &&
+    val cityCost = if (state.medicineDiscountActive) BUILD_COST_CITY_MEDICINE else BUILD_COST_CITY
+
+    val canRoad = remember(canAct, p.roadsLeft, p.res, localPid, state.board, state.buildings, state.roads, state.ships, state.knights) {
+        canAct && p.roadsLeft > 0 &&
             CatanRulesEngine.canAfford(p, BUILD_COST_ROAD) &&
             CatanRulesEngine.getValidRoadEdges(localPid, null, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
+    }
 
-    val canSettle = canAct && p.settlementsLeft > 0 &&
+    val canSettle = remember(canAct, p.settlementsLeft, p.res, localPid, state.board, state.buildings, state.roads, state.ships, state.knights) {
+        canAct && p.settlementsLeft > 0 &&
             CatanRulesEngine.canAfford(p, BUILD_COST_SETTLEMENT) &&
             CatanRulesEngine.getValidSettlementVertices(localPid, false, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
+    }
 
-    val cityCost = if (state.medicineDiscountActive) BUILD_COST_CITY_MEDICINE else BUILD_COST_CITY
-    val canCity = canAct && p.citiesLeft > 0 &&
+    val canCity = remember(canAct, p.citiesLeft, p.res, cityCost, localPid, state.buildings) {
+        canAct && p.citiesLeft > 0 &&
             CatanRulesEngine.canAfford(p, cityCost) &&
             CatanRulesEngine.getValidCityVertices(localPid, state.buildings).isNotEmpty()
+    }
 
-    val canShip = isSeafarers && canAct && p.shipsLeft > 0 &&
+    val canShip = remember(isSeafarers, canAct, p.shipsLeft, p.res, localPid, state.board, state.buildings, state.roads, state.ships, state.knights, state.pirateHex) {
+        isSeafarers && canAct && p.shipsLeft > 0 &&
             CatanRulesEngine.canAfford(p, BUILD_COST_SHIP) &&
             ExpansionRulesEngine.getValidShipEdges(localPid, null, state.board, state.buildings, state.roads, state.ships, state.knights, state.pirateHex).isNotEmpty()
+    }
 
-    val canSailShip = isSeafarers && canAct && !state.shipMovedThisTurn &&
+    val canSailShip = remember(isSeafarers, canAct, state.shipMovedThisTurn, localPid, state.turnNumber, state.board, state.buildings, state.ships, state.pirateHex) {
+        isSeafarers && canAct && !state.shipMovedThisTurn &&
             ExpansionRulesEngine.getMovableShipEdges(localPid, state.turnNumber, state.board, state.buildings, state.ships, state.pirateHex).isNotEmpty()
+    }
 
-    val canRecruitKnight = isCK && canAct &&
+    val canRecruitKnight = remember(isCK, canAct, p.res, localPid, state.board, state.buildings, state.roads, state.ships, state.knights) {
+        isCK && canAct &&
             ExpansionRulesEngine.canRecruitBasicKnight(localPid, state.knights) &&
             CatanRulesEngine.canAfford(p, BUILD_COST_KNIGHT) &&
             ExpansionRulesEngine.getValidKnightPlacementVertices(localPid, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
+    }
 
-    val canCityWall = isCK && canAct &&
+    val canCityWall = remember(isCK, canAct, state.engineerFreeWallActive, p.res, localPid, state.buildings, state.cityWalls) {
+        isCK && canAct &&
             (state.engineerFreeWallActive || CatanRulesEngine.canAfford(p, BUILD_COST_CITY_WALL)) &&
             ExpansionRulesEngine.getValidCityWallVertices(localPid, state.buildings, state.cityWalls).isNotEmpty()
+    }
 
     val hasAlchemistPreRoll = isCK && myTurn && !state.hasRolled &&
             p.progressCards.contains(ProgressCardType.ALCHEMIST)

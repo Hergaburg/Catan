@@ -10,6 +10,9 @@ import com.example.domain.BoardGenerator
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionAiEngine
 import com.example.domain.ExpansionRulesEngine
+import com.example.domain.GeminiCallResult
+import com.example.domain.GeminiTacticalAdvisor
+import com.example.domain.GeminiTurnActionOption
 import com.example.domain.RivalPersonaAiEngine
 import com.example.model.AI_NAME_POOL
 import com.example.model.ActiveModal
@@ -50,6 +53,7 @@ import com.example.model.FlyingResourceCardAnim
 import com.example.model.FlyingStealCardAnim
 import com.example.model.GameBoard
 import com.example.model.GamePhase
+import com.example.model.GeminiAiStatus
 import com.example.model.HudVpDeltaPop
 import com.example.model.HumanTradeDecision
 import com.example.model.HumanTradeOffer
@@ -121,6 +125,9 @@ data class AppUiState(
     val aiSpeed: AiSpeed = AiSpeed.NORMAL,
     val aiDifficulty: AiDifficulty = AiDifficulty.MEDIUM,
     val activeAiDifficulty: AiDifficulty = AiDifficulty.MEDIUM,
+    val geminiAiEnabled: Boolean = true,
+    val geminiAiStatus: GeminiAiStatus = GeminiAiStatus.Ready,
+    val geminiCallCount: Int = 0,
     val vpTarget: Int = 10,
     val expansionMode: ExpansionMode = ExpansionMode.BASE,
     val seafarersScenario: SeafarersScenario = SeafarersScenario.NEW_SHORES,
@@ -140,6 +147,7 @@ data class AppUiState(
     val hasRolled: Boolean = false,
     val devPlayedThisTurn: Boolean = false,
     val freeRoadsLeft: Int = 0,
+    val setupRouteIsShip: Boolean = false,
     val uiMode: UiMode = UiMode.SETUP_SETTLEMENT,
     val roads: Map<Int, Int> = emptyMap(),
     val buildings: Map<Int, Building> = emptyMap(),
@@ -256,7 +264,8 @@ class GameViewModel : ViewModel() {
         val freeRoadsLeft: Int,
         val restoreUiMode: UiMode,
         val refundedResources: Map<ResourceType, Int> = emptyMap(),
-        val revokedResources: Map<ResourceType, Int> = emptyMap()
+        val revokedResources: Map<ResourceType, Int> = emptyMap(),
+        val medicineDiscountActive: Boolean = false
     )
 
     private val _state = MutableStateFlow(AppUiState())
@@ -267,12 +276,11 @@ class GameViewModel : ViewModel() {
     private var discardDeferred: CompletableDeferred<Unit>? = null
     private var stealDeferred: CompletableDeferred<Int>? = null
     private var aiTableTradeDeferred: CompletableDeferred<HumanTableTradeDecision>? = null
-    private val lastHumanPromptTurnByAi = mutableMapOf<Int, Int>()
-    private var lastGlobalHumanPromptTurn: Int = -99
     private var goldPickDeferred: CompletableDeferred<Unit>? = null
     private var pillageDeferred: CompletableDeferred<Int>? = null
     private var multiHumanWaitDeferred: CompletableDeferred<Unit>? = null
     private var activeTurnJob: Job? = null
+    private var tradeEvalJob: Job? = null
     private val undoStack = ArrayDeque<UndoSnapshot>()
     private var animIdCounter = 1L
     private var humanTradeIdCounter = 1
@@ -865,6 +873,52 @@ class GameViewModel : ViewModel() {
         broadcastLanLobbyIfHosting()
     }
 
+    fun setGeminiAiEnabled(enabled: Boolean) {
+        SoundSynthesizer.sfxStoneButtonClick()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { s ->
+            s.copy(
+                geminiAiEnabled = enabled,
+                geminiAiStatus = if (enabled) GeminiAiStatus.Ready else GeminiAiStatus.Disabled
+            )
+        }
+    }
+
+    fun toggleGeminiAiEnabled() {
+        setGeminiAiEnabled(!_state.value.geminiAiEnabled)
+    }
+
+    private suspend fun <T> runGeminiDecision(
+        label: String,
+        block: suspend () -> GeminiCallResult<T>
+    ): T? {
+        if (!_state.value.geminiAiEnabled) return null
+        _state.update { it.copy(geminiAiStatus = GeminiAiStatus.Thinking(label)) }
+        return when (val result = block()) {
+            is GeminiCallResult.Success -> {
+                _state.update { s ->
+                    s.copy(
+                        geminiAiStatus = if (s.geminiAiEnabled) GeminiAiStatus.Ready else GeminiAiStatus.Disabled,
+                        geminiCallCount = s.geminiCallCount + 1
+                    )
+                }
+                result.value
+            }
+            is GeminiCallResult.Error -> {
+                _state.update { s ->
+                    s.copy(
+                        geminiAiStatus = if (s.geminiAiEnabled) {
+                            GeminiAiStatus.Error(result.message)
+                        } else {
+                            GeminiAiStatus.Disabled
+                        }
+                    )
+                }
+                null
+            }
+        }
+    }
+
     fun toggleAiSpeed() {
         SoundSynthesizer.sfxStoneButtonClick()
         emitHaptic(TactilePulse.STONE_TAP)
@@ -1047,6 +1101,8 @@ class GameViewModel : ViewModel() {
             }
             return
         }
+        tradeEvalJob?.cancel()
+        tradeEvalJob = null
         SoundSynthesizer.sfxModalClose()
         emitHaptic(TactilePulse.STONE_TAP)
         _state.update {
@@ -1144,8 +1200,6 @@ class GameViewModel : ViewModel() {
         stealDeferred?.cancel()
         aiTableTradeDeferred?.cancel()
         aiTableTradeDeferred = null
-        lastHumanPromptTurnByAi.clear()
-        lastGlobalHumanPromptTurn = -99
         goldPickDeferred?.cancel()
         pillageDeferred?.cancel()
         multiHumanWaitDeferred?.cancel()
@@ -1240,6 +1294,8 @@ class GameViewModel : ViewModel() {
             it.copy(
                 isInGame = true,
                 activeAiDifficulty = lockedDifficulty,
+                geminiAiStatus = if (s.geminiAiEnabled) GeminiAiStatus.Ready else GeminiAiStatus.Disabled,
+                geminiCallCount = 0,
                 board = matchBoard,
                 players = players,
                 phase = GamePhase.SETUP,
@@ -1258,6 +1314,7 @@ class GameViewModel : ViewModel() {
                 hasRolled = false,
                 devPlayedThisTurn = false,
                 freeRoadsLeft = 0,
+                setupRouteIsShip = false,
                 uiMode = if (firstIsHuman) UiMode.SETUP_SETTLEMENT else UiMode.IDLE,
                 roads = emptyMap(),
                 buildings = emptyMap(),
@@ -1376,7 +1433,8 @@ class GameViewModel : ViewModel() {
                 canUndo = undoStack.isNotEmpty(),
                 lastUndoLabel = undoStack.lastOrNull()?.actionLabel,
                 awardClaimAnim = if (lrChanged && st.awardClaimAnim?.awardType == AwardType.LONGEST_ROAD) null else st.awardClaimAnim,
-                highlightedRoadEdges = if (lrChanged) emptySet() else st.highlightedRoadEdges
+                highlightedRoadEdges = if (lrChanged) emptySet() else st.highlightedRoadEdges,
+                medicineDiscountActive = snap.medicineDiscountActive
             )
         }
 
@@ -1980,6 +2038,7 @@ class GameViewModel : ViewModel() {
                     phase = GamePhase.PLAY,
                     setupIdx = nextIdx,
                     setupLastSettlement = null,
+                    setupRouteIsShip = false,
                     currentPlayer = firstPlayPlayer,
                     hasRolled = false,
                     uiMode = UiMode.IDLE
@@ -2007,6 +2066,7 @@ class GameViewModel : ViewModel() {
             it.copy(
                 setupIdx = nextIdx,
                 setupLastSettlement = null,
+                setupRouteIsShip = false,
                 currentPlayer = nextPlayer,
                 uiMode = if (nextIsHuman) UiMode.SETUP_SETTLEMENT else UiMode.IDLE
             )
@@ -2088,7 +2148,23 @@ class GameViewModel : ViewModel() {
                 if (isSecondRound) {
                     grantSecondSettlementResources(pid, vid)
                 }
-                _state.update { it.copy(setupLastSettlement = vid, uiMode = UiMode.SETUP_ROAD) }
+                val afterPlace = _state.value
+                val roadEdges = CatanRulesEngine.getValidRoadEdges(
+                    pid, vid, afterPlace.board, afterPlace.buildings, afterPlace.roads, afterPlace.ships, afterPlace.knights
+                )
+                val shipEdges = if (afterPlace.board.expansionMode.hasSeafarers) {
+                    ExpansionRulesEngine.getValidShipEdges(
+                        pid, vid, afterPlace.board, afterPlace.buildings, afterPlace.roads, afterPlace.ships, afterPlace.knights, afterPlace.pirateHex
+                    )
+                } else emptyList()
+                val defaultToShip = roadEdges.isEmpty() && shipEdges.isNotEmpty()
+                _state.update {
+                    it.copy(
+                        setupLastSettlement = vid,
+                        setupRouteIsShip = defaultToShip,
+                        uiMode = UiMode.SETUP_ROAD
+                    )
+                }
             }
             UiMode.BUILD_SETTLEMENT -> {
                 val valid = CatanRulesEngine.getValidSettlementVertices(pid, false, s.board, s.buildings, s.roads, s.ships, s.knights)
@@ -2127,7 +2203,8 @@ class GameViewModel : ViewModel() {
                         setupLastSettlement = s.setupLastSettlement,
                         freeRoadsLeft = s.freeRoadsLeft,
                         restoreUiMode = UiMode.IDLE,
-                        refundedResources = cost
+                        refundedResources = cost,
+                        medicineDiscountActive = s.medicineDiscountActive
                     )
                 )
                 placeCityInternal(pid, vid)
@@ -2242,11 +2319,20 @@ class GameViewModel : ViewModel() {
         }
     }
 
-    fun onEdgeTapped(eid: Int) {
+    fun setSetupRouteIsShip(useShip: Boolean) {
+        val s = _state.value
+        if (!s.board.expansionMode.hasSeafarers) return
+        if (s.setupRouteIsShip == useShip) return
+        SoundSynthesizer.sfxStoneButtonClick()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { it.copy(setupRouteIsShip = useShip) }
+    }
+
+    fun onEdgeTapped(eid: Int, preferShip: Boolean? = null) {
         val s = _state.value
         if (s.playMode.isRemoteClient) {
             if (!s.isLocalPlayersTurn) return
-            sendRemoteClientAction("TAP_EDGE", mapOf("eid" to eid))
+            sendRemoteClientAction("TAP_EDGE", mapOf("eid" to eid, "asShip" to (preferShip ?: s.setupRouteIsShip)))
             return
         }
         if (!canActOnCurrentTurn(s)) return
@@ -2257,21 +2343,26 @@ class GameViewModel : ViewModel() {
         when (s.uiMode) {
             UiMode.SETUP_ROAD -> {
                 val validRoads = CatanRulesEngine.getValidRoadEdges(pid, s.setupLastSettlement, s.board, s.buildings, s.roads, s.ships, s.knights)
-                val validShips = if (s.board.expansionMode.hasSeafarers) {
+                val validShips = if (s.board.expansionMode.hasSeafarers && s.players[pid].shipsLeft > 0) {
                     ExpansionRulesEngine.getValidShipEdges(pid, s.setupLastSettlement, s.board, s.buildings, s.roads, s.ships, s.knights, s.pirateHex)
                 } else emptyList()
                 val edge = s.board.edges.getOrNull(eid) ?: return
-                if (edge.edgeTerrain == EdgeTerrain.SEA && validShips.contains(eid)) {
+                val wantShip = preferShip ?: s.setupRouteIsShip
+                val placeShip = when {
+                    edge.edgeTerrain == EdgeTerrain.SEA && validShips.contains(eid) -> true
+                    wantShip && validShips.contains(eid) -> true
+                    !wantShip && validRoads.contains(eid) -> false
+                    validShips.contains(eid) -> true
+                    validRoads.contains(eid) -> false
+                    else -> return
+                }
+                if (placeShip) {
                     placeShipInternal(pid, eid, isFree = true)
                     addLog("$who launched a starting coastal Ship.", AncientGlyph.SHIP)
                     advanceSetup()
-                } else if (validRoads.contains(eid)) {
+                } else {
                     placeRoadInternal(pid, eid, isFree = true)
                     addLog("$who placed a starting settlement & road.", AncientGlyph.ROAD)
-                    advanceSetup()
-                } else if (validShips.contains(eid)) {
-                    placeShipInternal(pid, eid, isFree = true)
-                    addLog("$who launched a starting coastal Ship.", AncientGlyph.SHIP)
                     advanceSetup()
                 }
             }
@@ -2345,9 +2436,17 @@ class GameViewModel : ViewModel() {
                 val validShips = if (s.board.expansionMode.hasSeafarers && s.players[pid].shipsLeft > 0) {
                     ExpansionRulesEngine.getValidShipEdges(pid, null, s.board, s.buildings, s.roads, s.ships, s.knights, s.pirateHex)
                 } else emptyList()
+                val edge = s.board.edges.getOrNull(eid) ?: return
+                val wantShip = preferShip ?: s.setupRouteIsShip
 
-                val placeShip = !validRoads.contains(eid) && validShips.contains(eid)
-                if (!validRoads.contains(eid) && !placeShip) return
+                val placeShip = when {
+                    edge.edgeTerrain == EdgeTerrain.SEA && validShips.contains(eid) -> true
+                    wantShip && validShips.contains(eid) -> true
+                    !wantShip && validRoads.contains(eid) -> false
+                    validShips.contains(eid) -> true
+                    validRoads.contains(eid) -> false
+                    else -> return
+                }
 
                 clearUndoHistory()
                 if (placeShip) {
@@ -2362,10 +2461,19 @@ class GameViewModel : ViewModel() {
                 val moreShips = afterState.board.expansionMode.hasSeafarers && afterState.players[pid].shipsLeft > 0 &&
                     ExpansionRulesEngine.getValidShipEdges(pid, null, afterState.board, afterState.buildings, afterState.roads, afterState.ships, afterState.knights, afterState.pirateHex).isNotEmpty()
                 if (left > 0 && (moreRoads || moreShips)) {
-                    _state.update { it.copy(freeRoadsLeft = left) }
-                    addLog("$who placed a free route ($left left).", AncientGlyph.ROAD)
+                    val autoShip = !moreRoads && moreShips
+                    _state.update {
+                        it.copy(
+                            freeRoadsLeft = left,
+                            setupRouteIsShip = if (autoShip) true else if (!moreShips) false else it.setupRouteIsShip
+                        )
+                    }
+                    addLog(
+                        if (placeShip) "$who launched a free Ship ($left left)." else "$who placed a free Road ($left left).",
+                        if (placeShip) AncientGlyph.SHIP else AncientGlyph.ROAD
+                    )
                 } else {
-                    _state.update { it.copy(freeRoadsLeft = 0, uiMode = UiMode.IDLE) }
+                    _state.update { it.copy(freeRoadsLeft = 0, setupRouteIsShip = false, uiMode = UiMode.IDLE) }
                 }
                 checkVictory()
             }
@@ -3438,23 +3546,51 @@ class GameViewModel : ViewModel() {
             }
             addLog(prompt, AncientGlyph.ROBBER)
         } else {
-            val (movePirate, targetHex) = ExpansionAiEngine.chooseRobberOrPirateTarget(
-                aiId = rollerId,
-                robberHex = sNow.robberHex,
-                pirateHex = sNow.pirateHex,
-                vpTarget = sNow.vpTarget,
-                difficulty = sNow.activeAiDifficulty,
-                board = sNow.board,
-                buildings = sNow.buildings,
-                ships = sNow.ships,
-                players = sNow.players,
-                longestRoadOwner = sNow.longestRoadOwner,
-                largestArmyOwner = sNow.largestArmyOwner
-            )
-            if (movePirate) {
-                executePirateArrival(rollerId, targetHex)
+            val geminiRobber = if (sNow.geminiAiEnabled) {
+                runGeminiDecision("Robber/Pirate") {
+                    GeminiTacticalAdvisor.chooseRobberOrPirateMove(
+                        aiId = rollerId,
+                        robberHex = sNow.robberHex,
+                        pirateHex = sNow.pirateHex,
+                        vpTarget = sNow.vpTarget,
+                        difficulty = sNow.activeAiDifficulty,
+                        board = sNow.board,
+                        buildings = sNow.buildings,
+                        ships = sNow.ships,
+                        players = sNow.players,
+                        longestRoadOwner = sNow.longestRoadOwner,
+                        largestArmyOwner = sNow.largestArmyOwner,
+                        metropolises = sNow.metropolises,
+                        merchant = sNow.merchant
+                    )
+                }
+            } else null
+
+            if (geminiRobber != null) {
+                if (geminiRobber.movePirate) {
+                    executePirateArrival(rollerId, geminiRobber.hexId, preferredVictimId = geminiRobber.victimId)
+                } else {
+                    executeRobberArrival(rollerId, geminiRobber.hexId, preferredVictimId = geminiRobber.victimId)
+                }
             } else {
-                executeRobberArrival(rollerId, targetHex)
+                val (movePirate, targetHex) = ExpansionAiEngine.chooseRobberOrPirateTarget(
+                    aiId = rollerId,
+                    robberHex = sNow.robberHex,
+                    pirateHex = sNow.pirateHex,
+                    vpTarget = sNow.vpTarget,
+                    difficulty = sNow.activeAiDifficulty,
+                    board = sNow.board,
+                    buildings = sNow.buildings,
+                    ships = sNow.ships,
+                    players = sNow.players,
+                    longestRoadOwner = sNow.longestRoadOwner,
+                    largestArmyOwner = sNow.largestArmyOwner
+                )
+                if (movePirate) {
+                    executePirateArrival(rollerId, targetHex)
+                } else {
+                    executeRobberArrival(rollerId, targetHex)
+                }
             }
         }
     }
@@ -3545,37 +3681,43 @@ class GameViewModel : ViewModel() {
         val toH = s.board.hexes.getOrNull(toHexId) ?: return
         val fromH = fromHexId?.let { s.board.hexes.getOrNull(it) }
         if (fromH != null && fromHexId != toHexId) {
+            val flightMs = speedDelay(760).toInt().coerceIn(360, 1400)
             _state.update {
                 it.copy(
                     pirateInFlight = true,
                     pirateHex = toHexId,
-                    pirateFlight = RobberFlightAnim(fromH.cx, fromH.cy, toH.cx, toH.cy, 0f)
+                    pirateFlight = RobberFlightAnim(
+                        fromX = fromH.cx,
+                        fromY = fromH.cy,
+                        toX = toH.cx,
+                        toY = toH.cy,
+                        durationMs = flightMs
+                    )
                 )
             }
-            val steps = 20
-            val stepDelay = speedDelay(820 / steps)
-            for (i in 1..steps) {
-                val t = i.toFloat() / steps
-                _state.update { st -> st.copy(pirateFlight = st.pirateFlight?.copy(progress = t)) }
-                delay(stepDelay)
-            }
+            delay(flightMs.toLong())
         } else {
             _state.update { it.copy(pirateHex = toHexId) }
         }
         SoundSynthesizer.sfxRobberSlam()
         emitHaptic(TactilePulse.HEAVY_IMPACT)
+        val shockMs = speedDelay(720).toInt().coerceIn(380, 1200)
         _state.update {
             it.copy(
                 pirateInFlight = false,
                 pirateFlight = null,
-                robberShockwave = RobberLandingShockwave(toHexId, toH.cx, toH.cy)
+                robberShockwave = RobberLandingShockwave(toHexId, toH.cx, toH.cy, durationMs = shockMs)
             )
         }
-        delay(speedDelay(800))
+        delay(shockMs.toLong())
         _state.update { it.copy(robberShockwave = null) }
     }
 
-    private suspend fun executePirateArrival(thiefId: Int, targetSeaHexId: Int) {
+    private suspend fun executePirateArrival(
+        thiefId: Int,
+        targetSeaHexId: Int,
+        preferredVictimId: Int? = null
+    ) {
         val prevPirate = _state.value.pirateHex
         animatePirateMove(prevPirate, targetSeaHexId)
         val s = _state.value
@@ -3601,7 +3743,7 @@ class GameViewModel : ViewModel() {
                 deferred.await()
             }
         } else {
-            AiStrategyEngine.chooseStealVictim(
+            preferredVictimId?.takeIf { it in targets } ?: AiStrategyEngine.chooseStealVictim(
                 targets = targets,
                 difficulty = s.activeAiDifficulty,
                 players = s.players,
@@ -3614,7 +3756,12 @@ class GameViewModel : ViewModel() {
         _state.update { it.copy(uiMode = UiMode.IDLE) }
     }
 
-    private suspend fun executeRobberArrival(thiefId: Int, targetHexId: Int, stealFromAll: Boolean = false) {
+    private suspend fun executeRobberArrival(
+        thiefId: Int,
+        targetHexId: Int,
+        stealFromAll: Boolean = false,
+        preferredVictimId: Int? = null
+    ) {
         val prevHexId = _state.value.robberHex
         animateRobberMove(prevHexId, targetHexId)
 
@@ -3650,7 +3797,7 @@ class GameViewModel : ViewModel() {
                 deferred.await()
             }
         } else {
-            AiStrategyEngine.chooseStealVictim(
+            preferredVictimId?.takeIf { it in targets } ?: AiStrategyEngine.chooseStealVictim(
                 targets = targets,
                 difficulty = s.activeAiDifficulty,
                 players = s.players,
@@ -3702,34 +3849,33 @@ class GameViewModel : ViewModel() {
         val tx = if (toH.number != null) toH.cx + 22f else toH.cx
         val ty = if (toH.number != null) toH.cy - 18f else toH.cy - 2f
 
+        val flightMs = speedDelay(820).toInt().coerceIn(380, 1450)
         _state.update {
             it.copy(
                 robberInFlight = true,
                 robberHex = toHexId,
-                robberFlight = RobberFlightAnim(fx, fy, tx, ty, 0f)
+                robberFlight = RobberFlightAnim(
+                    fromX = fx,
+                    fromY = fy,
+                    toX = tx,
+                    toY = ty,
+                    durationMs = flightMs
+                )
             )
         }
-
-        val steps = 22
-        val stepDelay = speedDelay(980 / steps)
-        for (i in 1..steps) {
-            val t = i.toFloat() / steps
-            _state.update { st ->
-                st.copy(robberFlight = st.robberFlight?.copy(progress = t))
-            }
-            delay(stepDelay)
-        }
+        delay(flightMs.toLong())
 
         SoundSynthesizer.sfxRobberSlam()
         emitHaptic(TactilePulse.HEAVY_IMPACT)
+        val shockMs = speedDelay(760).toInt().coerceIn(380, 1250)
         _state.update {
             it.copy(
                 robberInFlight = false,
                 robberFlight = null,
-                robberShockwave = RobberLandingShockwave(toHexId, toH.cx, toH.cy)
+                robberShockwave = RobberLandingShockwave(toHexId, toH.cx, toH.cy, durationMs = shockMs)
             )
         }
-        delay(speedDelay(920))
+        delay(shockMs.toLong())
         _state.update { it.copy(robberShockwave = null) }
     }
 
@@ -3867,6 +4013,104 @@ class GameViewModel : ViewModel() {
         }
 
         emitHaptic(TactilePulse.STONE_TAP)
+
+        val activeGives = giveMap.filterValues { it > 0 }
+        val activeGets = getMap.filterValues { it > 0 }
+
+        if (s.geminiAiEnabled && activeGives.isNotEmpty() && activeGets.isNotEmpty()) {
+            _state.update {
+                it.copy(
+                    rivalTradeStatus = RivalTradeStatus.Evaluating,
+                    tradeFeedbackMsg = ""
+                )
+            }
+            try {
+                tradeEvalJob?.cancel()
+                tradeEvalJob = viewModelScope.launch {
+                    val snapshot = _state.value
+                    val geminiBatch = runGeminiDecision("Table Trade") {
+                        GeminiTacticalAdvisor.evaluateTableTradeBatch(
+                            humanId = pid,
+                            playerGives = activeGives,
+                            playerRequests = activeGets,
+                            vpTarget = snapshot.vpTarget,
+                            difficulty = snapshot.activeAiDifficulty,
+                            players = snapshot.players,
+                            buildings = snapshot.buildings,
+                            longestRoadOwner = snapshot.longestRoadOwner,
+                            largestArmyOwner = snapshot.largestArmyOwner,
+                            metropolises = snapshot.metropolises,
+                            merchant = snapshot.merchant
+                        )
+                    }
+                    val round = if (geminiBatch != null) {
+                        val aiRivals = snapshot.players.filter { !it.isHuman && it.id != pid }
+                        val responses = aiRivals.map { rival ->
+                            val dec = geminiBatch[rival.id]
+                            when (dec?.decision) {
+                                RivalTradeDecision.ACCEPT -> RivalTradeProposal(
+                                    rivalId = rival.id,
+                                    rivalName = rival.name,
+                                    decision = RivalTradeDecision.ACCEPT,
+                                    dialogue = "",
+                                    moodTag = "TACTICAL",
+                                    playerGives = activeGives,
+                                    playerReceives = activeGets
+                                )
+                                RivalTradeDecision.COUNTER -> RivalTradeProposal(
+                                    rivalId = rival.id,
+                                    rivalName = rival.name,
+                                    decision = RivalTradeDecision.COUNTER,
+                                    dialogue = "",
+                                    moodTag = "TACTICAL",
+                                    playerGives = dec.counterPlayerGives,
+                                    playerReceives = dec.counterPlayerReceives
+                                )
+                                else -> RivalTradeProposal(
+                                    rivalId = rival.id,
+                                    rivalName = rival.name,
+                                    decision = RivalTradeDecision.REJECT,
+                                    dialogue = "",
+                                    moodTag = "TACTICAL"
+                                )
+                            }
+                        }
+                        TableTradeRoundResult(
+                            proposedGives = activeGives,
+                            proposedReceives = activeGets,
+                            responses = responses
+                        )
+                    } else {
+                        RivalPersonaAiEngine.negotiateTableTradeWithAllAi(
+                            playerGives = activeGives,
+                            playerRequests = activeGets,
+                            vpTarget = snapshot.vpTarget,
+                            players = snapshot.players,
+                            buildings = snapshot.buildings,
+                            longestRoadOwner = snapshot.longestRoadOwner,
+                            largestArmyOwner = snapshot.largestArmyOwner,
+                            difficulty = snapshot.activeAiDifficulty
+                        )
+                    }
+                    if (_state.value.activeModal !is ActiveModal.Trade || _state.value.currentPlayer != pid) return@launch
+                    _state.update {
+                        it.copy(
+                            rivalTradeStatus = RivalTradeStatus.TableEvaluated(round),
+                            tradeFeedbackMsg = ""
+                        )
+                    }
+                    val anyInterested = round.responses.any { it.decision != RivalTradeDecision.REJECT }
+                    if (anyInterested) {
+                        SoundSynthesizer.sfxBronzeLatch()
+                    } else {
+                        SoundSynthesizer.sfxTradeRejected()
+                    }
+                }
+                return
+            } catch (_: IllegalStateException) {
+                // Pure JVM unit test without Dispatchers.Main — fall through to synchronous heuristic
+            }
+        }
 
         val round = RivalPersonaAiEngine.negotiateTableTradeWithAllAi(
             playerGives = giveMap,
@@ -4553,6 +4797,14 @@ class GameViewModel : ViewModel() {
             return
         }
 
+        if (s.geminiAiEnabled) {
+            negotiateTableTradeWithAi(
+                giveMap = activeGives,
+                getMap = activeGets
+            )
+            return
+        }
+
         val (partner, _) = CatanRulesEngine.evaluateAiTradePartner(
             giveMap = activeGives,
             getMap = activeGets,
@@ -4693,12 +4945,14 @@ class GameViewModel : ViewModel() {
                 val validShips = if (cur.board.expansionMode.hasSeafarers) {
                     ExpansionRulesEngine.getValidShipEdges(pid, null, cur.board, cur.buildings, cur.roads, cur.ships, cur.knights, cur.pirateHex)
                 } else emptyList()
-                val hasSpots = validEdges.isNotEmpty() || validShips.isNotEmpty()
+                val canBuildRoad = validEdges.isNotEmpty() && cur.players[pid].roadsLeft > 0
+                val canBuildShip = validShips.isNotEmpty() && cur.players[pid].shipsLeft > 0
                 val piecesAvail = cur.players[pid].roadsLeft + if (cur.board.expansionMode.hasSeafarers) cur.players[pid].shipsLeft else 0
-                val roadsAvail = if (!hasSpots) 0 else minOf(2, piecesAvail)
+                val roadsAvail = if (!canBuildRoad && !canBuildShip) 0 else minOf(2, piecesAvail)
                 _state.update {
                     it.copy(
                         freeRoadsLeft = roadsAvail,
+                        setupRouteIsShip = !canBuildRoad && canBuildShip,
                         uiMode = if (roadsAvail > 0) UiMode.FREE_ROAD else UiMode.IDLE
                     )
                 }
@@ -5067,7 +5321,20 @@ class GameViewModel : ViewModel() {
                 addLog("Mining extracted +$gain Ore for $who!", AncientGlyph.ISLAND)
             }
             ProgressCardType.ROAD_BUILDING -> {
-                _state.update { it.copy(freeRoadsLeft = 2, uiMode = UiMode.FREE_ROAD) }
+                val cur = _state.value
+                val validEdges = CatanRulesEngine.getValidRoadEdges(pid, null, cur.board, cur.buildings, cur.roads, cur.ships, cur.knights)
+                val validShips = if (cur.board.expansionMode.hasSeafarers) {
+                    ExpansionRulesEngine.getValidShipEdges(pid, null, cur.board, cur.buildings, cur.roads, cur.ships, cur.knights, cur.pirateHex)
+                } else emptyList()
+                val canBuildRoad = validEdges.isNotEmpty() && cur.players[pid].roadsLeft > 0
+                val canBuildShip = validShips.isNotEmpty() && cur.players[pid].shipsLeft > 0
+                _state.update {
+                    it.copy(
+                        freeRoadsLeft = 2,
+                        setupRouteIsShip = !canBuildRoad && canBuildShip,
+                        uiMode = UiMode.FREE_ROAD
+                    )
+                }
                 addLog("Road Building: place up to 2 free roads or ships!", AncientGlyph.ROAD)
             }
             ProgressCardType.SMITH -> {
@@ -5474,13 +5741,31 @@ class GameViewModel : ViewModel() {
                     val isSeafarers = s1.board.expansionMode.hasSeafarers
                     val expectedSettlements = (s1.setupIdx / s1.players.size) + 1
                     val existingAiSettlements = s1.buildings.entries.filter { it.value.owner == pid }.map { it.key }
+                    var geminiPreferShip: Boolean? = null
                     val chosenV = if (existingAiSettlements.size >= expectedSettlements) {
                         s1.setupLastSettlement ?: existingAiSettlements.last()
                     } else {
                         val validV = CatanRulesEngine.getValidSettlementVertices(
                             pid, true, s1.board, s1.buildings, s1.roads, s1.ships, s1.knights
                         )
-                        val pickedV = AiStrategyEngine.chooseSettlementVertex(
+                        val geminiSetup = if (s1.geminiAiEnabled && validV.size >= 2) {
+                            runGeminiDecision("Setup") {
+                                GeminiTacticalAdvisor.chooseSetupMove(
+                                    aiId = pid,
+                                    validVertices = validV,
+                                    isRound2 = isRound2,
+                                    isSeafarers = isSeafarers,
+                                    isCK = isCK,
+                                    difficulty = difficulty,
+                                    board = s1.board,
+                                    buildings = s1.buildings,
+                                    roads = s1.roads,
+                                    ships = s1.ships
+                                )
+                            }
+                        } else null
+                        geminiPreferShip = geminiSetup?.preferShip
+                        val pickedV = geminiSetup?.vertexId ?: AiStrategyEngine.chooseSettlementVertex(
                             aiId = pid,
                             validVertices = validV,
                             isSetup = true,
@@ -5509,7 +5794,21 @@ class GameViewModel : ViewModel() {
                         )
                     } else emptyList()
 
-                    val preferShip = validShips.isNotEmpty() && (validE.isEmpty() || Random.nextFloat() < 0.35f)
+                    val preferShip = if (isSeafarers && validShips.isNotEmpty() && geminiPreferShip != null) {
+                        geminiPreferShip == true || validE.isEmpty()
+                    } else {
+                        ExpansionAiEngine.shouldPreferStartingShip(
+                            aiId = pid,
+                            settlementVertexId = chosenV,
+                            validRoadEdges = validE,
+                            validShipEdges = validShips,
+                            difficulty = difficulty,
+                            board = s2.board,
+                            buildings = s2.buildings,
+                            ships = s2.ships,
+                            players = s2.players
+                        )
+                    }
                     if (preferShip) {
                         val chosenS = ExpansionAiEngine.chooseShipEdge(
                             aiId = pid,
@@ -5524,6 +5823,7 @@ class GameViewModel : ViewModel() {
                             longestRoadOwner = s2.longestRoadOwner
                         )
                         placeShipInternal(pid, chosenS, isFree = true)
+                        addLog("$aiName launched a starting coastal Ship.", AncientGlyph.SHIP)
                     } else if (validE.isNotEmpty()) {
                         val chosenE = AiStrategyEngine.chooseRoadEdge(
                             aiId = pid,
@@ -5577,7 +5877,33 @@ class GameViewModel : ViewModel() {
                             updateAwardsAndCheckState()
                             addLog("$aiName played a Knight!", AncientGlyph.SWORD)
                             val sAfterKnight = _state.value
-                            if (isSeafarers) {
+                            val geminiKnightRobber = if (sAfterKnight.geminiAiEnabled) {
+                                runGeminiDecision("Knight") {
+                                    GeminiTacticalAdvisor.chooseRobberOrPirateMove(
+                                        aiId = pid,
+                                        robberHex = sAfterKnight.robberHex,
+                                        pirateHex = sAfterKnight.pirateHex,
+                                        vpTarget = sAfterKnight.vpTarget,
+                                        difficulty = difficulty,
+                                        board = sAfterKnight.board,
+                                        buildings = sAfterKnight.buildings,
+                                        ships = sAfterKnight.ships,
+                                        players = sAfterKnight.players,
+                                        longestRoadOwner = sAfterKnight.longestRoadOwner,
+                                        largestArmyOwner = sAfterKnight.largestArmyOwner,
+                                        metropolises = sAfterKnight.metropolises,
+                                        merchant = sAfterKnight.merchant
+                                    )
+                                }
+                            } else null
+
+                            if (geminiKnightRobber != null) {
+                                if (geminiKnightRobber.movePirate) {
+                                    executePirateArrival(pid, geminiKnightRobber.hexId, preferredVictimId = geminiKnightRobber.victimId)
+                                } else {
+                                    executeRobberArrival(pid, geminiKnightRobber.hexId, preferredVictimId = geminiKnightRobber.victimId)
+                                }
+                            } else if (isSeafarers) {
                                 val (movePirate, targetHex) = ExpansionAiEngine.chooseRobberOrPirateTarget(
                                     aiId = pid,
                                     robberHex = sAfterKnight.robberHex,
@@ -5646,6 +5972,7 @@ class GameViewModel : ViewModel() {
                 delay(speedDelay(650))
 
                 // 3. Play Base Dev Cards OR C&K Progress Cards
+                var geminiTurnCalls = 0
                 if (isCK) {
                     var playedCount = 0
                     while (playedCount < 2) {
@@ -5680,9 +6007,40 @@ class GameViewModel : ViewModel() {
                         val yopIdx = aiDev.dev.indexOf(DevCardType.YEAR_OF_PLENTY)
                         val monoIdx = aiDev.dev.indexOf(DevCardType.MONOPOLY)
                         val rbIdx = aiDev.dev.indexOf(DevCardType.ROAD_BUILDING)
+                        val canRb = rbIdx != -1 && (aiDev.roadsLeft > 0 || (isSeafarers && aiDev.shipsLeft > 0))
 
-                        if (yopIdx != -1) {
-                            val (r1, r2) = AiStrategyEngine.chooseYearOfPlentyResources(
+                        val devOptions = buildList {
+                            if (yopIdx != -1) add(GeminiTurnActionOption("PLAY_YOP", "Play Year of Plenty (+2 chosen resources)"))
+                            if (monoIdx != -1) add(GeminiTurnActionOption("PLAY_MONOPOLY", "Play Monopoly (take 1 resource type from all rivals)"))
+                            if (canRb) add(GeminiTurnActionOption("PLAY_ROAD_BUILDING", "Play Road Building (2 free roads/ships)"))
+                        }
+                        val geminiDevChoice = if (sDev.geminiAiEnabled && devOptions.isNotEmpty() && geminiTurnCalls < 2) {
+                            geminiTurnCalls++
+                            runGeminiDecision("Dev Card") {
+                                GeminiTacticalAdvisor.chooseTurnAction(
+                                    aiId = pid,
+                                    vpTarget = sDev.vpTarget,
+                                    difficulty = difficulty,
+                                    options = devOptions + GeminiTurnActionOption("HOLD_DEV", "Save dev card for a later turn"),
+                                    players = sDev.players,
+                                    buildings = sDev.buildings,
+                                    longestRoadOwner = sDev.longestRoadOwner,
+                                    largestArmyOwner = sDev.largestArmyOwner,
+                                    metropolises = sDev.metropolises,
+                                    merchant = sDev.merchant
+                                )
+                            }
+                        } else null
+
+                        val chosenDevCode = geminiDevChoice?.actionCode ?: when {
+                            yopIdx != -1 -> "PLAY_YOP"
+                            monoIdx != -1 -> "PLAY_MONOPOLY"
+                            canRb -> "PLAY_ROAD_BUILDING"
+                            else -> "HOLD_DEV"
+                        }
+
+                        if (chosenDevCode == "PLAY_YOP" && yopIdx != -1) {
+                            val fallbackYop = AiStrategyEngine.chooseYearOfPlentyResources(
                                 ai = aiDev,
                                 difficulty = difficulty,
                                 board = sDev.board,
@@ -5690,6 +6048,8 @@ class GameViewModel : ViewModel() {
                                 roads = sDev.roads,
                                 devDeckNotEmpty = sDev.devDeck.isNotEmpty()
                             )
+                            val r1 = geminiDevChoice?.resource1 ?: fallbackYop.first
+                            val r2 = geminiDevChoice?.resource2 ?: fallbackYop.second
                             val newDev = aiDev.dev.toMutableList().apply { removeAt(yopIdx) }
                             val newRes = aiDev.res.toMutableMap().apply {
                                 put(r1, (get(r1) ?: 0) + 1)
@@ -5702,8 +6062,8 @@ class GameViewModel : ViewModel() {
                                 st.copy(players = newPlayers, devPlayedThisTurn = true)
                             }
                             addLog("$aiName played Year of Plenty.", AncientGlyph.WHEAT_PLENTY)
-                        } else if (monoIdx != -1) {
-                            val chosenMono = AiStrategyEngine.chooseMonopolyResource(
+                        } else if (chosenDevCode == "PLAY_MONOPOLY" && monoIdx != -1) {
+                            val chosenMono = geminiDevChoice?.resource1 ?: AiStrategyEngine.chooseMonopolyResource(
                                 aiId = pid,
                                 difficulty = difficulty,
                                 players = sDev.players,
@@ -5739,7 +6099,7 @@ class GameViewModel : ViewModel() {
                                 }
                                 addLog("$aiName played Monopoly on ${chosenMono.displayName} (+$gained)!", AncientGlyph.CROWN)
                             }
-                        } else if (rbIdx != -1 && (aiDev.roadsLeft > 0 || (isSeafarers && aiDev.shipsLeft > 0))) {
+                        } else if (chosenDevCode == "PLAY_ROAD_BUILDING" && canRb) {
                             val newDev = aiDev.dev.toMutableList().apply { removeAt(rbIdx) }
                             _state.update { st ->
                                 val newPlayers = st.players.toMutableList().apply {
@@ -5816,27 +6176,10 @@ class GameViewModel : ViewModel() {
                         difficulty = difficulty
                     )
                     val allowHumanAiPopup = sTrade.playMode == PlayMode.SOLO
-                    val proposerVp = ExpansionRulesEngine.calcTotalVP(
-                        pid = pid,
-                        includeSecret = false,
-                        players = sTrade.players,
-                        buildings = sTrade.buildings,
-                        longestRoadOwner = sTrade.longestRoadOwner,
-                        largestArmyOwner = sTrade.largestArmyOwner,
-                        metropolises = sTrade.metropolises,
-                        merchant = sTrade.merchant
-                    )
                     val shouldPromptHuman = allowHumanAiPopup && AiStrategyEngine.shouldPromptHumanForAiTableOffer(
                         offer = tableOffer,
                         human = sTrade.players[0],
-                        proposerId = pid,
-                        proposerVp = proposerVp,
-                        vpTarget = sTrade.vpTarget,
-                        currentTurn = sTrade.turnNumber,
-                        lastPromptTurnByAi = lastHumanPromptTurnByAi,
-                        lastGlobalHumanPromptTurn = lastGlobalHumanPromptTurn,
-                        aiTradeOffersMuted = sTrade.aiTradeOffersMuted,
-                        difficulty = difficulty
+                        aiTradeOffersMuted = sTrade.aiTradeOffersMuted
                     )
 
                     if (shouldPromptHuman || otherAiPartner != null) {
@@ -5859,8 +6202,6 @@ class GameViewModel : ViewModel() {
                         )
 
                         val humanDecision: HumanTableTradeDecision = if (shouldPromptHuman) {
-                            lastHumanPromptTurnByAi[pid] = sTrade.turnNumber
-                            lastGlobalHumanPromptTurn = sTrade.turnNumber
                             val deferred = CompletableDeferred<HumanTableTradeDecision>()
                             aiTableTradeDeferred = deferred
                             SoundSynthesizer.sfxIncomingTradeKnock()
@@ -5924,7 +6265,7 @@ class GameViewModel : ViewModel() {
                     val stLoop = _state.value
                     val aiLoop = stLoop.players[pid]
 
-                    // 4a. Cities & Knights: City Improvement upgrade
+                    // 4. Hybrid Gemini build priority when >= 2 competing build options exist (max 2 calls/turn)
                     val chosenTrack = if (isCK) {
                         ExpansionAiEngine.chooseCityImprovementTrack(
                             ai = aiLoop,
@@ -5935,7 +6276,93 @@ class GameViewModel : ViewModel() {
                         )
                     } else null
 
-                    if (chosenTrack != null) {
+                    val validCitiesNow = if (aiLoop.citiesLeft > 0) {
+                        CatanRulesEngine.getValidCityVertices(pid, stLoop.buildings)
+                    } else emptyList()
+                    val cityCostNow = if (stLoop.medicineDiscountActive) BUILD_COST_CITY_MEDICINE else BUILD_COST_CITY
+                    val canCityDirect = validCitiesNow.isNotEmpty() && CatanRulesEngine.canAfford(aiLoop, cityCostNow)
+
+                    val validSetNow = if (aiLoop.settlementsLeft > 0) {
+                        CatanRulesEngine.getValidSettlementVertices(
+                            pid, false, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
+                        )
+                    } else emptyList()
+                    val canSetDirect = validSetNow.isNotEmpty() && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_SETTLEMENT)
+
+                    val validShipsNow = if (isSeafarers && aiLoop.shipsLeft > 0) {
+                        ExpansionRulesEngine.getValidShipEdges(
+                            pid, null, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights, stLoop.pirateHex
+                        )
+                    } else emptyList()
+                    val canShipDirect = validShipsNow.isNotEmpty() && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_SHIP)
+
+                    val validRoadsNow = if (aiLoop.roadsLeft > 0) {
+                        CatanRulesEngine.getValidRoadEdges(
+                            pid, null, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
+                        )
+                    } else emptyList()
+                    val canRoadDirect = validRoadsNow.isNotEmpty() && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_ROAD)
+
+                    val canDevDirect = !isCK && stLoop.devDeck.isNotEmpty() && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_DEV)
+
+                    val inactiveOwnNow = if (isCK) {
+                        stLoop.knights.entries.firstOrNull { it.value.owner == pid && !it.value.isActive }
+                    } else null
+                    val promotableOwnNow = if (isCK) {
+                        stLoop.knights.entries.firstOrNull {
+                            ExpansionRulesEngine.canPromoteKnight(it.key, pid, aiLoop, stLoop.knights, stLoop.turnNumber)
+                        }
+                    } else null
+                    val validKnightVNow = if (isCK) {
+                        ExpansionRulesEngine.getValidKnightPlacementVertices(
+                            pid, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
+                        )
+                    } else emptyList()
+                    val canKnightDirect = isCK && (
+                        (inactiveOwnNow != null && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_ACTIVATE_KNIGHT)) ||
+                            (validKnightVNow.isNotEmpty() && ExpansionRulesEngine.canRecruitBasicKnight(pid, stLoop.knights) && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_KNIGHT)) ||
+                            (promotableOwnNow != null && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_KNIGHT))
+                        )
+
+                    var preferredBuildCode: String? = null
+                    if (stLoop.geminiAiEnabled && geminiTurnCalls < 2) {
+                        val buildOptions = buildList {
+                            if (chosenTrack != null) add(GeminiTurnActionOption("CITY_IMPROVEMENT", "Upgrade ${chosenTrack.displayName} City Improvement"))
+                            if (canKnightDirect) add(GeminiTurnActionOption("KNIGHT_DEFENSE", "Activate/Recruit/Promote Knight (Barbarians ${stLoop.barbarianPosition}/7)"))
+                            if (canCityDirect) add(GeminiTurnActionOption("CITY", "Upgrade Settlement to City (+1 VP, 2x yield)"))
+                            if (canSetDirect) add(GeminiTurnActionOption("SETTLEMENT", "Build Settlement (+1 VP, new tiles)"))
+                            if (canShipDirect) add(GeminiTurnActionOption("SHIP", "Launch coastal Ship (${validShipsNow.size} routes)"))
+                            if (canRoadDirect) add(GeminiTurnActionOption("ROAD", "Build Road (roadLen=${aiLoop.longestRoadLen}, openSites=${validSetNow.size})"))
+                            if (canDevDirect) add(GeminiTurnActionOption("DEV_CARD", "Buy Development Card (knights=${aiLoop.knights})"))
+                        }
+                        if (buildOptions.size >= 2) {
+                            val withHold = if (aiLoop.totalCards <= 6) {
+                                buildOptions + GeminiTurnActionOption("HOLD", "Save hand for a higher-value build next turn")
+                            } else buildOptions
+                            geminiTurnCalls++
+                            preferredBuildCode = runGeminiDecision("Build Plan") {
+                                GeminiTacticalAdvisor.chooseTurnAction(
+                                    aiId = pid,
+                                    vpTarget = stLoop.vpTarget,
+                                    difficulty = difficulty,
+                                    options = withHold,
+                                    players = stLoop.players,
+                                    buildings = stLoop.buildings,
+                                    longestRoadOwner = stLoop.longestRoadOwner,
+                                    largestArmyOwner = stLoop.largestArmyOwner,
+                                    metropolises = stLoop.metropolises,
+                                    merchant = stLoop.merchant
+                                )
+                            }?.actionCode
+                        }
+                    }
+
+                    if (preferredBuildCode == "HOLD") {
+                        break
+                    }
+
+                    // 4a. Cities & Knights: City Improvement upgrade
+                    if (chosenTrack != null && (preferredBuildCode == null || preferredBuildCode == "CITY_IMPROVEMENT")) {
                         val curLv = aiLoop.cityImprovements[chosenTrack] ?: 0
                         val newLv = curLv + 1
                         val cost = ExpansionRulesEngine.getImprovementCost(curLv, stLoop.craneDiscountActive)
@@ -5965,8 +6392,8 @@ class GameViewModel : ViewModel() {
                     }
 
                     // 4b. Cities & Knights: Barbarian defense (Activate / Recruit / Promote Knights)
-                    if (!acted && isCK) {
-                        val needDefense = ExpansionAiEngine.shouldPrioritizeBarbarianDefense(
+                    if (!acted && isCK && (preferredBuildCode == null || preferredBuildCode == "KNIGHT_DEFENSE")) {
+                        val needDefense = preferredBuildCode == "KNIGHT_DEFENSE" || ExpansionAiEngine.shouldPrioritizeBarbarianDefense(
                             aiId = pid,
                             difficulty = difficulty,
                             barbarianPosition = stLoop.barbarianPosition,
@@ -5974,13 +6401,9 @@ class GameViewModel : ViewModel() {
                             knights = stLoop.knights,
                             metropolises = stLoop.metropolises
                         )
-                        val inactiveOwn = stLoop.knights.entries.firstOrNull { it.value.owner == pid && !it.value.isActive }
-                        val promotableOwn = stLoop.knights.entries.firstOrNull {
-                            ExpansionRulesEngine.canPromoteKnight(it.key, pid, aiLoop, stLoop.knights, stLoop.turnNumber)
-                        }
-                        val validKnightV = ExpansionRulesEngine.getValidKnightPlacementVertices(
-                            pid, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
-                        )
+                        val inactiveOwn = inactiveOwnNow
+                        val promotableOwn = promotableOwnNow
+                        val validKnightV = validKnightVNow
 
                         if (inactiveOwn != null && (needDefense || aiLoop.totalCards >= 5) &&
                             CatanRulesEngine.canAfford(aiLoop, BUILD_COST_ACTIVATE_KNIGHT)
@@ -6046,7 +6469,7 @@ class GameViewModel : ViewModel() {
                     }
 
                     // 4c. Cities & Knights: City Wall
-                    if (!acted && isCK) {
+                    if (!acted && isCK && preferredBuildCode == null) {
                         val wallVerts = ExpansionRulesEngine.getValidCityWallVertices(pid, stLoop.buildings, stLoop.cityWalls)
                         val freeWall = stLoop.engineerFreeWallActive
                         if (wallVerts.isNotEmpty() &&
@@ -6071,11 +6494,9 @@ class GameViewModel : ViewModel() {
                     }
 
                     // 4d. City Upgrade
-                    if (!acted) {
-                        val validCities = if (aiLoop.citiesLeft > 0) {
-                            CatanRulesEngine.getValidCityVertices(pid, stLoop.buildings)
-                        } else emptyList()
-                        val cityCost = if (stLoop.medicineDiscountActive) BUILD_COST_CITY_MEDICINE else BUILD_COST_CITY
+                    if (!acted && (preferredBuildCode == null || preferredBuildCode == "CITY")) {
+                        val validCities = validCitiesNow
+                        val cityCost = cityCostNow
 
                         if (validCities.isNotEmpty() &&
                             (CatanRulesEngine.canAfford(aiLoop, cityCost) ||
@@ -6096,12 +6517,8 @@ class GameViewModel : ViewModel() {
                     }
 
                     // 4e. Settlement
-                    if (!acted) {
-                        val validSet = if (aiLoop.settlementsLeft > 0) {
-                            CatanRulesEngine.getValidSettlementVertices(
-                                pid, false, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
-                            )
-                        } else emptyList()
+                    if (!acted && (preferredBuildCode == null || preferredBuildCode == "SETTLEMENT")) {
+                        val validSet = validSetNow
 
                         if (validSet.isNotEmpty() &&
                             (CatanRulesEngine.canAfford(aiLoop, BUILD_COST_SETTLEMENT) ||
@@ -6124,10 +6541,8 @@ class GameViewModel : ViewModel() {
                     }
 
                     // 4f. Seafarers Ship
-                    if (!acted && isSeafarers && aiLoop.shipsLeft > 0) {
-                        val validShips = ExpansionRulesEngine.getValidShipEdges(
-                            pid, null, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights, stLoop.pirateHex
-                        )
+                    if (!acted && isSeafarers && aiLoop.shipsLeft > 0 && (preferredBuildCode == null || preferredBuildCode == "SHIP")) {
+                        val validShips = validShipsNow
                         if (validShips.isNotEmpty() &&
                             (CatanRulesEngine.canAfford(aiLoop, BUILD_COST_SHIP) ||
                                 (AiStrategyEngine.allowBankTradeForTarget(difficulty, aiLoop, isMajorBuild = false) &&
@@ -6152,15 +6567,12 @@ class GameViewModel : ViewModel() {
                     }
 
                     // 4g. Road
-                    if (!acted && aiLoop.roadsLeft > 0) {
-                        val validRoads = CatanRulesEngine.getValidRoadEdges(
-                            pid, null, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
-                        )
-                        val validSetCount = CatanRulesEngine.getValidSettlementVertices(
-                            pid, false, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
-                        ).size
+                    if (!acted && aiLoop.roadsLeft > 0 && (preferredBuildCode == null || preferredBuildCode == "ROAD")) {
+                        val validRoads = validRoadsNow
+                        val validSetCount = validSetNow.size
                         val wantRoad = validRoads.isNotEmpty() && (
-                            validSetCount == 0 ||
+                            preferredBuildCode == "ROAD" ||
+                                validSetCount == 0 ||
                                 aiLoop.longestRoadLen >= 3 ||
                                 (difficulty == AiDifficulty.MASTER && aiLoop.totalCards >= 8)
                             )
@@ -6186,7 +6598,7 @@ class GameViewModel : ViewModel() {
                     }
 
                     // 4h. Base Development Card (non-C&K only)
-                    if (!acted && !isCK && stLoop.devDeck.isNotEmpty() &&
+                    if (!acted && !isCK && stLoop.devDeck.isNotEmpty() && (preferredBuildCode == null || preferredBuildCode == "DEV_CARD") &&
                         (CatanRulesEngine.canAfford(_state.value.players[pid], BUILD_COST_DEV) ||
                             (AiStrategyEngine.shouldBuyDevWithBankTrade(
                                 difficulty = difficulty,
@@ -6683,6 +7095,12 @@ class GameViewModel : ViewModel() {
             goldPickDeferred?.complete(Unit)
             goldPickDeferred = null
         }
+        val pillageCities = s.pendingHumanPillage[seatId]
+        if (!pillageCities.isNullOrEmpty() && pillageDeferred != null) {
+            val fallbackCity = ExpansionAiEngine.chooseBarbarianPillageCity(pillageCities, _state.value.board)
+            pillageDeferred?.complete(fallbackCity)
+            pillageDeferred = null
+        }
         if (_state.value.currentPlayer == seatId && !_state.value.busy) {
             runAITurn()
         }
@@ -7055,7 +7473,9 @@ class GameViewModel : ViewModel() {
         try {
             when (action) {
                 "TAP_VERTEX" -> (payload["vid"] as? Number)?.toInt()?.let { onVertexTapped(it) }
-                "TAP_EDGE" -> (payload["eid"] as? Number)?.toInt()?.let { onEdgeTapped(it) }
+                "TAP_EDGE" -> (payload["eid"] as? Number)?.toInt()?.let { eid ->
+                    onEdgeTapped(eid, preferShip = payload["asShip"] as? Boolean)
+                }
                 "TAP_HEX" -> (payload["hexId"] as? Number)?.toInt()?.let { onHexTapped(it) }
                 "TOGGLE_BUILD_MODE" -> (payload["mode"] as? String)?.let {
                     runCatching { UiMode.valueOf(it) }.getOrNull()?.let { m -> toggleBuildMode(m) }
@@ -7086,7 +7506,18 @@ class GameViewModel : ViewModel() {
                     val rivalId = (payload["rivalId"] as? Number)?.toInt() ?: return
                     val give = parseResMap(payload["give"])
                     val get = parseResMap(payload["get"])
-                    sendCounterOfferToRival(rivalId, give, get)
+                    val evaluated = (_state.value.rivalTradeStatus as? RivalTradeStatus.TableEvaluated)?.round?.responses
+                    val matching = evaluated?.firstOrNull {
+                        it.rivalId == rivalId &&
+                            it.decision != RivalTradeDecision.REJECT &&
+                            it.playerGives == give &&
+                            it.playerReceives == get
+                    }
+                    if (matching != null) {
+                        acceptRivalTradeProposal(matching)
+                    } else {
+                        sendCounterOfferToRival(rivalId, give, get)
+                    }
                 }
                 "PROPOSE_HUMAN_TRADE" -> {
                     val give = parseResMap(payload["give"])

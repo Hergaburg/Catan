@@ -1950,12 +1950,12 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun shouldPromptHumanForAiTableOffer_respectsAffordabilityMuteCooldownAndCriticalBypass() {
+    fun shouldPromptHumanForAiTableOffer_gatesStrictlyByAffordabilityAndMuteWithNoCooldowns() {
         val humanWithOre = PlayerState(
             id = 0,
             name = "You",
             isHuman = true,
-            res = mapOf(ResourceType.ORE to 2, ResourceType.LUMBER to 1)
+            res = mapOf(ResourceType.ORE to 2, ResourceType.LUMBER to 1, ResourceType.BRICK to 4)
         )
         val humanWithoutOre = PlayerState(
             id = 0,
@@ -1982,148 +1982,44 @@ class ExampleUnitTest {
             goalLabel = "Surplus"
         )
 
-        // 1. Strict affordability: never prompt if human lacks requested resource
+        // 1. Strict affordability gate: never prompt if human lacks the requested card(s)
         assertFalse(
             AiStrategyEngine.shouldPromptHumanForAiTableOffer(
                 offer = criticalOffer,
                 human = humanWithoutOre,
-                proposerId = 1,
-                proposerVp = 5,
-                vpTarget = 10,
-                currentTurn = 5,
-                lastPromptTurnByAi = emptyMap(),
-                lastGlobalHumanPromptTurn = -1,
-                aiTradeOffersMuted = false,
-                difficulty = AiDifficulty.HARD
+                aiTradeOffersMuted = false
             )
         )
 
-        // 2. Mute toggle suppresses even critical offers
+        // 2. Manual Mute toggle suppresses incoming offers
         assertFalse(
             AiStrategyEngine.shouldPromptHumanForAiTableOffer(
                 offer = criticalOffer,
                 human = humanWithOre,
-                proposerId = 1,
-                proposerVp = 8,
-                vpTarget = 10,
-                currentTurn = 5,
-                lastPromptTurnByAi = emptyMap(),
-                lastGlobalHumanPromptTurn = -1,
-                aiTradeOffersMuted = true,
-                difficulty = AiDifficulty.HARD
+                aiTradeOffersMuted = true
             )
         )
 
-        // 3. Speculative offers stay AI-to-AI only
-        assertFalse(
+        // 3. No cooldowns, no overflow filter, and no priority filter: all affordable offers prompt freely
+        assertTrue(
+            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                offer = routineOffer,
+                human = humanWithOre,
+                aiTradeOffersMuted = false
+            )
+        )
+        assertTrue(
+            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                offer = criticalOffer,
+                human = humanWithOre,
+                aiTradeOffersMuted = false
+            )
+        )
+        assertTrue(
             AiStrategyEngine.shouldPromptHumanForAiTableOffer(
                 offer = speculativeOffer,
                 human = humanWithOre,
-                proposerId = 1,
-                proposerVp = 4,
-                vpTarget = 10,
-                currentTurn = 5,
-                lastPromptTurnByAi = emptyMap(),
-                lastGlobalHumanPromptTurn = -1,
-                aiTradeOffersMuted = false,
-                difficulty = AiDifficulty.MEDIUM
-            )
-        )
-
-        // 4. Routine offer allowed when off cooldown and relevant
-        assertTrue(
-            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
-                offer = routineOffer,
-                human = humanWithOre,
-                proposerId = 1,
-                proposerVp = 4,
-                vpTarget = 10,
-                currentTurn = 6,
-                lastPromptTurnByAi = mapOf(1 to 4),
-                lastGlobalHumanPromptTurn = 5,
-                aiTradeOffersMuted = false,
-                difficulty = AiDifficulty.MEDIUM
-            )
-        )
-
-        // 5. Routine offer blocked by per-AI 2-turn cooldown (and 3-turn on Easy)
-        assertFalse(
-            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
-                offer = routineOffer,
-                human = humanWithOre,
-                proposerId = 1,
-                proposerVp = 4,
-                vpTarget = 10,
-                currentTurn = 5,
-                lastPromptTurnByAi = mapOf(1 to 4),
-                lastGlobalHumanPromptTurn = 4,
-                aiTradeOffersMuted = false,
-                difficulty = AiDifficulty.MEDIUM
-            )
-        )
-        assertFalse(
-            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
-                offer = routineOffer,
-                human = humanWithOre,
-                proposerId = 1,
-                proposerVp = 4,
-                vpTarget = 10,
-                currentTurn = 6,
-                lastPromptTurnByAi = mapOf(1 to 4),
-                lastGlobalHumanPromptTurn = 4,
-                aiTradeOffersMuted = false,
-                difficulty = AiDifficulty.EASY
-            )
-        )
-
-        // 6. Routine offer blocked by global 1-per-round breather
-        assertFalse(
-            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
-                offer = routineOffer,
-                human = humanWithOre,
-                proposerId = 2,
-                proposerVp = 4,
-                vpTarget = 10,
-                currentTurn = 6,
-                lastPromptTurnByAi = mapOf(1 to 6),
-                lastGlobalHumanPromptTurn = 6,
-                aiTradeOffersMuted = false,
-                difficulty = AiDifficulty.HARD
-            )
-        )
-
-        // 7. Routine offer skipped if human already overflows (3+) on offered resource
-        val humanOverflowingBrick = humanWithOre.copy(
-            res = mapOf(ResourceType.ORE to 2, ResourceType.BRICK to 3)
-        )
-        assertFalse(
-            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
-                offer = routineOffer,
-                human = humanOverflowingBrick,
-                proposerId = 1,
-                proposerVp = 4,
-                vpTarget = 10,
-                currentTurn = 10,
-                lastPromptTurnByAi = emptyMap(),
-                lastGlobalHumanPromptTurn = -1,
-                aiTradeOffersMuted = false,
-                difficulty = AiDifficulty.HARD
-            )
-        )
-
-        // 8. CRITICAL_BUILD bypasses per-AI and global cooldowns to protect AI strategy
-        assertTrue(
-            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
-                offer = criticalOffer,
-                human = humanWithOre,
-                proposerId = 1,
-                proposerVp = 6,
-                vpTarget = 10,
-                currentTurn = 5,
-                lastPromptTurnByAi = mapOf(1 to 5),
-                lastGlobalHumanPromptTurn = 5,
-                aiTradeOffersMuted = false,
-                difficulty = AiDifficulty.MASTER
+                aiTradeOffersMuted = false
             )
         )
     }
@@ -2137,7 +2033,194 @@ class ExampleUnitTest {
         vm.toggleAiTradeOffersMuted()
         assertFalse(vm.state.value.aiTradeOffersMuted)
     }
+
+    @Test
+    fun seafarersInitialSetup_allowsPlacingShipOrRoadOnCoastalEdge() {
+        // Test 1: Placing a Ship on a coastal edge during initial setup when setupRouteIsShip = true
+        val vmShip = GameViewModel()
+        vmShip.setExpansionMode(ExpansionMode.SEAFARERS)
+        vmShip.setSeafarersScenario(SeafarersScenario.NEW_SHORES)
+        vmShip.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+
+        val board = vmShip.state.value.board
+        val validVerts = CatanRulesEngine.getValidSettlementVertices(
+            pid = 0,
+            isSetup = true,
+            board = board,
+            buildings = emptyMap(),
+            roads = emptyMap()
+        )
+        // Pick a valid starting settlement vertex that has at least one COASTAL edge
+        val coastalVert = validVerts.first { vid ->
+            board.vertices[vid].edges.any { eid -> board.edges[eid].edgeTerrain == EdgeTerrain.COASTAL }
+        }
+        val coastalEdgeId = board.vertices[coastalVert].edges.first { eid ->
+            board.edges[eid].edgeTerrain == EdgeTerrain.COASTAL
+        }
+
+        vmShip.onVertexTapped(coastalVert)
+        assertEquals(com.example.model.UiMode.SETUP_ROAD, vmShip.state.value.uiMode)
+        vmShip.setSetupRouteIsShip(true)
+        assertTrue(vmShip.state.value.setupRouteIsShip)
+
+        vmShip.onEdgeTapped(coastalEdgeId)
+        val afterShip = vmShip.state.value
+        assertEquals("Expected a Ship on coastal edge $coastalEdgeId", 0, afterShip.ships[coastalEdgeId]?.owner)
+        assertNull("Did not expect a Road on coastal edge $coastalEdgeId when Ship selected", afterShip.roads[coastalEdgeId])
+        assertEquals(14, afterShip.players[0].shipsLeft)
+        assertEquals(15, afterShip.players[0].roadsLeft)
+        assertFalse("setupRouteIsShip should reset after advancing setup", afterShip.setupRouteIsShip)
+
+        // Test 2: On the exact same coastal vertex & edge, leaving Road selected places a Road instead
+        val vmRoad = GameViewModel()
+        vmRoad.setExpansionMode(ExpansionMode.SEAFARERS)
+        vmRoad.setSeafarersScenario(SeafarersScenario.NEW_SHORES)
+        vmRoad.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+        val board2 = vmRoad.state.value.board
+        val validVerts2 = CatanRulesEngine.getValidSettlementVertices(
+            pid = 0,
+            isSetup = true,
+            board = board2,
+            buildings = emptyMap(),
+            roads = emptyMap()
+        )
+        val coastalVert2 = validVerts2.first { vid ->
+            board2.vertices[vid].edges.any { eid -> board2.edges[eid].edgeTerrain == EdgeTerrain.COASTAL }
+        }
+        val coastalEdgeId2 = board2.vertices[coastalVert2].edges.first { eid ->
+            board2.edges[eid].edgeTerrain == EdgeTerrain.COASTAL
+        }
+        vmRoad.onVertexTapped(coastalVert2)
+        vmRoad.setSetupRouteIsShip(false)
+        vmRoad.onEdgeTapped(coastalEdgeId2)
+        val afterRoad = vmRoad.state.value
+        assertEquals("Expected a Road on coastal edge $coastalEdgeId2", 0, afterRoad.roads[coastalEdgeId2])
+        assertNull("Did not expect a Ship when Road selected", afterRoad.ships[coastalEdgeId2])
+        assertEquals(14, afterRoad.players[0].roadsLeft)
+        assertEquals(15, afterRoad.players[0].shipsLeft)
+    }
+
+    @Test
+    fun expansionAiEngine_shouldPreferStartingShip_evaluatesCoastalOpeningsStrategically() {
+        val fogBoard = BoardGenerator.generateBoard(
+            config = BoardMode.BALANCED.toConfig(),
+            expansionMode = ExpansionMode.SEAFARERS,
+            seafarersScenario = SeafarersScenario.FOG_ISLANDS,
+            random = Random(77)
+        )
+        val players = listOf(
+            PlayerState(id = 0, name = "You", isHuman = true),
+            PlayerState(id = 1, name = "Freya", isHuman = false)
+        )
+        // Find a coastal vertex with both road and ship options whose sea side touches fog or gold
+        val coastalVert = fogBoard.vertices.firstOrNull { v ->
+            val buildings = mapOf(v.id to Building(owner = 1, type = BuildingType.SETTLEMENT))
+            val roadEdges = CatanRulesEngine.getValidRoadEdges(
+                pid = 1,
+                anchorVertex = v.id,
+                board = fogBoard,
+                buildings = buildings,
+                roads = emptyMap(),
+                ships = emptyMap(),
+                knights = emptyMap()
+            )
+            val shipEdges = ExpansionRulesEngine.getValidShipEdges(
+                pid = 1,
+                anchorVertex = v.id,
+                board = fogBoard,
+                buildings = buildings,
+                roads = emptyMap(),
+                ships = emptyMap(),
+                knights = emptyMap(),
+                pirateHex = fogBoard.initialPirateHexId
+            )
+            roadEdges.isNotEmpty() && shipEdges.isNotEmpty() && shipEdges.any { eid ->
+                val edge = fogBoard.edges[eid]
+                val otherEnd = if (edge.v1 == v.id) edge.v2 else edge.v1
+                fogBoard.vertices[otherEnd].hexes.any { hid ->
+                    val h = fogBoard.hexes[hid]
+                    h.isFog || h.terrain == TerrainType.GOLD
+                }
+            }
+        }
+        if (coastalVert != null) {
+            val buildings = mapOf(coastalVert.id to Building(owner = 1, type = BuildingType.SETTLEMENT))
+            val roadEdges = CatanRulesEngine.getValidRoadEdges(1, coastalVert.id, fogBoard, buildings, emptyMap(), emptyMap(), emptyMap())
+            val shipEdges = ExpansionRulesEngine.getValidShipEdges(1, coastalVert.id, fogBoard, buildings, emptyMap(), emptyMap(), emptyMap(), fogBoard.initialPirateHexId)
+            assertTrue(
+                "AI should prefer a starting Ship when adjacent to Fog/Gold waters",
+                ExpansionAiEngine.shouldPreferStartingShip(
+                    aiId = 1,
+                    settlementVertexId = coastalVert.id,
+                    validRoadEdges = roadEdges,
+                    validShipEdges = shipEdges,
+                    difficulty = AiDifficulty.HARD,
+                    board = fogBoard,
+                    buildings = buildings,
+                    ships = emptyMap(),
+                    players = players
+                )
+            )
+        }
+
+        // Sea-only (no road edges) always returns true; no ship edges always returns false
+        assertTrue(
+            ExpansionAiEngine.shouldPreferStartingShip(
+                aiId = 1,
+                settlementVertexId = 0,
+                validRoadEdges = emptyList(),
+                validShipEdges = listOf(0),
+                difficulty = AiDifficulty.HARD,
+                board = fogBoard,
+                buildings = emptyMap(),
+                ships = emptyMap(),
+                players = players
+            )
+        )
+        assertFalse(
+            ExpansionAiEngine.shouldPreferStartingShip(
+                aiId = 1,
+                settlementVertexId = 0,
+                validRoadEdges = listOf(0),
+                validShipEdges = emptyList(),
+                difficulty = AiDifficulty.HARD,
+                board = fogBoard,
+                buildings = emptyMap(),
+                ships = emptyMap(),
+                players = players
+            )
+        )
+    }
+
+    @Test
+    fun robberAnimationModels_haveUniqueIdsAndValidDurations() {
+        val f1 = com.example.model.RobberFlightAnim(fromX = 0f, fromY = 0f, toX = 120f, toY = 80f, durationMs = 720)
+        val f2 = com.example.model.RobberFlightAnim(fromX = 120f, fromY = 80f, toX = 240f, toY = 160f, durationMs = 540)
+        assertEquals(720, f1.durationMs)
+        assertEquals(540, f2.durationMs)
+        assertTrue(f2.id >= f1.id)
+
+        val s1 = com.example.model.RobberLandingShockwave(hexId = 5, cx = 120f, cy = 80f, durationMs = 680)
+        assertEquals(680, s1.durationMs)
+        assertTrue(s1.id > 0L)
+    }
+
+    @Test
+    fun geminiAiToggle_updatesEnabledFlagAndLiveStatusCleanly() {
+        val vm = GameViewModel()
+        assertTrue(vm.state.value.geminiAiEnabled)
+        assertEquals(com.example.model.GeminiAiStatus.Ready, vm.state.value.geminiAiStatus)
+
+        vm.toggleGeminiAiEnabled()
+        assertFalse(vm.state.value.geminiAiEnabled)
+        assertEquals(com.example.model.GeminiAiStatus.Disabled, vm.state.value.geminiAiStatus)
+
+        vm.setGeminiAiEnabled(true)
+        assertTrue(vm.state.value.geminiAiEnabled)
+        assertEquals(com.example.model.GeminiAiStatus.Ready, vm.state.value.geminiAiStatus)
+    }
 }
+
 
 
 

@@ -687,50 +687,18 @@ object AiStrategyEngine {
     }
 
     /**
-     * Decides whether an AI turn's table offer should interrupt the human player.
-     * Note: AI-to-AI table trading ALWAYS runs independently regardless of this gate,
-     * and CRITICAL_BUILD offers (1 trade away from a City/Settlement or a winning move)
-     * bypass routine cooldowns so AI strategic strength is never sacrificed.
+     * Decides whether an AI turn's table offer should prompt the human player.
+     * No artificial cooldowns or strategy-limiting filters are applied — an AI will
+     * prompt whenever offers are unmuted and the human actually holds the requested cards.
+     * AI-to-AI table trading always runs independently regardless of this gate.
      */
     fun shouldPromptHumanForAiTableOffer(
         offer: com.example.model.AiTurnTableOfferCandidate,
         human: PlayerState,
-        proposerId: Int,
-        proposerVp: Int,
-        vpTarget: Int,
-        currentTurn: Int,
-        lastPromptTurnByAi: Map<Int, Int>,
-        lastGlobalHumanPromptTurn: Int,
-        aiTradeOffersMuted: Boolean,
-        difficulty: AiDifficulty
+        aiTradeOffersMuted: Boolean
     ): Boolean {
         if (aiTradeOffersMuted) return false
-
-        // 1. Strict affordability gate: never interrupt if the human doesn't hold the requested cards
-        if (!CatanRulesEngine.canAfford(human, offer.requests)) return false
-
-        // 2. Generic surplus rebalancing stays AI-to-AI only
-        if (offer.priority == com.example.model.AiTableOfferPriority.SPECULATIVE) return false
-
-        // 3. Critical builds (1 trade away from City/Settlement, or near-victory scoring build)
-        // bypass routine cooldowns so AI strategy is never handicapped.
-        val isNearVictoryPush = proposerVp >= vpTarget - 2 && offer.priority == com.example.model.AiTableOfferPriority.CRITICAL_BUILD
-        if (offer.priority == com.example.model.AiTableOfferPriority.CRITICAL_BUILD || isNearVictoryPush) {
-            return true
-        }
-
-        // 4. Routine build offers respect per-AI cooldown, global per-round breather, and mutual relevance
-        val minPerAiGap = if (difficulty == AiDifficulty.EASY) 3 else 2
-        val lastFromThisAi = lastPromptTurnByAi[proposerId] ?: -99
-        if (currentTurn - lastFromThisAi < minPerAiGap) return false
-        if (currentTurn <= lastGlobalHumanPromptTurn) return false
-
-        // Skip routine offers if human is already overflowing (3+) with every resource the AI is offering
-        val humanAlreadyOverflowingOffered = offer.offers.keys.isNotEmpty() &&
-            offer.offers.keys.all { (human.res[it] ?: 0) >= 3 }
-        if (humanAlreadyOverflowingOffered) return false
-
-        return true
+        return CatanRulesEngine.canAfford(human, offer.requests)
     }
 
     fun allowBankTradeForTarget(

@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +53,7 @@ import com.example.model.CityImprovementTrack
 import com.example.model.CommodityType
 import com.example.model.DevCardType
 import com.example.model.GamePhase
+import com.example.model.GeminiAiStatus
 import com.example.model.HarborType
 import com.example.model.HumanTradeOffer
 import com.example.model.PlayerState
@@ -187,7 +189,12 @@ fun GameModalHost(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianMatteDeep.copy(alpha = 0.84f))
-            .clickable(enabled = canDismiss) { viewModel.closeModal() }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                if (canDismiss) viewModel.closeModal()
+            }
             .padding(12.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -1092,6 +1099,31 @@ private fun TradeModalContent(
     if (!isBankTab && !isHumanTab) {
         when (val tradeStatus = state.rivalTradeStatus) {
             is RivalTradeStatus.Idle -> {}
+            is RivalTradeStatus.Evaluating -> {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AncientShapes.Panel)
+                        .background(ObsidianMatteDeep)
+                        .border(1.dp, BronzeGoldTrim, AncientShapes.Panel)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("rival_trade_evaluating_bar"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.BALANCE_SCALES,
+                        tint = Amber300,
+                        size = 15.dp
+                    )
+                    Text(
+                        text = "Evaluating table offer with Gemini Flash-Lite...",
+                        color = Amber200,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
             is RivalTradeStatus.TableEvaluated -> {
                 val round = tradeStatus.round
                 Text(
@@ -1109,6 +1141,7 @@ private fun TradeModalContent(
                         RivalTableResponseSlab(
                             proposal = prop,
                             players = state.players,
+                            humanCanAfford = CatanRulesEngine.canAfford(p, prop.playerGives),
                             isCountering = counterTargetRivalId == prop.rivalId,
                             onAcceptProposal = { viewModel.acceptRivalTradeProposal(prop) },
                             onCounterRival = {
@@ -1135,7 +1168,7 @@ private fun TradeModalContent(
     val submitEnabled = when {
         isBankTab -> canBankTrade
         isHumanTab -> canHumanTrade
-        else -> canAiTrade
+        else -> canAiTrade && state.rivalTradeStatus !is RivalTradeStatus.Evaluating
     }
     Button(
         onClick = {
@@ -1377,6 +1410,7 @@ private fun HumanTradeResponseModalContent(
 private fun RivalTableResponseSlab(
     proposal: RivalTradeProposal,
     players: List<PlayerState>,
+    humanCanAfford: Boolean,
     isCountering: Boolean,
     onAcceptProposal: () -> Unit,
     onCounterRival: () -> Unit
@@ -1435,12 +1469,14 @@ private fun RivalTableResponseSlab(
                 fontWeight = FontWeight.Black
             )
         }
-        Text(
-            text = "\"${proposal.dialogue}\"",
-            color = Slate100,
-            fontSize = 11.5.sp,
-            fontWeight = FontWeight.SemiBold
-        )
+        if (proposal.dialogue.isNotBlank()) {
+            Text(
+                text = "\"${proposal.dialogue}\"",
+                color = Slate100,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
         val hasDeal = proposal.decision != RivalTradeDecision.REJECT &&
             proposal.playerGives.isNotEmpty() &&
             proposal.playerReceives.isNotEmpty()
@@ -1453,18 +1489,25 @@ private fun RivalTableResponseSlab(
             ) {
                 Button(
                     onClick = onAcceptProposal,
+                    enabled = humanCanAfford,
                     modifier = Modifier
                         .weight(1.45f)
                         .testTag("accept_counter_offer_button_${proposal.rivalId}"),
                     shape = AncientShapes.Button,
-                    border = BorderStroke(1.dp, decisionColor),
+                    border = BorderStroke(1.dp, if (humanCanAfford) decisionColor else BronzeHairlineDim),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (proposal.decision == RivalTradeDecision.ACCEPT) Emerald500 else Amber400,
-                        contentColor = Slate950
+                        contentColor = Slate950,
+                        disabledContainerColor = ObsidianMatteRaised,
+                        disabledContentColor = Slate400
                     )
                 ) {
                     Text(
-                        text = "Accept: Give $propGiveText ↔ Get $propGetText",
+                        text = if (humanCanAfford) {
+                            "Accept: Give $propGiveText ↔ Get $propGetText"
+                        } else {
+                            "Need $propGiveText ↔ Get $propGetText"
+                        },
                         fontWeight = FontWeight.Black,
                         fontSize = 10.5.sp
                     )
@@ -2639,30 +2682,30 @@ private fun DetailsModalContent(state: AppUiState) {
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             GlyphRow(
-                glyph = if (state.longestRoadOwner == 0) AncientGlyph.TROPHY else AncientGlyph.ROAD,
-                tint = if (state.longestRoadOwner == 0) BronzeGoldTrim else Slate400,
+                glyph = if (state.longestRoadOwner == localPid) AncientGlyph.TROPHY else AncientGlyph.ROAD,
+                tint = if (state.longestRoadOwner == localPid) BronzeGoldTrim else Slate400,
                 iconSize = 12.dp,
                 spacing = 4.dp
             ) {
                 Text(
-                    text = "${if (expansion.hasSeafarers) "Trade Route" else "Road"}: ${p.longestRoadLen}" + if (state.longestRoadOwner == 0) " (+2 VP)" else "",
-                    color = if (state.longestRoadOwner == 0) Amber200 else Slate200,
+                    text = "${if (expansion.hasSeafarers) "Trade Route" else "Road"}: ${p.longestRoadLen}" + if (state.longestRoadOwner == localPid) " (+2 VP)" else "",
+                    color = if (state.longestRoadOwner == localPid) Amber200 else Slate200,
                     fontSize = 11.5.sp,
-                    fontWeight = if (state.longestRoadOwner == 0) FontWeight.Bold else FontWeight.Normal
+                    fontWeight = if (state.longestRoadOwner == localPid) FontWeight.Bold else FontWeight.Normal
                 )
             }
             if (!expansion.hasCitiesAndKnights) {
                 GlyphRow(
                     glyph = AncientGlyph.SWORD,
-                    tint = if (state.largestArmyOwner == 0) BronzeGoldTrim else Slate400,
+                    tint = if (state.largestArmyOwner == localPid) BronzeGoldTrim else Slate400,
                     iconSize = 12.dp,
                     spacing = 4.dp
                 ) {
                     Text(
-                        text = "Knights: ${p.knights}" + if (state.largestArmyOwner == 0) " (+2 VP)" else "",
-                        color = if (state.largestArmyOwner == 0) Amber200 else Slate200,
+                        text = "Knights: ${p.knights}" + if (state.largestArmyOwner == localPid) " (+2 VP)" else "",
+                        color = if (state.largestArmyOwner == localPid) Amber200 else Slate200,
                         fontSize = 11.5.sp,
-                        fontWeight = if (state.largestArmyOwner == 0) FontWeight.Bold else FontWeight.Normal
+                        fontWeight = if (state.largestArmyOwner == localPid) FontWeight.Bold else FontWeight.Normal
                     )
                 }
             } else {
@@ -2853,6 +2896,48 @@ private fun MenuModalContent(
                 text = "AI rivals always keep trading with each other, and you can propose trades anytime on your turn.",
                 color = Slate400,
                 fontSize = 10.sp
+            )
+        }
+        if (state.players.any { !it.isHuman }) {
+            val geminiOn = state.geminiAiEnabled
+            val (statusText, statusColor) = when (val gStatus = state.geminiAiStatus) {
+                GeminiAiStatus.Disabled -> "OFF (Local Engine)" to Slate400
+                GeminiAiStatus.Ready -> "READY (${state.geminiCallCount} calls)" to Emerald400
+                is GeminiAiStatus.Thinking -> "THINKING (${gStatus.label})" to Amber300
+                is GeminiAiStatus.Error -> "ERROR: ${gStatus.message}" to Rose400
+            }
+            Button(
+                onClick = { viewModel.toggleGeminiAiEnabled() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("menu_gemini_ai_toggle"),
+                shape = AncientShapes.Button,
+                border = BorderStroke(
+                    1.dp,
+                    when {
+                        state.geminiAiStatus is GeminiAiStatus.Error -> Rose400
+                        geminiOn -> Emerald400
+                        else -> BronzeHairlineDim
+                    }
+                ),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (geminiOn) ObsidianMatteSelected else ObsidianMatteDeep,
+                    contentColor = if (geminiOn) Amber200 else Slate300
+                )
+            ) {
+                Text(
+                    text = if (geminiOn) "Gemini Tactical AI: ON (Tap to Disable)" else "Gemini Tactical AI: OFF (Tap to Enable)",
+                    fontWeight = FontWeight.Black,
+                    fontSize = 12.sp
+                )
+            }
+            Text(
+                text = "Gemini Flash-Lite Status: $statusText",
+                color = statusColor,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.testTag("menu_gemini_status_text")
             )
         }
         Button(

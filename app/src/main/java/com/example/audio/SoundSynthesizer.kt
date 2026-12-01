@@ -3,9 +3,8 @@ package com.example.audio
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.os.Build
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
@@ -14,11 +13,12 @@ import kotlin.math.tanh
 import kotlin.random.Random
 
 /**
- * Low-latency muted wooden tabletop audio engine for Catan.
+ * Thermal-friendly muted wooden tabletop audio engine for Catan.
  *
  * Features:
- * 1. **Zero Bluetooth Wake-Up Lag**: Persistent low-latency `AudioTrack.MODE_STREAM` mixer with
- *    inaudible `±1 LSB` keep-alive carrier while `soundEnabled == true`.
+ * 1. **Zero Idle CPU & Immediate Audio Sleep**: Event-driven `AudioTrack.MODE_STREAM` mixer that
+ *    blocks at 0% CPU when silent and immediately pauses/flushes the audio hardware after each
+ *    sound finishes (with a short zero-padded tail to prevent speaker pops).
  * 2. **Ultra-Subtle Wooden Tabletop Foley**: Pre-bakes warm wooden, cardstock, felt-dice, and
  *    expansion foley on a background thread so playback triggers with zero DSP stutter.
  * 3. **Calm Pacing Controls**: Per-cue cooldown gates prevent rapid chatter/stacking, and
@@ -29,24 +29,43 @@ object SoundSynthesizer {
 
     internal const val SAMPLE_RATE = AcousticDsp.SAMPLE_RATE
 
-    /** 8 ms mix slice (352 samples) for sub-10 ms dispatch into the live audio stream. */
-    private const val MIX_FRAME_SAMPLES = 352
+    /** ~11.6 ms mix slice (512 samples) balancing crisp responsiveness with low JNI overhead. */
+    private const val MIX_FRAME_SAMPLES = 512
     private const val MAX_ACTIVE_VOICES = 12
+    /** Brief ~35 ms silent drain tail after the last voice ends so hardware DAC never clicks. */
+    private const val SILENT_DRAIN_FRAMES = 3
     internal const val HUSHED_AI_GAIN = 0.40f
 
     @Volatile
     private var _soundEnabled: Boolean = true
+
+    @Volatile
+    private var appBackgrounded: Boolean = false
+
+    private val stopRequested = AtomicBoolean(false)
 
     var soundEnabled: Boolean
         get() = _soundEnabled
         set(value) {
             _soundEnabled = value
             if (!value) {
+                stopRequested.set(true)
                 pendingVoices.clear()
             } else {
-                ensureMixerStarted()
+                stopRequested.set(false)
             }
         }
+
+    fun onAppBackgrounded() {
+        appBackgrounded = true
+        stopRequested.set(true)
+        pendingVoices.clear()
+    }
+
+    fun onAppForegrounded() {
+        appBackgrounded = false
+        stopRequested.set(false)
+    }
 
     private class ActiveVoice(
         val buffer: ShortArray,
@@ -54,7 +73,7 @@ object SoundSynthesizer {
         var cursor: Int = 0
     )
 
-    private val pendingVoices = ConcurrentLinkedQueue<ActiveVoice>()
+    private val pendingVoices = LinkedBlockingQueue<ActiveVoice>(MAX_ACTIVE_VOICES * 2)
     private val mixerStarted = AtomicBoolean(false)
     private val variantCounter = AtomicInteger(0)
     private val lastTriggerMs = ConcurrentHashMap<String, Long>()
@@ -240,8 +259,9 @@ object SoundSynthesizer {
         cooldownMs: Long = 55L,
         hushed: Boolean = false
     ) {
-        if (!_soundEnabled || buffer.isEmpty()) return
+        if (!_soundEnabled || appBackgrounded || buffer.isEmpty()) return
         if (!shouldAllowTrigger(cueId, cooldownMs)) return
+        stopRequested.set(false)
         ensureMixerStarted()
         while (pendingVoices.size >= MAX_ACTIVE_VOICES) {
             pendingVoices.poll()
@@ -252,14 +272,14 @@ object SoundSynthesizer {
 
     private fun ensureMixerStarted() {
         if (!mixerStarted.compareAndSet(false, true)) return
-        val thread = Thread({ runContinuousMixerLoop() }, "CatanAcousticMixer").apply {
+        val thread = Thread({ runOnDemandMixerLoop() }, "CatanAcousticMixer").apply {
             isDaemon = true
-            priority = Thread.MAX_PRIORITY
+            priority = Thread.NORM_PRIORITY + 1
         }
         thread.start()
     }
 
-    private fun runContinuousMixerLoop() {
+    private fun runOnDemandMixerLoop() {
         var track: AudioTrack? = null
         try {
             val minBufBytes = AudioTrack.getMinBufferSize(
@@ -270,7 +290,7 @@ object SoundSynthesizer {
             if (minBufBytes <= 0) return
 
             val targetBufBytes = maxOf(minBufBytes, MIX_FRAME_SAMPLES * 2 * 3)
-            val builder = AudioTrack.Builder()
+            val built = AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_GAME)
@@ -286,39 +306,46 @@ object SoundSynthesizer {
                 )
                 .setBufferSizeInBytes(targetBufBytes)
                 .setTransferMode(AudioTrack.MODE_STREAM)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                builder.setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
-            }
-
-            val built = builder.build()
+                .build()
             track = built
-            built.play()
 
             val activeVoices = ArrayList<ActiveVoice>(MAX_ACTIVE_VOICES)
             val mixFrame = ShortArray(MIX_FRAME_SAMPLES)
-            var ditherToggle = false
+            val silentFrame = ShortArray(MIX_FRAME_SAMPLES)
 
             while (!Thread.currentThread().isInterrupted) {
-                if (!_soundEnabled) {
-                    activeVoices.clear()
+                // True blocking wait at 0% CPU until an actual sound cue arrives
+                val firstVoice = pendingVoices.take()
+                if (!_soundEnabled || appBackgrounded || stopRequested.get()) {
                     pendingVoices.clear()
-                    Thread.sleep(25L)
                     continue
                 }
 
-                while (activeVoices.size < MAX_ACTIVE_VOICES) {
-                    val next = pendingVoices.poll() ?: break
-                    activeVoices.add(next)
-                }
+                activeVoices.clear()
+                activeVoices.add(firstVoice)
+                built.play()
 
-                if (activeVoices.isEmpty()) {
-                    for (i in 0 until MIX_FRAME_SAMPLES) {
-                        ditherToggle = !ditherToggle
-                        mixFrame[i] = if (ditherToggle) 1 else -1
+                var silentTailLeft = 0
+                while (!Thread.currentThread().isInterrupted) {
+                    if (!_soundEnabled || appBackgrounded || stopRequested.get()) {
+                        activeVoices.clear()
+                        pendingVoices.clear()
+                        break
                     }
-                } else {
-                    // Gentle polyphony ducking when more than 2 tabletop cues overlap
+
+                    while (activeVoices.size < MAX_ACTIVE_VOICES) {
+                        val next = pendingVoices.poll() ?: break
+                        activeVoices.add(next)
+                    }
+
+                    if (activeVoices.isEmpty()) {
+                        if (silentTailLeft <= 0) break
+                        built.write(silentFrame, 0, MIX_FRAME_SAMPLES)
+                        silentTailLeft--
+                        continue
+                    }
+
+                    silentTailLeft = SILENT_DRAIN_FRAMES
                     val polyScale = when {
                         activeVoices.size <= 2 -> 1.0f
                         activeVoices.size <= 4 -> 0.84f
@@ -349,11 +376,16 @@ object SoundSynthesizer {
                             Short.MAX_VALUE.toInt()
                         ).toShort()
                     }
+
+                    val written = built.write(mixFrame, 0, MIX_FRAME_SAMPLES)
+                    if (written < 0) break
                 }
 
-                val written = built.write(mixFrame, 0, MIX_FRAME_SAMPLES)
-                if (written < 0) {
-                    Thread.sleep(15L)
+                // Immediately stop & flush AudioTrack so AudioFlinger releases audio hardware/DSP right away
+                try {
+                    built.stop()
+                    built.flush()
+                } catch (_: Throwable) {
                 }
             }
         } catch (_: Throwable) {

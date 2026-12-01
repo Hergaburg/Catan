@@ -17,7 +17,9 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.audio.SoundSynthesizer
 import com.example.network.GoogleAuthHelper
+import com.example.network.configureAppCheck
 import com.example.ui.screens.GameScreen
 import com.example.ui.screens.SetupScreen
 import com.example.ui.theme.HexIslandFrontierTheme
@@ -30,6 +32,8 @@ import java.io.File
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // STEP 1: Configure App Check with launch intent before any UI, ViewModels, or Firebase calls
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             HexIslandFrontierTheme {
@@ -49,8 +53,8 @@ fun HexIslandFrontierApp(
 
     LaunchedEffect(context) {
         viewModel.attachSaveStore(File(context.filesDir, "catan_saves"))
-        viewModel.attachLanContext(context)
-        viewModel.attachOnlineContext(context)
+        viewModel.attachLanContext(context.applicationContext)
+        viewModel.attachOnlineContext(context.applicationContext)
         if (Firebase.auth.currentUser == null) {
             GoogleAuthHelper.attemptAutoSignIn(
                 context = context,
@@ -78,11 +82,20 @@ fun HexIslandFrontierApp(
         }
     }
 
-    // Automatically save active match whenever the app is backgrounded or closed
+    // Automatically save active match and sleep audio hardware whenever backgrounded
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_PAUSE || event == Lifecycle.Event.ON_STOP) {
-                viewModel.autoSaveNow()
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    SoundSynthesizer.onAppBackgrounded()
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    viewModel.autoSaveNow()
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    SoundSynthesizer.onAppForegrounded()
+                }
+                else -> Unit
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

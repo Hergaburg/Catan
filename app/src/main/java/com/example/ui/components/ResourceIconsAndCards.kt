@@ -350,6 +350,21 @@ fun EventDieCanvas(
  * Chamfered Resource Tablet for the Bottom Hand Dock with harbor trade badge & floating delta badges.
  */
 @Composable
+private fun rememberResourceHarvestGlowPulse(): Float {
+    val glowTransition = rememberInfiniteTransition(label = "res_harvest_glow")
+    val glowPulse by glowTransition.animateFloat(
+        initialValue = 0.50f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(560, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "res_glow_pulse"
+    )
+    return glowPulse
+}
+
+@Composable
 fun ResourceHandCard(
     resource: ResourceType,
     count: Int,
@@ -365,16 +380,11 @@ fun ResourceHandCard(
     val hasGainPop = deltaPops.any { it.delta > 0 }
     val isGlowing = harvestGlowCount > 0
     val scaleAnim = remember { Animatable(1f) }
-    val glowTransition = rememberInfiniteTransition(label = "res_harvest_glow")
-    val glowPulse by glowTransition.animateFloat(
-        initialValue = 0.50f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(560, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "res_glow_pulse"
-    )
+    val glowPulse = if (isGlowing) rememberResourceHarvestGlowPulse() else 1f
+    val idleBrush = remember(resource) {
+        Brush.verticalGradient(colors = listOf(resource.gradMid, resource.gradBottom))
+    }
+    val lastReportedCenter = remember { floatArrayOf(Float.NaN, Float.NaN) }
 
     LaunchedEffect(deltaPops.size) {
         if (deltaPops.isNotEmpty()) {
@@ -386,15 +396,23 @@ fun ResourceHandCard(
 
     Box(
         modifier = modifier
-            .scale(scaleAnim.value)
+            .graphicsLayer {
+                val s = scaleAnim.value
+                scaleX = s
+                scaleY = s
+            }
             .onGloballyPositioned { coords ->
                 val pos = coords.positionInRoot()
-                onPositionedCenter(
-                    Offset(
-                        pos.x + coords.size.width / 2f,
-                        pos.y + coords.size.height / 2f
-                    )
-                )
+                val cx = pos.x + coords.size.width / 2f
+                val cy = pos.y + coords.size.height / 2f
+                if (lastReportedCenter[0].isNaN() ||
+                    kotlin.math.abs(cx - lastReportedCenter[0]) > 1f ||
+                    kotlin.math.abs(cy - lastReportedCenter[1]) > 1f
+                ) {
+                    lastReportedCenter[0] = cx
+                    lastReportedCenter[1] = cy
+                    onPositionedCenter(Offset(cx, cy))
+                }
             },
         contentAlignment = Alignment.TopCenter
     ) {
@@ -404,24 +422,23 @@ fun ResourceHandCard(
             count >= 2 -> BronzeHairlineBright
             else -> resource.borderColor.copy(alpha = 0.72f)
         }
+        val bgBrush = if (isGlowing) {
+            Brush.verticalGradient(
+                colors = listOf(
+                    Amber400.copy(alpha = 0.24f * glowPulse + 0.10f),
+                    resource.gradMid,
+                    resource.gradBottom
+                )
+            )
+        } else {
+            idleBrush
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .alpha(if (count == 0 && !isGlowing) 0.45f else 1f)
                 .clip(AncientShapes.Button)
-                .background(
-                    Brush.verticalGradient(
-                        colors = if (isGlowing) {
-                            listOf(
-                                Amber400.copy(alpha = 0.24f * glowPulse + 0.10f),
-                                resource.gradMid,
-                                resource.gradBottom
-                            )
-                        } else {
-                            listOf(resource.gradMid, resource.gradBottom)
-                        }
-                    )
-                )
+                .background(bgBrush)
                 .border(
                     width = if (hasRobbedPop || isGlowing) 1.8.dp else if (count >= 2) 1.4.dp else 1.dp,
                     color = borderColor,
@@ -1511,35 +1528,32 @@ private fun FloatingHudVpDeltaItem(
         progress.animateTo(1f, tween(2400, easing = FastOutSlowInEasing))
     }
 
-    val t = progress.value
     val density = LocalDensity.current
-    val floatOffsetPx = with(density) { (10.dp + (28.dp * t)).toPx() }
+    val baseLiftPx = with(density) { 10.dp.toPx() }
+    val travelLiftPx = with(density) { 28.dp.toPx() }
     val halfW = with(density) { 46.dp.toPx() }
     val halfH = with(density) { 14.dp.toPx() }
-    val alpha = when {
-        t < 0.12f -> (t / 0.12f).coerceIn(0f, 1f)
-        t > 0.78f -> ((1f - t) / 0.22f).coerceIn(0f, 1f)
-        else -> 1f
-    }
-    val scale = when {
-        t < 0.16f -> 0.7f + 0.45f * (t / 0.16f)
-        t < 0.28f -> 1.15f - 0.15f * ((t - 0.16f) / 0.12f)
-        else -> 1f
-    }
     val isGain = pop.deltaVp > 0
 
     Row(
         modifier = Modifier
-            .offset {
-                IntOffset(
-                    x = (anchorScreen.x - halfW).roundToInt(),
-                    y = (anchorScreen.y + floatOffsetPx - halfH).roundToInt()
-                )
-            }
             .graphicsLayer {
-                this.alpha = alpha
-                scaleX = scale
-                scaleY = scale
+                val t = progress.value
+                val floatOffsetPx = baseLiftPx + travelLiftPx * t
+                translationX = anchorScreen.x - halfW
+                translationY = anchorScreen.y + floatOffsetPx - halfH
+                alpha = when {
+                    t < 0.12f -> (t / 0.12f).coerceIn(0f, 1f)
+                    t > 0.78f -> ((1f - t) / 0.22f).coerceIn(0f, 1f)
+                    else -> 1f
+                }
+                val sc = when {
+                    t < 0.16f -> 0.7f + 0.45f * (t / 0.16f)
+                    t < 0.28f -> 1.15f - 0.15f * ((t - 0.16f) / 0.12f)
+                    else -> 1f
+                }
+                scaleX = sc
+                scaleY = sc
             }
             .clip(AncientShapes.Small)
             .background(if (isGain) Amber400 else Rose600)
@@ -1579,17 +1593,10 @@ private fun FlyingResourceCardItem(
         progress.animateTo(1f, tween(anim.durationMs, easing = LinearEasing))
     }
 
-    val t = progress.value
-    val e = 1f - (1f - t).pow(3)
-    val inv = 1f - e
     val isCommodity = anim.commodity != null
     val arcSpread = if (isCommodity) 36f else 24f
     val ctrlX = (fromScreen.x + toScreen.x) / 2f + if (fromScreen.x < toScreen.x) -arcSpread else arcSpread
     val ctrlY = min(fromScreen.y, toScreen.y) - (if (isCommodity) 86f else 64f)
-    val x = inv * inv * fromScreen.x + 2f * inv * e * ctrlX + e * e * toScreen.x
-    val y = inv * inv * fromScreen.y + 2f * inv * e * ctrlY + e * e * toScreen.y
-    val sc = 0.68f + sin(t * PI).toFloat() * 0.46f + (1f - sin(t * PI).toFloat()) * 0.24f
-    val alpha = if (t > 0.88f) ((1f - t) / 0.12f).coerceIn(0f, 1f) else 1f
     val density = LocalDensity.current
     val halfW = with(density) { 29.dp.toPx() }
     val halfH = with(density) { 36.dp.toPx() }
@@ -1598,22 +1605,29 @@ private fun FlyingResourceCardItem(
     val res = anim.resource
 
     if (comm != null) {
+        val cardBrush = remember(comm) {
+            Brush.verticalGradient(listOf(comm.bgColor, ObsidianMatteDeep))
+        }
         Box(
             modifier = Modifier
-                .offset { IntOffset((x - halfW).roundToInt(), (y - halfH).roundToInt()) }
                 .size(width = 58.dp, height = 72.dp)
                 .graphicsLayer {
+                    val t = progress.value
+                    val e = 1f - (1f - t).pow(3)
+                    val inv = 1f - e
+                    val x = inv * inv * fromScreen.x + 2f * inv * e * ctrlX + e * e * toScreen.x
+                    val y = inv * inv * fromScreen.y + 2f * inv * e * ctrlY + e * e * toScreen.y
+                    val sinPi = sin(t * PI).toFloat()
+                    val sc = 0.68f + sinPi * 0.46f + (1f - sinPi) * 0.24f
+                    translationX = x - halfW
+                    translationY = y - halfH
                     scaleX = sc
                     scaleY = sc
-                    this.alpha = alpha
+                    alpha = if (t > 0.88f) ((1f - t) / 0.12f).coerceIn(0f, 1f) else 1f
                     shadowElevation = 10f
                 }
                 .clip(AncientShapes.Button)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(comm.bgColor, ObsidianMatteDeep)
-                    )
-                )
+                .background(cardBrush)
                 .border(1.8.dp, comm.accentColor, AncientShapes.Button),
             contentAlignment = Alignment.Center
         ) {
@@ -1638,22 +1652,29 @@ private fun FlyingResourceCardItem(
             }
         }
     } else if (res != null) {
+        val cardBrush = remember(res) {
+            Brush.verticalGradient(listOf(res.gradMid, res.gradBottom))
+        }
         Box(
             modifier = Modifier
-                .offset { IntOffset((x - halfW).roundToInt(), (y - halfH).roundToInt()) }
                 .size(width = 56.dp, height = 70.dp)
                 .graphicsLayer {
+                    val t = progress.value
+                    val e = 1f - (1f - t).pow(3)
+                    val inv = 1f - e
+                    val x = inv * inv * fromScreen.x + 2f * inv * e * ctrlX + e * e * toScreen.x
+                    val y = inv * inv * fromScreen.y + 2f * inv * e * ctrlY + e * e * toScreen.y
+                    val sinPi = sin(t * PI).toFloat()
+                    val sc = 0.68f + sinPi * 0.46f + (1f - sinPi) * 0.24f
+                    translationX = x - halfW
+                    translationY = y - halfH
                     scaleX = sc
                     scaleY = sc
-                    this.alpha = alpha
+                    alpha = if (t > 0.88f) ((1f - t) / 0.12f).coerceIn(0f, 1f) else 1f
                     shadowElevation = 8f
                 }
                 .clip(AncientShapes.Button)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(res.gradMid, res.gradBottom)
-                    )
-                )
+                .background(cardBrush)
                 .border(1.5.dp, res.borderColor, AncientShapes.Button),
             contentAlignment = Alignment.Center
         ) {
@@ -1681,37 +1702,40 @@ private fun FlyingStealCardItem(
         progress.animateTo(1f, tween(anim.durationMs, easing = LinearEasing))
     }
 
-    val t = progress.value
-    val e = 1f - (1f - t).pow(3)
-    val inv = 1f - e
     val ctrlX = (fromScreen.x + toScreen.x) / 2f
     val ctrlY = min(fromScreen.y, toScreen.y) - 90f
-    val x = inv * inv * fromScreen.x + 2f * inv * e * ctrlX + e * e * toScreen.x
-    val y = inv * inv * fromScreen.y + 2f * inv * e * ctrlY + e * e * toScreen.y
-    val sc = 0.8f + sin(t * PI).toFloat() * 0.45f
     val density = LocalDensity.current
     val halfW = with(density) { 34.dp.toPx() }
     val halfH = with(density) { 44.dp.toPx() }
-    val showResourceFront = anim.showFace && (anim.victimId == 0 || t > 0.35f)
+    val showResourceFront by remember(anim.id, anim.showFace, anim.victimId) {
+        androidx.compose.runtime.derivedStateOf {
+            anim.showFace && (anim.victimId == 0 || progress.value > 0.35f)
+        }
+    }
+    val frontBrush = remember(anim.resource) {
+        Brush.verticalGradient(listOf(anim.resource.gradMid, anim.resource.gradBottom))
+    }
+    val backBrush = remember {
+        Brush.verticalGradient(listOf(ObsidianMattePanel, ObsidianMatteDeep))
+    }
 
     Box(
         modifier = Modifier
-            .offset { IntOffset((x - halfW).roundToInt(), (y - halfH).roundToInt()) }
             .size(width = 68.dp, height = 88.dp)
             .graphicsLayer {
+                val t = progress.value
+                val e = 1f - (1f - t).pow(3)
+                val inv = 1f - e
+                val x = inv * inv * fromScreen.x + 2f * inv * e * ctrlX + e * e * toScreen.x
+                val y = inv * inv * fromScreen.y + 2f * inv * e * ctrlY + e * e * toScreen.y
+                val sc = 0.8f + sin(t * PI).toFloat() * 0.45f
+                translationX = x - halfW
+                translationY = y - halfH
                 scaleX = sc
                 scaleY = sc
             }
             .clip(AncientShapes.Button)
-            .background(
-                if (showResourceFront) {
-                    Brush.verticalGradient(
-                        listOf(anim.resource.gradMid, anim.resource.gradBottom)
-                    )
-                } else {
-                    Brush.verticalGradient(listOf(ObsidianMattePanel, ObsidianMatteDeep))
-                }
-            )
+            .background(if (showResourceFront) frontBrush else backBrush)
             .border(
                 width = 1.4.dp,
                 color = if (showResourceFront) anim.resource.borderColor else BronzeHairlineBright,
@@ -1768,8 +1792,9 @@ private fun DiscardCardFanItem(
             animationSpec = tween(durationMillis = anim.durationMs, easing = FastOutSlowInEasing)
         )
     }
-    val t = progress.value
-    val cards = anim.resources.take(5).ifEmpty { listOf(ResourceType.LUMBER, ResourceType.BRICK, ResourceType.GRAIN) }
+    val cards = remember(anim.id) {
+        anim.resources.take(5).ifEmpty { listOf(ResourceType.LUMBER, ResourceType.BRICK, ResourceType.GRAIN) }
+    }
     val count = cards.size
     val density = LocalDensity.current
     val halfW = with(density) { 26.dp.toPx() }
@@ -1779,23 +1804,27 @@ private fun DiscardCardFanItem(
 
     cards.forEachIndexed { idx, res ->
         val centered = idx - (count - 1) / 2f
-        val delay = (idx * 0.06f).coerceAtMost(0.24f)
-        val localT = ((t - delay) / (1f - delay)).coerceIn(0f, 1f)
-        val x = origin.x + centered * spreadPx * (0.45f + localT * 0.75f)
-        val y = origin.y - liftPx * localT + (centered * centered) * 6f
-        val rot = centered * (8f + localT * 10f)
-        val alphaVal = when {
-            localT < 0.14f -> localT / 0.14f
-            localT > 0.68f -> ((1f - localT) / 0.32f).coerceIn(0f, 1f)
-            else -> 1f
+        val delayFrac = (idx * 0.06f).coerceAtMost(0.24f)
+        val cardBrush = remember(res) {
+            Brush.verticalGradient(listOf(res.gradMid, res.gradBottom))
         }
-        val sc = 0.88f + (1f - localT) * 0.14f
 
         Box(
             modifier = Modifier
-                .offset { IntOffset((x - halfW).roundToInt(), (y - halfH).roundToInt()) }
                 .size(width = 52.dp, height = 70.dp)
                 .graphicsLayer {
+                    val localT = ((progress.value - delayFrac) / (1f - delayFrac)).coerceIn(0f, 1f)
+                    val x = origin.x + centered * spreadPx * (0.45f + localT * 0.75f)
+                    val y = origin.y - liftPx * localT + (centered * centered) * 6f
+                    val rot = centered * (8f + localT * 10f)
+                    val alphaVal = when {
+                        localT < 0.14f -> localT / 0.14f
+                        localT > 0.68f -> ((1f - localT) / 0.32f).coerceIn(0f, 1f)
+                        else -> 1f
+                    }
+                    val sc = 0.88f + (1f - localT) * 0.14f
+                    translationX = x - halfW
+                    translationY = y - halfH
                     rotationZ = rot
                     scaleX = sc
                     scaleY = sc
@@ -1803,11 +1832,7 @@ private fun DiscardCardFanItem(
                     shadowElevation = 8f
                 }
                 .clip(RoundedCornerShape(7.dp))
-                .background(
-                    Brush.verticalGradient(
-                        listOf(res.gradMid, res.gradBottom)
-                    )
-                )
+                .background(cardBrush)
                 .border(1.2.dp, res.borderColor, RoundedCornerShape(7.dp)),
             contentAlignment = Alignment.Center
         ) {

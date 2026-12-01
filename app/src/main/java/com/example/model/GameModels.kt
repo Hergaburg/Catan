@@ -508,13 +508,17 @@ data class RobberFlightAnim(
     val fromY: Float,
     val toX: Float,
     val toY: Float,
-    val progress: Float
+    val progress: Float = 0f,
+    val id: Long = System.nanoTime(),
+    val durationMs: Int = 720
 )
 
 data class RobberLandingShockwave(
     val hexId: Int,
     val cx: Float,
-    val cy: Float
+    val cy: Float,
+    val id: Long = System.nanoTime(),
+    val durationMs: Int = 680
 )
 
 enum class BoardPieceAnimKind {
@@ -733,7 +737,15 @@ data class TableTradeRoundResult(
 
 sealed class RivalTradeStatus {
     data object Idle : RivalTradeStatus()
+    data object Evaluating : RivalTradeStatus()
     data class TableEvaluated(val round: TableTradeRoundResult) : RivalTradeStatus()
+}
+
+sealed interface GeminiAiStatus {
+    data object Disabled : GeminiAiStatus
+    data object Ready : GeminiAiStatus
+    data class Thinking(val label: String) : GeminiAiStatus
+    data class Error(val message: String) : GeminiAiStatus
 }
 
 enum class AiTableOfferPriority {

@@ -173,6 +173,105 @@ object ExpansionAiEngine {
     }
 
     /**
+     * Strategically decides whether an AI placing its starting route from a coastal Seafarers
+     * settlement should launch a Ship instead of a Road.
+     * Favors a starting Ship when sailing directly opens Fog tiles, Gold fields, or foreign
+     * islands (+2 VP bonus) or when the AI does not yet have a sea route.
+     */
+    fun shouldPreferStartingShip(
+        aiId: Int,
+        settlementVertexId: Int,
+        validRoadEdges: List<Int>,
+        validShipEdges: List<Int>,
+        difficulty: AiDifficulty,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        ships: Map<Int, ShipPiece>,
+        players: List<PlayerState>,
+        rng: Random = Random.Default
+    ): Boolean {
+        if (validShipEdges.isEmpty()) return false
+        if (validRoadEdges.isEmpty()) return true
+        if (difficulty == AiDifficulty.EASY) {
+            return rng.nextFloat() < 0.45f
+        }
+
+        val player = players.getOrNull(aiId) ?: return false
+        val alreadyHasShip = ships.values.any { it.owner == aiId }
+        val homeIslandId = player.homeIslandId ?: board.vertices.getOrNull(settlementVertexId)
+            ?.hexes?.firstNotNullOfOrNull { hid -> board.hexes[hid].takeIf { it.isVisibleLand }?.islandId }
+
+        val foreignTargets = board.vertices.filter { v ->
+            val touchesForeign = v.hexes.any { hid ->
+                val h = board.hexes[hid]
+                h.isVisibleLand && h.islandId != homeIslandId
+            }
+            touchesForeign && !buildings.containsKey(v.id) &&
+                v.neighbors.none { buildings.containsKey(it) }
+        }
+        val fogHexes = board.hexes.filter { it.isFog }
+        val goldHexes = board.hexes.filter { it.isVisibleLand && it.terrain == TerrainType.GOLD }
+
+        val bestShipScore = validShipEdges.maxOf { eid ->
+            val e = board.edges[eid]
+            var sc = if (!alreadyHasShip) 14f else 4f
+            val otherEnd = if (e.v1 == settlementVertexId) e.v2 else e.v1
+            val v = board.vertices[otherEnd]
+            if (v.hexes.any { board.hexes[it].isFog }) sc += 32f
+            if (v.hexes.any { board.hexes[it].isVisibleLand && board.hexes[it].terrain == TerrainType.GOLD }) sc += 26f
+            if (v.hexes.any { hid ->
+                    val h = board.hexes[hid]
+                    h.isVisibleLand && h.islandId != homeIslandId
+                }
+            ) sc += 34f
+
+            val mx = (board.vertices[e.v1].x + board.vertices[e.v2].x) / 2f
+            val my = (board.vertices[e.v1].y + board.vertices[e.v2].y) / 2f
+            if (foreignTargets.isNotEmpty()) {
+                val minDist = foreignTargets.minOf { tv ->
+                    kotlin.math.hypot((tv.x - mx).toDouble(), (tv.y - my).toDouble()).toFloat()
+                }
+                sc += (240f - minDist).coerceAtLeast(0f) * 0.14f
+            }
+            if (fogHexes.isNotEmpty()) {
+                val minFog = fogHexes.minOf { fh ->
+                    kotlin.math.hypot((fh.cx - mx).toDouble(), (fh.cy - my).toDouble()).toFloat()
+                }
+                sc += (220f - minFog).coerceAtLeast(0f) * 0.14f
+            }
+            if (goldHexes.isNotEmpty()) {
+                val minGold = goldHexes.minOf { gh ->
+                    kotlin.math.hypot((gh.cx - mx).toDouble(), (gh.cy - my).toDouble()).toFloat()
+                }
+                sc += (220f - minGold).coerceAtLeast(0f) * 0.11f
+            }
+            sc
+        }
+
+        // Evaluate inland road expansion potential (2-hop reachable legal settlement spots)
+        val bestRoadScore = validRoadEdges.maxOf { eid ->
+            val e = board.edges[eid]
+            val otherEnd = if (e.v1 == settlementVertexId) e.v2 else e.v1
+            val openTwoHopSpots = board.vertices[otherEnd].neighbors.filter { target ->
+                target != settlementVertexId &&
+                    !buildings.containsKey(target) &&
+                    board.vertices[target].neighbors.none { buildings.containsKey(it) }
+            }
+            val maxSpotPips = openTwoHopSpots.maxOfOrNull { target ->
+                board.vertices[target].hexes.sumOf { hid ->
+                    val h = board.hexes[hid]
+                    if (!h.isVisibleLand) 0 else (PIPS[h.number] ?: 0)
+                }
+            } ?: 0
+            val portBonus = if (openTwoHopSpots.any { board.vertices[it].port != null }) 6f else 0f
+            maxSpotPips * 2.4f + portBonus
+        }
+
+        val noise = if (difficulty == AiDifficulty.MEDIUM) (rng.nextFloat() - 0.5f) * 6f else 0f
+        return (bestShipScore + noise) >= bestRoadScore
+    }
+
+    /**
      * Decides whether the AI should move the Pirate (on a SEA hex) instead of the Robber (on a LAND hex).
      * Returns Pair(movePirate: Boolean, targetHexId: Int).
      */

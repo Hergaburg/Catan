@@ -45,6 +45,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
@@ -396,6 +397,21 @@ private fun RivalHarvestMiniChip(
  * Metropolis crowns and upgrade-ready indicators.
  */
 @Composable
+private fun rememberCkDockGlowPulse(): Float {
+    val infiniteTransition = rememberInfiniteTransition(label = "ck_dock_glow")
+    val pulseAlpha by infiniteTransition.animateFloat(
+        initialValue = 0.45f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(580, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "ck_glow_alpha"
+    )
+    return pulseAlpha
+}
+
+@Composable
 fun CityImprovementTrackDockStrip(
     state: AppUiState,
     player: PlayerState,
@@ -407,16 +423,8 @@ fun CityImprovementTrackDockStrip(
     onCommodityCardPositioned: (CommodityType, Offset) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val infiniteTransition = rememberInfiniteTransition(label = "ck_dock_glow")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(580, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "ck_glow_alpha"
-    )
+    val anyGlowing = harvestGlowCommodities.values.any { it > 0 }
+    val pulseAlpha = if (anyGlowing) rememberCkDockGlowPulse() else 1f
 
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -440,6 +448,7 @@ fun CityImprovementTrackDockStrip(
             val isGlowing = glowGain > 0
             val hasRobbedPop = pops.any { it.isRobbed }
             val scaleAnim = remember { Animatable(1f) }
+            val lastCenter = remember(comm) { floatArrayOf(Float.NaN, Float.NaN) }
 
             LaunchedEffect(pops.size) {
                 if (pops.isNotEmpty()) {
@@ -460,16 +469,23 @@ fun CityImprovementTrackDockStrip(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .scale(scaleAnim.value)
+                    .graphicsLayer {
+                        val s = scaleAnim.value
+                        scaleX = s
+                        scaleY = s
+                    }
                     .onGloballyPositioned { coords ->
                         val pos = coords.positionInRoot()
-                        onCommodityCardPositioned(
-                            comm,
-                            Offset(
-                                pos.x + coords.size.width / 2f,
-                                pos.y + coords.size.height / 2f
-                            )
-                        )
+                        val cx = pos.x + coords.size.width / 2f
+                        val cy = pos.y + coords.size.height / 2f
+                        if (lastCenter[0].isNaN() ||
+                            kotlin.math.abs(cx - lastCenter[0]) > 1f ||
+                            kotlin.math.abs(cy - lastCenter[1]) > 1f
+                        ) {
+                            lastCenter[0] = cx
+                            lastCenter[1] = cy
+                            onCommodityCardPositioned(comm, Offset(cx, cy))
+                        }
                     },
                 contentAlignment = Alignment.TopCenter
             ) {
