@@ -95,9 +95,10 @@ import com.example.viewmodel.GameViewModel
 import kotlin.math.roundToInt
 
 /**
- * Floating non-blocking Roll Harvest Summary Banner shown after non-7 dice rolls.
- * Displays rolled number, Event Die status (C&K), every Resource & Commodity earned by the local player,
- * and compact rival harvest chips. Tapping dismisses early.
+ * Slim floating non-blocking Roll Harvest Strip shown after non-7 dice rolls.
+ * Displays the rolled dice badge inline with every Resource & Commodity earned by the local player
+ * (or a compact single-line status note), optional C&K event note, and ultra-compact rival chips.
+ * Tapping anywhere dismisses early.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -118,125 +119,59 @@ fun RollHarvestBannerOverlay(
 
     Surface(
         modifier = modifier
-            .widthIn(max = 380.dp)
-            .fillMaxWidth()
+            .widthIn(max = 360.dp)
             .clickable(onClick = onDismiss)
             .testTag("roll_harvest_banner"),
         shape = AncientShapes.Panel,
-        color = ObsidianMattePanel.copy(alpha = 0.96f),
-        border = BorderStroke(1.3.dp, borderAccent),
-        shadowElevation = 14.dp
+        color = ObsidianMattePanel.copy(alpha = 0.94f),
+        border = BorderStroke(1.1.dp, borderAccent),
+        shadowElevation = 10.dp
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
                 .background(
                     Brush.verticalGradient(
                         colors = listOf(
-                            ObsidianMatteSelected.copy(alpha = 0.92f),
-                            ObsidianMattePanel.copy(alpha = 0.96f)
+                            ObsidianMatteSelected.copy(alpha = 0.90f),
+                            ObsidianMattePanel.copy(alpha = 0.95f)
                         )
                     )
                 )
-                .padding(horizontal = 11.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            // Header: Rolled dice summary + C&K Event Die + Dismiss hint
+            // Primary Compact Strip: Rolled Dice Pill + Inline Local Gains (or 1-line status) + Close
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
+                    modifier = Modifier
+                        .clip(AncientShapes.Small)
+                        .background(ObsidianMatteDeep)
+                        .border(0.9.dp, BronzeHairlineBright, AncientShapes.Small)
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .clip(AncientShapes.Small)
-                            .background(ObsidianMatteDeep)
-                            .border(1.dp, BronzeHairlineBright, AncientShapes.Small)
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        DieFaceCanvas(value = banner.die1, isRed = false, size = 14.dp)
-                        DieFaceCanvas(value = banner.die2, isRed = true, size = 14.dp)
-                        banner.eventDie?.let { ev ->
-                            EventDieCanvas(face = ev, size = 14.dp)
-                        }
-                        Text(
-                            text = "${banner.rollSum}",
-                            color = Amber300,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.Black
-                        )
+                    DieFaceCanvas(value = banner.die1, isRed = false, size = 12.dp)
+                    DieFaceCanvas(value = banner.die2, isRed = true, size = 12.dp)
+                    banner.eventDie?.let { ev ->
+                        EventDieCanvas(face = ev, size = 12.dp)
                     }
                     Text(
-                        text = if (localHasHarvest) "ROLL HARVEST" else "ROLL ${banner.rollSum}",
-                        fontFamily = CinzelFontFamily,
-                        color = Amber200,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 0.8.sp
-                    )
-                }
-
-                Text(
-                    text = "Tap to hide",
-                    color = Slate400,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-
-            // Optional Cities & Knights Event Die note (Progress Card drawn or Barbarian Ship)
-            if (!banner.eventNote.isNullOrBlank()) {
-                val evTint = banner.eventDie?.accentColor ?: BronzeGoldTrim
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(AncientShapes.Micro)
-                        .background(ObsidianMatteDeep.copy(alpha = 0.88f))
-                        .border(0.8.dp, evTint.copy(alpha = 0.55f), AncientShapes.Micro)
-                        .padding(horizontal = 7.dp, vertical = 3.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    AncientGlyphIcon(
-                        glyph = banner.eventDie?.glyph ?: AncientGlyph.DICE,
-                        tint = evTint,
-                        size = 12.dp
-                    )
-                    Text(
-                        text = banner.eventNote,
-                        color = Slate100,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // Primary Row: Local Player's Resource & Commodity Gains
-            if (localHasHarvest && localSummary != null) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "YOU:",
+                        text = "${banner.rollSum}",
                         color = Amber300,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 0.5.sp
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Black
                     )
+                }
+
+                if (localHasHarvest && localSummary != null) {
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier.weight(1f)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.weight(1f, fill = false)
                     ) {
                         ResourceType.entries.forEach { res ->
                             val qty = localSummary.resources[res] ?: 0
@@ -254,43 +189,80 @@ fun RollHarvestBannerOverlay(
                             HarvestGoldPill(picks = localSummary.goldPicks)
                         }
                     }
+                } else {
+                    val statusColor = when {
+                        banner.aqueductReadyForLocal -> Emerald400
+                        banner.blockedByRobber -> Rose400
+                        else -> Slate300
+                    }
+                    val statusGlyph = when {
+                        banner.aqueductReadyForLocal -> AncientGlyph.SCIENCE_GEAR
+                        banner.blockedByRobber -> AncientGlyph.ROBBER
+                        else -> AncientGlyph.DICE
+                    }
+                    val statusMsg = when {
+                        banner.aqueductReadyForLocal -> "Aqueduct: +1 free resource"
+                        banner.blockedByRobber -> "Blocked by Robber"
+                        else -> "No tiles hit"
+                    }
+                    Row(
+                        modifier = Modifier.weight(1f, fill = false),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        AncientGlyphIcon(glyph = statusGlyph, tint = statusColor, size = 11.dp)
+                        Text(
+                            text = statusMsg,
+                            color = statusColor,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-            } else {
-                val statusColor = when {
-                    banner.aqueductReadyForLocal -> Emerald400
-                    banner.blockedByRobber -> Rose400
-                    else -> Slate300
-                }
-                val statusGlyph = when {
-                    banner.aqueductReadyForLocal -> AncientGlyph.SCIENCE_GEAR
-                    banner.blockedByRobber -> AncientGlyph.ROBBER
-                    else -> AncientGlyph.DICE
-                }
-                val statusMsg = when {
-                    banner.aqueductReadyForLocal -> "No tiles hit — Aqueduct grants 1 free resource!"
-                    banner.blockedByRobber -> "Blocked by the Robber — no resources produced."
-                    else -> "No tiles matched your settlements or cities."
-                }
+
+                AncientGlyphIcon(
+                    glyph = AncientGlyph.CLOSE,
+                    tint = Slate400,
+                    size = 11.dp,
+                    contentDescription = "Dismiss harvest banner"
+                )
+            }
+
+            // Optional slim Cities & Knights Event Die note
+            if (!banner.eventNote.isNullOrBlank()) {
+                val evTint = banner.eventDie?.accentColor ?: BronzeGoldTrim
                 Row(
+                    modifier = Modifier
+                        .clip(AncientShapes.Micro)
+                        .background(ObsidianMatteDeep.copy(alpha = 0.85f))
+                        .border(0.7.dp, evTint.copy(alpha = 0.5f), AncientShapes.Micro)
+                        .padding(horizontal = 6.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    AncientGlyphIcon(glyph = statusGlyph, tint = statusColor, size = 13.dp)
+                    AncientGlyphIcon(
+                        glyph = banner.eventDie?.glyph ?: AncientGlyph.DICE,
+                        tint = evTint,
+                        size = 10.dp
+                    )
                     Text(
-                        text = statusMsg,
-                        color = statusColor,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.Bold
+                        text = banner.eventNote,
+                        color = Slate100,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
 
-            // Secondary Row: Compact Table / Opponent Gains
+            // Optional compact rival gains row
             if (banner.otherSummaries.isNotEmpty()) {
                 FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     banner.otherSummaries.forEach { rival ->
                         RivalHarvestMiniChip(summary = rival, players = players)
@@ -308,22 +280,22 @@ private fun HarvestResourcePill(
 ) {
     Row(
         modifier = Modifier
-            .clip(AncientShapes.Small)
+            .clip(AncientShapes.Micro)
             .background(
                 Brush.horizontalGradient(
                     colors = listOf(resource.gradMid, resource.gradBottom)
                 )
             )
-            .border(1.dp, BronzeGoldTrim.copy(alpha = 0.85f), AncientShapes.Small)
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+            .border(0.9.dp, BronzeGoldTrim.copy(alpha = 0.85f), AncientShapes.Micro)
+            .padding(horizontal = 5.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        ResourceEmblem(resource = resource, size = 16.dp)
+        ResourceEmblem(resource = resource, size = 13.dp)
         Text(
             text = "+$count ${resource.displayName}",
             color = Color.White,
-            fontSize = 10.5.sp,
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.Black
         )
     }
@@ -336,18 +308,18 @@ private fun HarvestCommodityPill(
 ) {
     Row(
         modifier = Modifier
-            .clip(AncientShapes.Small)
+            .clip(AncientShapes.Micro)
             .background(commodity.bgColor)
-            .border(1.2.dp, commodity.accentColor, AncientShapes.Small)
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+            .border(1.dp, commodity.accentColor, AncientShapes.Micro)
+            .padding(horizontal = 5.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        CommodityEmblem(commodity = commodity, size = 16.dp)
+        CommodityEmblem(commodity = commodity, size = 13.dp)
         Text(
             text = "+$count ${commodity.displayName}",
             color = commodity.accentColor,
-            fontSize = 10.5.sp,
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.Black
         )
     }
@@ -357,18 +329,18 @@ private fun HarvestCommodityPill(
 private fun HarvestGoldPill(picks: Int) {
     Row(
         modifier = Modifier
-            .clip(AncientShapes.Small)
+            .clip(AncientShapes.Micro)
             .background(Color(0xFF422006))
-            .border(1.2.dp, Amber400, AncientShapes.Small)
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+            .border(1.dp, Amber400, AncientShapes.Micro)
+            .padding(horizontal = 5.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        AncientGlyphIcon(glyph = AncientGlyph.GOLD_COIN, tint = Amber300, size = 14.dp)
+        AncientGlyphIcon(glyph = AncientGlyph.GOLD_COIN, tint = Amber300, size = 12.dp)
         Text(
-            text = "+$picks Gold Pick",
+            text = "+$picks Gold",
             color = Amber200,
-            fontSize = 10.5.sp,
+            fontSize = 9.5.sp,
             fontWeight = FontWeight.Black
         )
     }
@@ -394,23 +366,23 @@ private fun RivalHarvestMiniChip(
     Row(
         modifier = Modifier
             .clip(AncientShapes.Micro)
-            .background(ObsidianMatteDeep.copy(alpha = 0.9f))
-            .border(0.8.dp, BronzeHairlineDim, AncientShapes.Micro)
-            .padding(horizontal = 6.dp, vertical = 2.dp),
+            .background(ObsidianMatteDeep.copy(alpha = 0.88f))
+            .border(0.7.dp, BronzeHairlineDim, AncientShapes.Micro)
+            .padding(horizontal = 5.dp, vertical = 1.5.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(7.dp)
+                .size(6.dp)
                 .clip(CircleShape)
                 .background(pal.color)
-                .border(0.8.dp, pal.outline, CircleShape)
+                .border(0.7.dp, pal.outline, CircleShape)
         )
         Text(
             text = "${summary.playerName}: ${parts.joinToString(", ")}",
             color = Slate300,
-            fontSize = 9.5.sp,
+            fontSize = 8.5.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis

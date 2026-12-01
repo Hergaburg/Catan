@@ -1,12 +1,20 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -130,6 +138,20 @@ fun GameScreen(
     viewModel: GameViewModel,
     modifier: Modifier = Modifier
 ) {
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var diceLogPopoverOpen by remember { mutableStateOf(false) }
+    var boardTransform by remember { mutableStateOf(BoardViewportTransform()) }
+    val hudPlayerCenters = remember { mutableStateMapOf<Int, Offset>() }
+    val handCardCenters = remember { mutableStateMapOf<ResourceType, Offset>() }
+    val commodityCardCenters = remember { mutableStateMapOf<CommodityType, Offset>() }
+
+    LaunchedEffect(state.activeModal) {
+        if (state.activeModal != null && diceLogPopoverOpen) {
+            diceLogPopoverOpen = false
+        }
+    }
+
     BackHandler {
         val cancellableModes = setOf(
             UiMode.BUILD_ROAD, UiMode.BUILD_SETTLEMENT, UiMode.BUILD_CITY,
@@ -138,6 +160,8 @@ fun GameScreen(
         )
         if (state.activeModal != null) {
             viewModel.closeModal()
+        } else if (diceLogPopoverOpen) {
+            diceLogPopoverOpen = false
         } else if (state.uiMode in cancellableModes) {
             viewModel.cancelBuildMode()
         } else {
@@ -150,14 +174,6 @@ fun GameScreen(
         state.hapticEvent?.let { haptics.perform(it.pulse) }
     }
 
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
-    var diceLogExpanded by remember { mutableStateOf(true) }
-    var boardTransform by remember { mutableStateOf(BoardViewportTransform()) }
-    val hudPlayerCenters = remember { mutableStateMapOf<Int, Offset>() }
-    val handCardCenters = remember { mutableStateMapOf<ResourceType, Offset>() }
-    val commodityCardCenters = remember { mutableStateMapOf<CommodityType, Offset>() }
-
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -165,11 +181,17 @@ fun GameScreen(
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // =================================================================
-            // 1. TOP HUD
+            // 1. STREAMLINED TOP HUD
             // =================================================================
             TopGameHud(
                 state = state,
                 viewModel = viewModel,
+                diceLogOpen = diceLogPopoverOpen,
+                onToggleDiceLog = {
+                    SoundSynthesizer.sfxStoneButtonClick()
+                    haptics.perform(TactilePulse.STONE_TAP)
+                    diceLogPopoverOpen = !diceLogPopoverOpen
+                },
                 onPlayerChipPositioned = { pid, center ->
                     hudPlayerCenters[pid] = center
                 }
@@ -331,26 +353,7 @@ fun GameScreen(
                     }
                 }
 
-                // Compact Collapsible Dice Log Window (Top-Left, last 5 rolls + 2..12 distribution)
-                DiceLogOverlayWindow(
-                    recentRolls = state.recentRolls,
-                    rollCounts = state.rollCounts,
-                    players = state.players,
-                    expanded = diceLogExpanded,
-                    onToggleExpanded = {
-                        SoundSynthesizer.sfxStoneButtonClick()
-                        haptics.perform(TactilePulse.STONE_TAP)
-                        diceLogExpanded = !diceLogExpanded
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(
-                            top = if (promptText != null) 44.dp else 8.dp,
-                            start = 8.dp
-                        )
-                )
-
-                // Active Outgoing Human Trade Offer Pill
+                // Active Outgoing Human Trade Offer Pill (only while awaiting responses)
                 val outgoingOffer = state.activeHumanTradeOffer
                 if (outgoingOffer != null && outgoingOffer.proposerId == state.localSeatId && state.activeModal == null) {
                     Row(
@@ -385,32 +388,37 @@ fun GameScreen(
                     }
                 }
 
-                // Pinned Undo Placement Control (Bottom-Left)
+                // Contextual Undo Placement Pill (Bottom-Left — hidden completely unless undoable)
                 val undoAvailable = state.canUndo &&
-                        !state.busy &&
-                        state.isLocalPlayersTurn &&
-                        state.phase != GamePhase.GAMEOVER &&
-                        state.activeModal == null
-                if (state.phase != GamePhase.GAMEOVER && state.isLocalPlayersTurn) {
-                    val undoText = if (undoAvailable && state.lastUndoLabel != null) {
+                    !state.busy &&
+                    state.isLocalPlayersTurn &&
+                    state.phase != GamePhase.GAMEOVER &&
+                    state.activeModal == null &&
+                    state.pendingAiTradeOffer == null
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = undoAvailable,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+                    exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(8.dp)
+                ) {
+                    val undoText = if (state.lastUndoLabel != null) {
                         "Undo ${state.lastUndoLabel}"
                     } else {
                         "Undo"
                     }
                     Row(
                         modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .padding(8.dp)
                             .heightIn(min = 48.dp)
-                            .alpha(if (undoAvailable) 1f else 0.42f)
                             .clip(AncientShapes.Button)
-                            .background(if (undoAvailable) ObsidianMattePanel else ObsidianMatteDeep)
+                            .background(ObsidianMattePanel.copy(alpha = 0.95f))
                             .border(
                                 width = 1.dp,
-                                color = if (undoAvailable) BronzeHairlineBright else BronzeHairlineDim,
+                                color = BronzeHairlineBright,
                                 shape = AncientShapes.Button
                             )
-                            .clickable(enabled = undoAvailable) { viewModel.undoLastAction() }
+                            .clickable { viewModel.undoLastAction() }
                             .testTag("btn_undo_action")
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -418,13 +426,13 @@ fun GameScreen(
                     ) {
                         AncientGlyphIcon(
                             glyph = AncientGlyph.UNDO,
-                            tint = if (undoAvailable) BronzeGoldTrim else Slate400,
+                            tint = BronzeGoldTrim,
                             size = 16.dp,
                             contentDescription = "Undo last placement"
                         )
                         Text(
                             text = undoText,
-                            color = if (undoAvailable) Amber200 else Slate400,
+                            color = Amber200,
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
@@ -433,78 +441,96 @@ fun GameScreen(
                     }
                 }
 
-                // Pinned Zoom Controls (Chamfered Matte Obsidian Pillar)
-                Column(
+                // On-Demand Horizontal Zoom Pill (Bottom-Right — hidden at 1.0x, appears once pinched/zoomed)
+                val showZoomPill = zoomScale > 1.02f &&
+                    state.pendingAiTradeOffer == null &&
+                    state.activeModal == null
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showZoomPill,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+                    exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
-                        .clip(AncientShapes.Button)
-                        .background(ObsidianMattePanel.copy(alpha = 0.94f))
-                        .border(1.dp, BronzeHairlineDim, AncientShapes.Button)
-                        .padding(4.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    ZoomControlButton(
-                        glyph = AncientGlyph.PLUS,
-                        contentDescription = "Zoom in",
-                        onClick = {
-                            SoundSynthesizer.sfxStoneButtonClick()
-                            haptics.perform(TactilePulse.STONE_TAP)
-                            zoomScale = (zoomScale + 0.35f).coerceAtMost(2.8f)
-                        },
-                        tag = "btn_zoom_in"
-                    )
-                    Box(
+                    Row(
                         modifier = Modifier
-                            .size(width = 34.dp, height = 28.dp)
-                            .clip(AncientShapes.Small)
-                            .background(ObsidianMatteRaised)
-                            .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
-                            .clickable {
+                            .heightIn(min = 44.dp)
+                            .clip(AncientShapes.Button)
+                            .background(ObsidianMattePanel.copy(alpha = 0.94f))
+                            .border(1.dp, BronzeHairline, AncientShapes.Button)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ZoomControlButton(
+                            glyph = AncientGlyph.MINUS,
+                            contentDescription = "Zoom out",
+                            onClick = {
                                 SoundSynthesizer.sfxStoneButtonClick()
                                 haptics.perform(TactilePulse.STONE_TAP)
-                                zoomScale = 1f
-                                panOffset = Offset.Zero
-                            }
-                            .testTag("btn_zoom_reset"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "${"%.1f".format(zoomScale)}x",
-                            color = Slate200,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.ExtraBold
+                                val next = (zoomScale - 0.35f).coerceAtLeast(1f)
+                                zoomScale = next
+                                if (next <= 1.02f) panOffset = Offset.Zero
+                            },
+                            tag = "btn_zoom_out"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(AncientShapes.Small)
+                                .background(ObsidianMatteRaised)
+                                .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
+                                .clickable {
+                                    SoundSynthesizer.sfxStoneButtonClick()
+                                    haptics.perform(TactilePulse.STONE_TAP)
+                                    zoomScale = 1f
+                                    panOffset = Offset.Zero
+                                }
+                                .testTag("btn_zoom_reset")
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${"%.1f".format(zoomScale)}x Reset",
+                                color = Amber200,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        ZoomControlButton(
+                            glyph = AncientGlyph.PLUS,
+                            contentDescription = "Zoom in",
+                            onClick = {
+                                SoundSynthesizer.sfxStoneButtonClick()
+                                haptics.perform(TactilePulse.STONE_TAP)
+                                zoomScale = (zoomScale + 0.35f).coerceAtMost(2.8f)
+                            },
+                            tag = "btn_zoom_in"
                         )
                     }
-                    ZoomControlButton(
-                        glyph = AncientGlyph.MINUS,
-                        contentDescription = "Zoom out",
-                        onClick = {
-                            SoundSynthesizer.sfxStoneButtonClick()
-                            haptics.perform(TactilePulse.STONE_TAP)
-                            val next = (zoomScale - 0.35f).coerceAtLeast(1f)
-                            zoomScale = next
-                            if (next <= 1.02f) panOffset = Offset.Zero
-                        },
-                        tag = "btn_zoom_out"
-                    )
                 }
 
-                // Roll Harvest Summary Banner (Resources & Commodities earned on the roll)
-                if (state.rollHarvestBanner != null && state.diceOverlay == null && state.activeModal == null) {
-                    RollHarvestBannerOverlay(
-                        banner = state.rollHarvestBanner,
-                        players = state.players,
-                        onDismiss = { viewModel.dismissRollHarvestBanner() },
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(
-                                top = if (promptText != null) 46.dp else 8.dp,
-                                start = 12.dp,
-                                end = 12.dp
-                            )
-                    )
+                // Single Top-Center Priority Slot: Slim Roll Harvest Strip (yields whenever Prompt Banner is active)
+                val harvestBanner = state.rollHarvestBanner
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = harvestBanner != null &&
+                        promptText == null &&
+                        state.diceOverlay == null &&
+                        state.activeModal == null,
+                    enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it / 2 },
+                    exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 2 },
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 6.dp, start = 12.dp, end = 12.dp)
+                ) {
+                    if (harvestBanner != null) {
+                        RollHarvestBannerOverlay(
+                            banner = harvestBanner,
+                            players = state.players,
+                            onDismiss = { viewModel.dismissRollHarvestBanner() }
+                        )
+                    }
                 }
 
                 // Compact Floating AI Trade Offer Bar (non-blocking, docked above Bottom Hand Dock)
@@ -520,6 +546,35 @@ fun GameScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+
+                // Anchored Dice Log Popover (opened from Top HUD Dice Pill; tap outside to close)
+                if (diceLogPopoverOpen && state.activeModal == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clickable(
+                                indication = null,
+                                interactionSource = remember { MutableInteractionSource() }
+                            ) {
+                                diceLogPopoverOpen = false
+                            }
+                    )
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = diceLogPopoverOpen && state.activeModal == null,
+                    enter = fadeIn(tween(160)) + expandVertically(tween(180)),
+                    exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = 6.dp, start = 8.dp)
+                ) {
+                    DiceLogPopoverCard(
+                        recentRolls = state.recentRolls,
+                        rollCounts = state.rollCounts,
+                        players = state.players,
+                        onClose = { diceLogPopoverOpen = false }
                     )
                 }
 
@@ -582,64 +637,58 @@ fun GameScreen(
 }
 
 @Composable
-private fun DiceLogOverlayWindow(
+private fun DiceLogPopoverCard(
     recentRolls: List<DiceRollRecord>,
     rollCounts: Map<Int, Int>,
     players: List<PlayerState>,
-    expanded: Boolean,
-    onToggleExpanded: () -> Unit,
+    onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val totalRolls = rollCounts.values.sum()
-    Column(
+    Surface(
         modifier = modifier
-            .width(if (expanded) 132.dp else 102.dp)
-            .clip(AncientShapes.Panel)
-            .background(ObsidianMattePanel.copy(alpha = 0.94f))
-            .border(
-                width = 1.dp,
-                color = if (recentRolls.isNotEmpty()) BronzeHairline else BronzeHairlineDim,
-                shape = AncientShapes.Panel
-            )
-            .testTag("dice_log_window")
+            .width(164.dp)
+            .testTag("dice_log_window"),
+        shape = AncientShapes.Panel,
+        color = ObsidianMattePanel.copy(alpha = 0.97f),
+        border = BorderStroke(1.1.dp, BronzeHairlineBright),
+        shadowElevation = 14.dp
     ) {
-        // Header (tappable to collapse/expand)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onToggleExpanded)
-                .testTag("btn_toggle_dice_log")
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onClose)
+                    .padding(horizontal = 9.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.DICE,
+                        tint = BronzeGoldTrim,
+                        size = 12.dp
+                    )
+                    Text(
+                        text = "DICE LOG",
+                        color = Amber300,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.7.sp,
+                        maxLines = 1
+                    )
+                }
                 AncientGlyphIcon(
-                    glyph = AncientGlyph.DICE,
-                    tint = BronzeGoldTrim,
-                    size = 12.dp
-                )
-                Text(
-                    text = "DICE LOG",
-                    color = Amber300,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 0.6.sp,
-                    maxLines = 1
+                    glyph = AncientGlyph.CLOSE,
+                    tint = Slate400,
+                    size = 11.dp,
+                    contentDescription = "Close dice log"
                 )
             }
-            AncientGlyphIcon(
-                glyph = if (expanded) AncientGlyph.CHEVRON_UP else AncientGlyph.CHEVRON_DOWN,
-                tint = Slate400,
-                size = 11.dp,
-                contentDescription = if (expanded) "Collapse dice log" else "Expand dice log"
-            )
-        }
 
-        if (expanded) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -649,16 +698,16 @@ private fun DiceLogOverlayWindow(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
+                    .padding(horizontal = 7.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 if (recentRolls.isEmpty()) {
                     Text(
                         text = "No rolls yet",
                         color = Slate400,
-                        fontSize = 9.5.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(vertical = 2.dp, horizontal = 2.dp)
+                        modifier = Modifier.padding(vertical = 3.dp, horizontal = 2.dp)
                     )
                 } else {
                     recentRolls.forEachIndexed { idx, record ->
@@ -690,13 +739,13 @@ private fun DiceLogOverlayWindow(
                                     else Color.Transparent,
                                     shape = AncientShapes.Small
                                 )
-                                .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                                .padding(horizontal = 6.dp, vertical = 3.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
@@ -736,7 +785,7 @@ private fun DiceLogOverlayWindow(
                         }
                     }
 
-                    // Mini 2..12 Roll Distribution Sparkline (Sharp Stone Columns)
+                    // Mini 2..12 Roll Distribution Sparkline
                     if (totalRolls > 0) {
                         Spacer(modifier = Modifier.height(2.dp))
                         val maxCount = (rollCounts.values.maxOrNull() ?: 1).coerceAtLeast(1)
@@ -810,7 +859,7 @@ private fun ZoomControlButton(
 ) {
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(36.dp)
             .clip(AncientShapes.Small)
             .background(ObsidianMatteRaised)
             .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
@@ -831,6 +880,8 @@ private fun ZoomControlButton(
 private fun TopGameHud(
     state: AppUiState,
     viewModel: GameViewModel,
+    diceLogOpen: Boolean,
+    onToggleDiceLog: () -> Unit,
     onPlayerChipPositioned: (Int, Offset) -> Unit
 ) {
     val cur = state.players.getOrNull(state.currentPlayer)
@@ -840,7 +891,7 @@ private fun TopGameHud(
             "Setup $round • ${cur?.name ?: "You"}"
         }
         GamePhase.GAMEOVER -> "Match Complete"
-        GamePhase.PLAY -> "Turn ${state.turnNumber} • ${cur?.name ?: "You"}"
+        GamePhase.PLAY -> "T${state.turnNumber} • ${cur?.name ?: "You"}"
     }
 
     Column(
@@ -852,8 +903,8 @@ private fun TopGameHud(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             // Top Utility Strip
             Row(
@@ -863,7 +914,7 @@ private fun TopGameHud(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     modifier = Modifier.weight(1f)
                 ) {
                     Box(
@@ -871,40 +922,68 @@ private fun TopGameHud(
                             .clip(AncientShapes.Small)
                             .background(ObsidianMatteSelected)
                             .border(1.dp, BronzeHairline, AncientShapes.Small)
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
                             text = turnBadgeText,
                             color = Amber200,
-                            fontSize = 11.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
+                    // Interactive Dice Pill (tap to open/close Dice Log Popover)
                     val lastRoll = state.lastRoll
-                    if (lastRoll != null) {
-                        Row(
-                            modifier = Modifier
-                                .clip(AncientShapes.Small)
-                                .background(ObsidianMatteRaised)
-                                .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
-                                .padding(horizontal = 6.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            DieFaceCanvas(value = lastRoll.first, isRed = false, size = 15.dp)
-                            DieFaceCanvas(value = lastRoll.second, isRed = true, size = 15.dp)
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 28.dp)
+                            .clip(AncientShapes.Small)
+                            .background(if (diceLogOpen) ObsidianMatteSelected else ObsidianMatteRaised)
+                            .border(
+                                width = 1.dp,
+                                color = if (diceLogOpen) BronzeHairlineBright else BronzeHairlineDim,
+                                shape = AncientShapes.Small
+                            )
+                            .clickable(onClick = onToggleDiceLog)
+                            .testTag("btn_toggle_dice_log")
+                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (lastRoll != null) {
+                            DieFaceCanvas(value = lastRoll.first, isRed = false, size = 14.dp)
+                            DieFaceCanvas(value = lastRoll.second, isRed = true, size = 14.dp)
                             state.lastEventDie?.let { ev ->
-                                EventDieCanvas(face = ev, size = 15.dp)
+                                EventDieCanvas(face = ev, size = 14.dp)
                             }
                             Text(
                                 text = "${lastRoll.first + lastRoll.second}",
                                 color = Amber300,
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Black
                             )
+                        } else {
+                            AncientGlyphIcon(
+                                glyph = AncientGlyph.DICE,
+                                tint = BronzeGoldTrim,
+                                size = 12.dp,
+                                contentDescription = "Toggle dice log"
+                            )
+                            Text(
+                                text = "Rolls",
+                                color = Slate200,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
                         }
+                        AncientGlyphIcon(
+                            glyph = if (diceLogOpen) AncientGlyph.CHEVRON_UP else AncientGlyph.CHEVRON_DOWN,
+                            tint = if (diceLogOpen) Amber300 else Slate400,
+                            size = 10.dp,
+                            contentDescription = if (diceLogOpen) "Close dice log" else "Open dice log"
+                        )
                     }
                 }
 
@@ -969,7 +1048,7 @@ private fun TopGameHud(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                orderedPlayers.forEachIndexed { turnIdx, p ->
+                orderedPlayers.forEach { p ->
                     val pal = state.players.paletteFor(p.id)
                     val active = p.id == state.currentPlayer && state.phase != GamePhase.GAMEOVER
                     val pulsed = state.hudPulsePlayerId == p.id
@@ -1008,8 +1087,8 @@ private fun TopGameHud(
                             )
                             .clickable { viewModel.openModal(ActiveModal.VictoryPoints) }
                             .testTag("hud_player_card_${p.id}")
-                            .padding(horizontal = 7.dp, vertical = 5.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                            .padding(horizontal = 6.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.5.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1023,7 +1102,7 @@ private fun TopGameHud(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(9.dp)
+                                        .size(8.dp)
                                         .clip(CircleShape)
                                         .background(pal.color)
                                         .border(1.dp, pal.outline, CircleShape)
@@ -1031,7 +1110,7 @@ private fun TopGameHud(
                                 Text(
                                     text = p.name,
                                     color = Slate100,
-                                    fontSize = 11.sp,
+                                    fontSize = 10.5.sp,
                                     fontWeight = FontWeight.ExtraBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
@@ -1040,19 +1119,10 @@ private fun TopGameHud(
                             Text(
                                 text = "$vp VP",
                                 color = Amber300,
-                                fontSize = 11.sp,
+                                fontSize = 10.5.sp,
                                 fontWeight = FontWeight.Black
                             )
                         }
-                        val seatSubtitle = "Seat #${turnIdx + 1}"
-                        Text(
-                            text = seatSubtitle,
-                            color = Slate400,
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -1179,7 +1249,7 @@ private fun TopGameHud(
                         .clip(AncientShapes.Small)
                         .background(if (danger) Rose950.copy(alpha = 0.72f) else ObsidianMattePanel)
                         .border(1.dp, if (danger) Rose400 else BronzeHairlineDim, AncientShapes.Small)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 8.dp, vertical = 3.dp)
                         .testTag("barbarian_track_hud"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -1191,12 +1261,12 @@ private fun TopGameHud(
                         AncientGlyphIcon(
                             glyph = AncientGlyph.BARBARIAN,
                             tint = if (danger) Rose400 else BronzeGoldTrim,
-                            size = 13.dp
+                            size = 12.dp
                         )
                         Text(
                             text = "RAID ${state.barbarianPosition}/7",
                             color = if (danger) Color(0xFFFECDD3) else Amber200,
-                            fontSize = 9.5.sp,
+                            fontSize = 9.sp,
                             fontWeight = FontWeight.Black
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1225,26 +1295,28 @@ private fun TopGameHud(
                         AncientGlyphIcon(
                             glyph = AncientGlyph.SHIELD,
                             tint = if (defended) Emerald400 else Rose400,
-                            size = 12.dp
+                            size = 11.dp
                         )
                         Text(
                             text = "Knights $knightStr vs Cities $barbStr",
                             color = if (defended) Emerald400 else Color(0xFFFECDD3),
-                            fontSize = 9.5.sp,
+                            fontSize = 9.sp,
                             fontWeight = FontWeight.Black
                         )
                     }
                 }
             }
 
-            // Event Ticker Bar (Chamfered Obsidian Channel with Etched Bronze Glyph)
+            // Streamlined Event Ticker Bar (tappable shortcut into the Activity Log)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(AncientShapes.Small)
                     .background(ObsidianMattePanel)
                     .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .clickable { viewModel.openModal(ActiveModal.Log) }
+                    .testTag("hud_event_ticker")
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -1252,16 +1324,17 @@ private fun TopGameHud(
                     AncientGlyphIcon(
                         glyph = glyph,
                         tint = BronzeGoldTrim,
-                        size = 12.dp
+                        size = 11.dp
                     )
                 }
                 Text(
                     text = state.eventTicker,
                     color = Slate300,
-                    fontSize = 11.sp,
+                    fontSize = 10.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
