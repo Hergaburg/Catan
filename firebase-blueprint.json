@@ -1,0 +1,293 @@
+{
+  "entities": {
+    "OnlineRoom": {
+      "title": "OnlineRoom",
+      "description": "Cloud multiplayer Catan lobby and active match metadata keyed by a 6-character room code.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "6-character uppercase alphanumeric room code matching the document ID."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the room host."
+        },
+        "hostName": {
+          "type": "string",
+          "description": "Sanitized display name of the host."
+        },
+        "visibility": {
+          "type": "string",
+          "enum": ["PUBLIC", "PRIVATE"],
+          "description": "Whether the lobby appears in the Public Lobby Browser."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["LOBBY", "ACTIVE", "FINISHED"],
+          "description": "Lifecycle status of the online room."
+        },
+        "expansionMode": {
+          "type": "string",
+          "enum": ["BASE", "SEAFARERS", "CITIES_AND_KNIGHTS", "SEAFARERS_CITIES_AND_KNIGHTS"],
+          "description": "Selected Catan expansion ruleset."
+        },
+        "seafarersScenario": {
+          "type": "string",
+          "enum": ["NEW_SHORES", "FOUR_ISLANDS", "FOG_ISLANDS", "THROUGH_THE_DESERT", "FORGOTTEN_TRIBE", "NEW_WORLD"],
+          "description": "Selected Seafarers scenario."
+        },
+        "playerCount": {
+          "type": "integer",
+          "description": "Number of active seats (3 or 4)."
+        },
+        "vpTarget": {
+          "type": "integer",
+          "description": "Victory points required to win."
+        },
+        "aiDifficulty": {
+          "type": "string",
+          "enum": ["EASY", "MEDIUM", "HARD", "MASTER"],
+          "description": "AI skill level for AI seats."
+        },
+        "aiSpeed": {
+          "type": "string",
+          "enum": ["FAST", "NORMAL"],
+          "description": "AI turn pacing speed."
+        },
+        "randomizerConfig": {
+          "type": "object",
+          "description": "Board randomizer boolean flags."
+        },
+        "previewBoard": {
+          "type": "object",
+          "description": "Preview board hex terrains, numbers, fog flags, and harbor layouts."
+        },
+        "memberUids": {
+          "type": "array",
+          "description": "Bounded list (1..4) of authenticated player UIDs seated in the room."
+        },
+        "seats": {
+          "type": "array",
+          "description": "Bounded list of 4 seat configuration maps with slotMode (HUMAN, AI, OPEN, CLOSED), uid, name, tokenColor, and ready."
+        },
+        "turnNumber": {
+          "type": "integer",
+          "description": "Current match turn number."
+        },
+        "currentPlayer": {
+          "type": "integer",
+          "description": "Seat index (0..3) of the active turn player."
+        },
+        "phase": {
+          "type": "string",
+          "enum": ["SETUP", "PLAY", "GAMEOVER"],
+          "description": "Current rules engine phase."
+        },
+        "winnerId": {
+          "type": "integer",
+          "description": "Winning seat index (0..3) or -1 while undecided."
+        },
+        "stateVersion": {
+          "type": "integer",
+          "description": "Monotonically increasing state sync counter."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on room creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on each update."
+        }
+      },
+      "required": [
+        "roomCode",
+        "hostUid",
+        "hostName",
+        "visibility",
+        "status",
+        "expansionMode",
+        "seafarersScenario",
+        "playerCount",
+        "vpTarget",
+        "aiDifficulty",
+        "aiSpeed",
+        "randomizerConfig",
+        "previewBoard",
+        "memberUids",
+        "seats",
+        "turnNumber",
+        "currentPlayer",
+        "phase",
+        "winnerId",
+        "stateVersion",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "OnlineSeatView": {
+      "title": "OnlineSeatView",
+      "description": "Per-player privacy-masked authoritative match snapshot stored as native Firestore Maps and Lists.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "Parent room code."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Denormalized host UID for local rule evaluation."
+        },
+        "seatUid": {
+          "type": "string",
+          "description": "Authenticated UID of the player allowed to view this masked snapshot."
+        },
+        "seatIndex": {
+          "type": "integer",
+          "description": "Assigned seat index (0..3)."
+        },
+        "stateVersion": {
+          "type": "integer",
+          "description": "Synchronized match state version."
+        },
+        "winnerId": {
+          "type": "integer",
+          "description": "Winning seat index or -1."
+        },
+        "snapshot": {
+          "type": "object",
+          "description": "Native Map representation of the masked match state."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "roomCode",
+        "hostUid",
+        "seatUid",
+        "seatIndex",
+        "stateVersion",
+        "winnerId",
+        "snapshot",
+        "updatedAt"
+      ]
+    },
+    "OnlineHostSecret": {
+      "title": "OnlineHostSecret",
+      "description": "Host-private authoritative unmasked match state and hidden draw decks for seamless rejoin after app close.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "Parent room code."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Host UID exclusively authorized to read and write this document."
+        },
+        "stateVersion": {
+          "type": "integer",
+          "description": "Synchronized authoritative state version."
+        },
+        "snapshot": {
+          "type": "object",
+          "description": "Complete unmasked native Map representation of the match."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "roomCode",
+        "hostUid",
+        "stateVersion",
+        "snapshot",
+        "updatedAt"
+      ]
+    },
+    "OnlineAction": {
+      "title": "OnlineAction",
+      "description": "Typed move or trade response submitted by a seated player for host rules validation.",
+      "type": "object",
+      "properties": {
+        "roomCode": {
+          "type": "string",
+          "description": "Parent room code."
+        },
+        "hostUid": {
+          "type": "string",
+          "description": "Denormalized host UID for scoped action queue queries."
+        },
+        "actorUid": {
+          "type": "string",
+          "description": "Authenticated UID of the player submitting the action."
+        },
+        "seatIndex": {
+          "type": "integer",
+          "description": "Seat index (0..3) of the acting player."
+        },
+        "actionType": {
+          "type": "string",
+          "description": "Command identifier matching the host action dispatcher."
+        },
+        "payload": {
+          "type": "object",
+          "description": "Native Map of typed command parameters."
+        },
+        "processed": {
+          "type": "boolean",
+          "description": "Whether the host has consumed and applied this action."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "roomCode",
+        "hostUid",
+        "actorUid",
+        "seatIndex",
+        "actionType",
+        "payload",
+        "processed",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/onlineRooms/{roomCode}": {
+      "schema": {
+        "$ref": "#/entities/OnlineRoom"
+      },
+      "description": "Top-level online rooms for public lobby browsing, 6-char code join, and user active-match rejoin."
+    },
+    "/onlineRooms/{roomCode}/seatViews/{seatUid}": {
+      "schema": {
+        "$ref": "#/entities/OnlineSeatView"
+      },
+      "description": "Per-player privacy-masked match state snapshots."
+    },
+    "/onlineRooms/{roomCode}/hostSecrets/{docId}": {
+      "schema": {
+        "$ref": "#/entities/OnlineHostSecret"
+      },
+      "description": "Host-only unmasked authoritative match state for cloud resume."
+    },
+    "/onlineRooms/{roomCode}/actions/{actionId}": {
+      "schema": {
+        "$ref": "#/entities/OnlineAction"
+      },
+      "description": "Client-to-host gameplay action queue."
+    }
+  }
+}

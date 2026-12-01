@@ -73,8 +73,9 @@ import com.example.model.EventDieFace
 import com.example.model.FlyingResourceCardAnim
 import com.example.model.FlyingStealCardAnim
 import com.example.model.HudVpDeltaPop
-import com.example.model.PLAYER_PALETTES
+import com.example.model.PlayerState
 import com.example.model.ResourceType
+import com.example.model.paletteFor
 import com.example.ui.theme.Amber200
 import com.example.ui.theme.Amber300
 import com.example.ui.theme.Amber400
@@ -356,15 +357,28 @@ fun ResourceHandCard(
     deltaPops: List<CardDeltaPop>,
     onClick: () -> Unit,
     onPositionedCenter: (Offset) -> Unit,
+    harvestGlowCount: Int = 0,
+    paceMultiplier: Float = 1.6f,
     modifier: Modifier = Modifier
 ) {
     val hasRobbedPop = deltaPops.any { it.isRobbed }
     val hasGainPop = deltaPops.any { it.delta > 0 }
+    val isGlowing = harvestGlowCount > 0
     val scaleAnim = remember { Animatable(1f) }
+    val glowTransition = rememberInfiniteTransition(label = "res_harvest_glow")
+    val glowPulse by glowTransition.animateFloat(
+        initialValue = 0.50f,
+        targetValue = 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(560, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "res_glow_pulse"
+    )
 
     LaunchedEffect(deltaPops.size) {
         if (deltaPops.isNotEmpty()) {
-            val target = if (hasGainPop) 1.10f else 0.92f
+            val target = if (hasGainPop) 1.11f else 0.92f
             scaleAnim.animateTo(target, tween(180))
             scaleAnim.animateTo(1f, tween(320))
         }
@@ -386,21 +400,30 @@ fun ResourceHandCard(
     ) {
         val borderColor = when {
             hasRobbedPop -> Rose400
+            isGlowing -> BronzeGoldTrim.copy(alpha = glowPulse)
             count >= 2 -> BronzeHairlineBright
             else -> resource.borderColor.copy(alpha = 0.72f)
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(if (count == 0) 0.45f else 1f)
+                .alpha(if (count == 0 && !isGlowing) 0.45f else 1f)
                 .clip(AncientShapes.Button)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(resource.gradMid, resource.gradBottom)
+                        colors = if (isGlowing) {
+                            listOf(
+                                Amber400.copy(alpha = 0.24f * glowPulse + 0.10f),
+                                resource.gradMid,
+                                resource.gradBottom
+                            )
+                        } else {
+                            listOf(resource.gradMid, resource.gradBottom)
+                        }
                     )
                 )
                 .border(
-                    width = if (hasRobbedPop || count >= 2) 1.4.dp else 1.dp,
+                    width = if (hasRobbedPop || isGlowing) 1.8.dp else if (count >= 2) 1.4.dp else 1.dp,
                     color = borderColor,
                     shape = AncientShapes.Button
                 )
@@ -421,6 +444,24 @@ fun ResourceHandCard(
                     Text(
                         text = "$tradeRate:1",
                         color = Amber300,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
+            if (isGlowing) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .clip(AncientShapes.Micro)
+                        .background(Emerald500)
+                        .border(0.8.dp, BronzeGoldTrim, AncientShapes.Micro)
+                        .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                ) {
+                    Text(
+                        text = "+$harvestGlowCount",
+                        color = Slate950,
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Black
                     )
@@ -453,17 +494,21 @@ fun ResourceHandCard(
         // Floating +1 / -1 / STOLEN delta badges
         deltaPops.forEach { pop ->
             key(pop.id) {
-                FloatingDeltaBadge(pop = pop)
+                FloatingDeltaBadge(pop = pop, paceMultiplier = paceMultiplier)
             }
         }
     }
 }
 
 @Composable
-private fun FloatingDeltaBadge(pop: CardDeltaPop) {
+private fun FloatingDeltaBadge(
+    pop: CardDeltaPop,
+    paceMultiplier: Float = 1.6f
+) {
     val progress = remember { Animatable(0f) }
+    val animMs = (1850f * paceMultiplier).roundToInt().coerceIn(1700, 3000)
     LaunchedEffect(pop.id) {
-        progress.animateTo(1f, tween(1850, easing = FastOutSlowInEasing))
+        progress.animateTo(1f, tween(animMs, easing = FastOutSlowInEasing))
     }
     val yOffsetDp = (-6f - 28f * progress.value).dp
     val alpha = when {
@@ -641,7 +686,7 @@ fun WalnutDiceTrayOverlay(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = if (overlay.isHuman) "YOU ARE ROLLING..." else "${overlay.rollerName.uppercase()} ROLLS...",
+                    text = if (overlay.isHuman && overlay.rollerName.equals("You", ignoreCase = true)) "YOU ARE ROLLING..." else "${overlay.rollerName.uppercase()} ROLLS...",
                     fontFamily = CinzelFontFamily,
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.5.sp,
@@ -778,10 +823,13 @@ fun GlobalFxOverlay(
     boardTransform: BoardViewportTransform,
     hudPlayerCenters: Map<Int, Offset>,
     handCardCenters: Map<ResourceType, Offset>,
+    commodityCardCenters: Map<CommodityType, Offset> = emptyMap(),
     flyingResourceCards: List<FlyingResourceCardAnim>,
     flyingStealCard: FlyingStealCardAnim?,
     robberVignetteActive: Boolean,
     robberBannerText: String?,
+    players: List<PlayerState> = emptyList(),
+    localSeatId: Int = 0,
     awardClaimAnim: AwardClaimAnim? = null,
     hudVpDeltaPops: List<HudVpDeltaPop> = emptyList(),
     discardFanAnim: DiscardFanAnim? = null,
@@ -808,12 +856,24 @@ fun GlobalFxOverlay(
             )
         }
 
-        // 2. Flying Resource Production Cards
+        // 2. Flying Resource & Commodity Production Cards
         flyingResourceCards.forEach { card ->
             key(card.id) {
                 val fromScreen = boardTransform.svgToScreen(card.fromSvgX, card.fromSvgY)
-                val toScreen = if (card.targetPlayerId == 0) {
-                    handCardCenters[card.resource] ?: hudPlayerCenters[0] ?: Offset(fromScreen.x, fromScreen.y + 300f)
+                val toScreen = if (card.targetPlayerId == localSeatId) {
+                    when {
+                        card.commodity != null -> {
+                            commodityCardCenters[card.commodity]
+                                ?: hudPlayerCenters[localSeatId]
+                                ?: Offset(fromScreen.x, fromScreen.y + 260f)
+                        }
+                        card.resource != null -> {
+                            handCardCenters[card.resource]
+                                ?: hudPlayerCenters[localSeatId]
+                                ?: Offset(fromScreen.x, fromScreen.y + 300f)
+                        }
+                        else -> hudPlayerCenters[localSeatId] ?: Offset(fromScreen.x, fromScreen.y + 300f)
+                    }
                 } else {
                     hudPlayerCenters[card.targetPlayerId] ?: Offset(fromScreen.x, 80f)
                 }
@@ -828,13 +888,13 @@ fun GlobalFxOverlay(
         // 3. Stolen Resource Card Flight
         if (flyingStealCard != null) {
             key(flyingStealCard.id) {
-                val fromScreen = if (flyingStealCard.victimId == 0) {
-                    handCardCenters[flyingStealCard.resource] ?: hudPlayerCenters[0] ?: Offset(200f, 600f)
+                val fromScreen = if (flyingStealCard.victimId == localSeatId) {
+                    handCardCenters[flyingStealCard.resource] ?: hudPlayerCenters[localSeatId] ?: Offset(200f, 600f)
                 } else {
                     hudPlayerCenters[flyingStealCard.victimId] ?: Offset(200f, 80f)
                 }
-                val toScreen = if (flyingStealCard.thiefId == 0) {
-                    handCardCenters[flyingStealCard.resource] ?: hudPlayerCenters[0] ?: Offset(200f, 600f)
+                val toScreen = if (flyingStealCard.thiefId == localSeatId) {
+                    handCardCenters[flyingStealCard.resource] ?: hudPlayerCenters[localSeatId] ?: Offset(200f, 600f)
                 } else {
                     hudPlayerCenters[flyingStealCard.thiefId] ?: Offset(200f, 80f)
                 }
@@ -883,6 +943,7 @@ fun GlobalFxOverlay(
                 val previousHudCenter = awardClaimAnim.previousOwnerId?.let { hudPlayerCenters[it] }
                 AwardClaimOverlayItem(
                     anim = awardClaimAnim,
+                    players = players,
                     screenCenter = screenCenter,
                     targetHudCenter = targetHudCenter,
                     previousHudCenter = previousHudCenter
@@ -916,6 +977,7 @@ fun GlobalFxOverlay(
 @Composable
 private fun AwardClaimOverlayItem(
     anim: AwardClaimAnim,
+    players: List<PlayerState>,
     screenCenter: Offset,
     targetHudCenter: Offset,
     previousHudCenter: Offset?
@@ -946,8 +1008,8 @@ private fun AwardClaimOverlayItem(
     )
 
     val t = progress.value
-    val pal = PLAYER_PALETTES.getOrNull(anim.winnerId) ?: PLAYER_PALETTES[0]
-    val prevPal = anim.previousOwnerId?.let { PLAYER_PALETTES.getOrNull(it) }
+    val pal = players.paletteFor(anim.winnerId)
+    val prevPal = anim.previousOwnerId?.let { players.paletteFor(it) }
     val isRoad = anim.awardType == AwardType.LONGEST_ROAD
 
     // Phase 1 (0.00 -> 0.72): Center Heraldic Award Plaque with sunburst rays & stolen seal trail
@@ -1520,42 +1582,90 @@ private fun FlyingResourceCardItem(
     val t = progress.value
     val e = 1f - (1f - t).pow(3)
     val inv = 1f - e
-    val ctrlX = (fromScreen.x + toScreen.x) / 2f + if (fromScreen.x < toScreen.x) -24f else 24f
-    val ctrlY = min(fromScreen.y, toScreen.y) - 64f
+    val isCommodity = anim.commodity != null
+    val arcSpread = if (isCommodity) 36f else 24f
+    val ctrlX = (fromScreen.x + toScreen.x) / 2f + if (fromScreen.x < toScreen.x) -arcSpread else arcSpread
+    val ctrlY = min(fromScreen.y, toScreen.y) - (if (isCommodity) 86f else 64f)
     val x = inv * inv * fromScreen.x + 2f * inv * e * ctrlX + e * e * toScreen.x
     val y = inv * inv * fromScreen.y + 2f * inv * e * ctrlY + e * e * toScreen.y
-    val sc = 0.65f + sin(t * PI).toFloat() * 0.45f + (1f - sin(t * PI).toFloat()) * 0.25f
+    val sc = 0.68f + sin(t * PI).toFloat() * 0.46f + (1f - sin(t * PI).toFloat()) * 0.24f
     val alpha = if (t > 0.88f) ((1f - t) / 0.12f).coerceIn(0f, 1f) else 1f
     val density = LocalDensity.current
-    val halfW = with(density) { 27.dp.toPx() }
-    val halfH = with(density) { 34.dp.toPx() }
+    val halfW = with(density) { 29.dp.toPx() }
+    val halfH = with(density) { 36.dp.toPx() }
 
-    Box(
-        modifier = Modifier
-            .offset { IntOffset((x - halfW).roundToInt(), (y - halfH).roundToInt()) }
-            .size(width = 54.dp, height = 68.dp)
-            .graphicsLayer {
-                scaleX = sc
-                scaleY = sc
-                this.alpha = alpha
-            }
-            .clip(AncientShapes.Button)
-            .background(
-                Brush.verticalGradient(
-                    listOf(anim.resource.gradMid, anim.resource.gradBottom)
+    val comm = anim.commodity
+    val res = anim.resource
+
+    if (comm != null) {
+        Box(
+            modifier = Modifier
+                .offset { IntOffset((x - halfW).roundToInt(), (y - halfH).roundToInt()) }
+                .size(width = 58.dp, height = 72.dp)
+                .graphicsLayer {
+                    scaleX = sc
+                    scaleY = sc
+                    this.alpha = alpha
+                    shadowElevation = 10f
+                }
+                .clip(AncientShapes.Button)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(comm.bgColor, ObsidianMatteDeep)
+                    )
                 )
-            )
-            .border(1.4.dp, anim.resource.borderColor, AncientShapes.Button),
-        contentAlignment = Alignment.Center
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            ResourceEmblem(resource = anim.resource, size = 26.dp)
-            Text(
-                text = anim.resource.displayName.uppercase(),
-                color = Amber200,
-                fontSize = 8.sp,
-                fontWeight = FontWeight.Black
-            )
+                .border(1.8.dp, comm.accentColor, AncientShapes.Button),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "COMMODITY",
+                    color = BronzeGoldTrim,
+                    fontSize = 6.2.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.4.sp
+                )
+                CommodityEmblem(commodity = comm, size = 26.dp)
+                Text(
+                    text = comm.displayName.uppercase(),
+                    color = comm.accentColor,
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+        }
+    } else if (res != null) {
+        Box(
+            modifier = Modifier
+                .offset { IntOffset((x - halfW).roundToInt(), (y - halfH).roundToInt()) }
+                .size(width = 56.dp, height = 70.dp)
+                .graphicsLayer {
+                    scaleX = sc
+                    scaleY = sc
+                    this.alpha = alpha
+                    shadowElevation = 8f
+                }
+                .clip(AncientShapes.Button)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(res.gradMid, res.gradBottom)
+                    )
+                )
+                .border(1.5.dp, res.borderColor, AncientShapes.Button),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                ResourceEmblem(resource = res, size = 27.dp)
+                Text(
+                    text = res.displayName.uppercase(),
+                    color = Amber200,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
         }
     }
 }

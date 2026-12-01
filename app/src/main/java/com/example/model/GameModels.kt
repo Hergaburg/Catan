@@ -204,9 +204,9 @@ data class BoardRandomizerConfig(
     }
 }
 
-enum class AiSpeed(val label: String, val multiplier: Float) {
-    NORMAL("Normal", 1.0f),
-    FAST("Fast", 0.62f)
+enum class AiSpeed(val label: String, val subtitle: String, val multiplier: Float) {
+    NORMAL("Normal", "Tabletop", 1.60f),
+    FAST("Fast", "Brisk", 1.00f)
 }
 
 enum class AiDifficulty(
@@ -352,39 +352,21 @@ data class PlayerPalette(
     val color: Color,
     val dark: Color,
     val light: Color,
-    val roof: Color
+    val roof: Color,
+    val outline: Color = Color(0xFF1A1412)
 )
 
 val PLAYER_PALETTES = listOf(
-    PlayerPalette(
-        name = "You",
-        color = Color(0xFFFF2A3C),
-        dark = Color(0xFF8C0D1A),
-        light = Color(0xFFFFB3BC),
-        roof = Color(0xFFC81426)
-    ),
-    PlayerPalette(
-        name = "Freya",
-        color = Color(0xFF1D8CF8),
-        dark = Color(0xFF0A3A8A),
-        light = Color(0xFFBAE0FF),
-        roof = Color(0xFF115EC4)
-    ),
-    PlayerPalette(
-        name = "Orin",
-        color = Color(0xFFFF7A00),
-        dark = Color(0xFF8A3400),
-        light = Color(0xFFFFD5A8),
-        roof = Color(0xFFD65600)
-    ),
-    PlayerPalette(
-        name = "Lyra",
-        color = Color(0xFFFFFFFF),
-        dark = Color(0xFF475569),
-        light = Color(0xFFFFFFFF),
-        roof = Color(0xFFCBD5E1)
-    )
+    TokenColor.RED.toPalette("You"),
+    TokenColor.BLUE.toPalette("Freya"),
+    TokenColor.ORANGE.toPalette("Orin"),
+    TokenColor.WHITE.toPalette("Lyra")
 )
+
+fun List<PlayerState>.paletteFor(pid: Int): PlayerPalette {
+    val p = getOrNull(pid)
+    return p?.palette ?: TokenColor.defaultForSeat(pid).toPalette(PLAYER_PALETTES.getOrNull(pid)?.name ?: "Player ${pid + 1}")
+}
 
 val PIPS = mapOf(
     2 to 1, 3 to 2, 4 to 3, 5 to 4, 6 to 5,
@@ -423,6 +405,7 @@ data class PlayerState(
     val id: Int,
     val name: String,
     val isHuman: Boolean,
+    val tokenColor: TokenColor = TokenColor.defaultForSeat(id),
     val res: Map<ResourceType, Int> = ResourceType.entries.associateWith { 0 },
     val dev: List<DevCardType> = emptyList(),
     val newDev: List<DevCardType> = emptyList(),
@@ -440,6 +423,9 @@ data class PlayerState(
     val claimedIslands: Set<Int> = emptySet(),
     val homeIslandId: Int? = null
 ) {
+    val palette: PlayerPalette
+        get() = tokenColor.toPalette(name)
+
     val totalResources: Int
         get() = res.values.sum()
 
@@ -561,7 +547,8 @@ data class DiscardFanAnim(
 
 data class FlyingResourceCardAnim(
     val id: Long,
-    val resource: ResourceType,
+    val resource: ResourceType? = null,
+    val commodity: CommodityType? = null,
     val fromSvgX: Float,
     val fromSvgY: Float,
     val targetPlayerId: Int,
@@ -583,6 +570,39 @@ data class CardDeltaPop(
     val delta: Int,
     val label: String,
     val isRobbed: Boolean = false
+)
+
+data class CommodityDeltaPop(
+    val id: Long,
+    val commodity: CommodityType,
+    val delta: Int,
+    val label: String,
+    val isRobbed: Boolean = false
+)
+
+data class PlayerHarvestSummary(
+    val playerId: Int,
+    val playerName: String,
+    val resources: Map<ResourceType, Int> = emptyMap(),
+    val commodities: Map<CommodityType, Int> = emptyMap(),
+    val goldPicks: Int = 0
+) {
+    val totalCards: Int
+        get() = resources.values.sum() + commodities.values.sum() + goldPicks
+}
+
+data class RollHarvestBannerState(
+    val id: Long,
+    val rollSum: Int,
+    val die1: Int,
+    val die2: Int,
+    val eventDie: EventDieFace? = null,
+    val eventNote: String? = null,
+    val localPlayerId: Int,
+    val localSummary: PlayerHarvestSummary?,
+    val otherSummaries: List<PlayerHarvestSummary>,
+    val blockedByRobber: Boolean = false,
+    val aqueductReadyForLocal: Boolean = false
 )
 
 enum class AwardType(
@@ -716,6 +736,19 @@ sealed class RivalTradeStatus {
     data class TableEvaluated(val round: TableTradeRoundResult) : RivalTradeStatus()
 }
 
+enum class AiTableOfferPriority {
+    CRITICAL_BUILD,
+    ROUTINE_BUILD,
+    SPECULATIVE
+}
+
+data class AiTurnTableOfferCandidate(
+    val offers: Map<ResourceType, Int>,
+    val requests: Map<ResourceType, Int>,
+    val priority: AiTableOfferPriority,
+    val goalLabel: String
+)
+
 data class AiTableTradeBroadcast(
     val id: Long,
     val proposerId: Int,
@@ -727,7 +760,9 @@ data class AiTableTradeBroadcast(
     val moodTag: String,
     val tableReactions: List<RivalTradeProposal>,
     val aiAcceptorId: Int? = null,
-    val aiAcceptorName: String? = null
+    val aiAcceptorName: String? = null,
+    val priority: AiTableOfferPriority = AiTableOfferPriority.ROUTINE_BUILD,
+    val goalLabel: String = ""
 )
 
 data class SaveSlotSummary(
@@ -748,7 +783,11 @@ data class SaveSlotSummary(
 
 sealed class ActiveModal {
     data class Trade(val preselectedGive: ResourceType? = null) : ActiveModal()
-    data class AiTableTradeOffer(val broadcast: AiTableTradeBroadcast) : ActiveModal()
+    data class AiTableTradeOffer(
+        val broadcast: AiTableTradeBroadcast,
+        val startInCounterMode: Boolean = false
+    ) : ActiveModal()
+    data class HumanTradeResponse(val offer: HumanTradeOffer, val responderId: Int) : ActiveModal()
     data object DevCards : ActiveModal()
     data class YearOfPlenty(val picks: List<ResourceType> = emptyList()) : ActiveModal()
     data object Monopoly : ActiveModal()
@@ -766,7 +805,7 @@ sealed class ActiveModal {
         val remainingPicks: Int,
         val reason: String = "Gold Field Harvest"
     ) : ActiveModal()
-    data object CityImprovements : ActiveModal()
+    data class CityImprovements(val initialTrack: CityImprovementTrack? = null) : ActiveModal()
     data class KnightActions(val vertexId: Int) : ActiveModal()
     data object ProgressCards : ActiveModal()
     data object AlchemistDice : ActiveModal()

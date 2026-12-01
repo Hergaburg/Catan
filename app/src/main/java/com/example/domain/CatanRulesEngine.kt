@@ -430,24 +430,53 @@ object CatanRulesEngine {
         roads: Map<Int, Int>,
         devDeckNotEmpty: Boolean
     ): Pair<Map<ResourceType, Int>, Map<ResourceType, Int>>? {
+        return computeAiTurnTableOfferClassified(
+            ai = ai,
+            board = board,
+            buildings = buildings,
+            roads = roads,
+            devDeckNotEmpty = devDeckNotEmpty
+        )?.let { it.offers to it.requests }
+    }
+
+    /**
+     * Classifies an AI turn table offer by strategic importance:
+     * - CRITICAL_BUILD: 1 card away from building a City or Settlement.
+     * - ROUTINE_BUILD: 1-2 cards away from a Dev Card/Road, or 2 cards away from a City/Settlement.
+     * - SPECULATIVE: Generic surplus rebalancing fallback (AI-to-AI only; never interrupts human).
+     */
+    fun computeAiTurnTableOfferClassified(
+        ai: PlayerState,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        roads: Map<Int, Int>,
+        devDeckNotEmpty: Boolean
+    ): com.example.model.AiTurnTableOfferCandidate? {
         if (ai.totalCards < 2) return null
 
-        val candidateTargets = buildList<Map<ResourceType, Int>> {
+        data class BuildTarget(
+            val cost: Map<ResourceType, Int>,
+            val label: String,
+            val isMajor: Boolean
+        )
+
+        val candidateTargets = buildList {
             if (ai.citiesLeft > 0 && getValidCityVertices(ai.id, buildings).isNotEmpty()) {
-                add(BUILD_COST_CITY)
+                add(BuildTarget(BUILD_COST_CITY, "City", isMajor = true))
             }
             if (ai.settlementsLeft > 0 && getValidSettlementVertices(ai.id, false, board, buildings, roads).isNotEmpty()) {
-                add(BUILD_COST_SETTLEMENT)
+                add(BuildTarget(BUILD_COST_SETTLEMENT, "Settlement", isMajor = true))
             }
             if (devDeckNotEmpty) {
-                add(BUILD_COST_DEV)
+                add(BuildTarget(BUILD_COST_DEV, "Dev Card", isMajor = false))
             }
             if (ai.roadsLeft > 0 && getValidRoadEdges(ai.id, null, board, buildings, roads).isNotEmpty()) {
-                add(BUILD_COST_ROAD)
+                add(BuildTarget(BUILD_COST_ROAD, "Road", isMajor = false))
             }
         }
 
-        for (cost in candidateTargets) {
+        for (target in candidateTargets) {
+            val cost = target.cost
             // Skip if AI can already afford this target outright
             if (canAfford(ai, cost)) continue
 
@@ -478,11 +507,21 @@ object CatanRulesEngine {
             if (surplusEntry != null) {
                 val (offerRes, spareCount) = surplusEntry
                 val offerQty = if (spareCount >= 3) 2 else 1
-                return mapOf(offerRes to offerQty) to mapOf(reqRes to reqQty)
+                val priority = if (target.isMajor && totalMissing == 1) {
+                    com.example.model.AiTableOfferPriority.CRITICAL_BUILD
+                } else {
+                    com.example.model.AiTableOfferPriority.ROUTINE_BUILD
+                }
+                return com.example.model.AiTurnTableOfferCandidate(
+                    offers = mapOf(offerRes to offerQty),
+                    requests = mapOf(reqRes to reqQty),
+                    priority = priority,
+                    goalLabel = target.label
+                )
             }
         }
 
-        // Fallback: if AI has >= 5 cards and at least 3 of a single resource, offer 1-2 of that surplus for a missing resource
+        // Fallback: if AI has >= 5 cards and at least 3 of a single resource, offer 1 of that surplus for a missing resource
         val heavySurplus = ResourceType.entries
             .filter { (ai.res[it] ?: 0) >= 3 }
             .maxByOrNull { ai.res[it] ?: 0 }
@@ -490,7 +529,12 @@ object CatanRulesEngine {
             .filter { it != heavySurplus && (ai.res[it] ?: 0) == 0 }
             .firstOrNull()
         if (heavySurplus != null && scarceRes != null) {
-            return mapOf(heavySurplus to 1) to mapOf(scarceRes to 1)
+            return com.example.model.AiTurnTableOfferCandidate(
+                offers = mapOf(heavySurplus to 1),
+                requests = mapOf(scarceRes to 1),
+                priority = com.example.model.AiTableOfferPriority.SPECULATIVE,
+                goalLabel = "Surplus"
+            )
         }
 
         return null

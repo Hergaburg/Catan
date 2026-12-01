@@ -47,7 +47,8 @@ import com.example.model.AncientGlyph
 import com.example.model.BuildingType
 import com.example.model.DevCardType
 import com.example.model.GamePhase
-import com.example.model.PLAYER_PALETTES
+import com.example.model.PlayerState
+import com.example.model.paletteFor
 import com.example.ui.theme.Amber200
 import com.example.ui.theme.Amber300
 import com.example.ui.theme.Amber400
@@ -79,6 +80,7 @@ private data class PlayerVpBreakdown(
     val playerId: Int,
     val name: String,
     val isHuman: Boolean,
+    val canSeeSecrets: Boolean,
     val settlementsCount: Int,
     val citiesCount: Int,
     val settlementVp: Int,
@@ -118,6 +120,7 @@ fun VictoryPointsModalContent(
         state.largestArmyOwner,
         state.metropolises,
         state.merchant,
+        state.localSeatId,
         revealAllSecrets
     ) {
         state.players.map { p ->
@@ -134,7 +137,8 @@ fun VictoryPointsModalContent(
             val merchantVp = if (state.merchant?.ownerId == p.id) 1 else 0
             val progVp = p.progressCards.count { it.isVictoryPoint }
             val expBonus = p.defenderVp + p.foreignIslandVp + merchantVp + progVp
-            val vpCards = if (p.isHuman || revealAllSecrets) {
+            val canSeeSecrets = p.id == state.localSeatId || revealAllSecrets
+            val vpCards = if (canSeeSecrets) {
                 (p.dev + p.newDev).count { it == DevCardType.VP }
             } else {
                 0
@@ -143,6 +147,7 @@ fun VictoryPointsModalContent(
                 playerId = p.id,
                 name = p.name,
                 isHuman = p.isHuman,
+                canSeeSecrets = canSeeSecrets,
                 settlementsCount = settlements,
                 citiesCount = cities,
                 settlementVp = settlements,
@@ -178,6 +183,7 @@ fun VictoryPointsModalContent(
     // Architectural Stacked Bar Chart Container
     RechartsVictoryPointsBarChart(
         breakdowns = breakdowns,
+        players = state.players,
         vpTarget = state.vpTarget,
         selectedPlayerId = selectedPlayerId,
         hasSeafarers = expansion.hasSeafarers,
@@ -190,8 +196,8 @@ fun VictoryPointsModalContent(
     if (selected != null) {
         VpTooltipInspectorCard(
             breakdown = selected,
+            players = state.players,
             vpTarget = state.vpTarget,
-            revealAllSecrets = revealAllSecrets,
             hasSeafarers = expansion.hasSeafarers,
             hasCitiesAndKnights = expansion.hasCitiesAndKnights
         )
@@ -211,6 +217,7 @@ fun VictoryPointsModalContent(
             accentColor = ColorLongestRoad,
             holderName = lrHolder?.name,
             holderId = lrHolder?.id,
+            players = state.players,
             detailText = if (lrHolder != null) "${lrHolder.longestRoadLen} links • +2 VP" else "Unclaimed (5+)",
             modifier = Modifier.weight(1f)
         )
@@ -221,6 +228,7 @@ fun VictoryPointsModalContent(
                 accentColor = ColorLargestArmy,
                 holderName = laHolder?.name,
                 holderId = laHolder?.id,
+                players = state.players,
                 detailText = if (laHolder != null) "${laHolder.knights} knights • +2 VP" else "Unclaimed (3+)",
                 modifier = Modifier.weight(1f)
             )
@@ -233,6 +241,7 @@ fun VictoryPointsModalContent(
                 accentColor = ColorMetropolis,
                 holderName = merchantOwner?.name ?: if (metroCount > 0) "$metroCount Claimed" else null,
                 holderId = merchantOwner?.id,
+                players = state.players,
                 detailText = "$metroCount/3 Metros • Merchant: ${merchantOwner?.name ?: "None"}",
                 modifier = Modifier.weight(1f)
             )
@@ -244,6 +253,7 @@ fun VictoryPointsModalContent(
 @Composable
 private fun RechartsVictoryPointsBarChart(
     breakdowns: List<PlayerVpBreakdown>,
+    players: List<PlayerState>,
     vpTarget: Int,
     selectedPlayerId: Int,
     hasSeafarers: Boolean,
@@ -383,7 +393,7 @@ private fun RechartsVictoryPointsBarChart(
                 breakdowns.forEachIndexed { idx, item ->
                     val colCenterX = chartLeft + colW * (idx + 0.5f)
                     val isSelected = item.playerId == selectedPlayerId
-                    val pal = PLAYER_PALETTES.getOrNull(item.playerId) ?: PLAYER_PALETTES[0]
+                    val pal = players.paletteFor(item.playerId)
 
                     // Subtle matte selection column band
                     if (isSelected) {
@@ -530,12 +540,12 @@ private fun LegendChip(color: Color, label: String) {
 @Composable
 private fun VpTooltipInspectorCard(
     breakdown: PlayerVpBreakdown,
+    players: List<PlayerState>,
     vpTarget: Int,
-    revealAllSecrets: Boolean,
     hasSeafarers: Boolean,
     hasCitiesAndKnights: Boolean
 ) {
-    val pal = PLAYER_PALETTES.getOrNull(breakdown.playerId) ?: PLAYER_PALETTES[0]
+    val pal = players.paletteFor(breakdown.playerId)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -650,8 +660,8 @@ private fun VpTooltipInspectorCard(
                 )
                 TooltipRow(
                     dotColor = ColorSecretVp,
-                    label = if (breakdown.isHuman || revealAllSecrets) "Secret VP Cards" else "Secret VP Cards (Hidden)",
-                    value = if (breakdown.isHuman || revealAllSecrets) "${breakdown.secretVp} VP" else "?",
+                    label = if (breakdown.canSeeSecrets) "Secret VP Cards" else "Secret VP Cards (Hidden)",
+                    value = if (breakdown.canSeeSecrets) "${breakdown.secretVp} VP" else "?",
                     dimmed = breakdown.secretVp == 0
                 )
             } else {
@@ -725,10 +735,11 @@ private fun AwardStatusSummaryCard(
     accentColor: Color,
     holderName: String?,
     holderId: Int?,
+    players: List<PlayerState>,
     detailText: String,
     modifier: Modifier = Modifier
 ) {
-    val holderPal = holderId?.let { PLAYER_PALETTES.getOrNull(it) }
+    val holderPal = holderId?.let { players.paletteFor(it) }
     Column(
         modifier = modifier
             .clip(AncientShapes.Button)

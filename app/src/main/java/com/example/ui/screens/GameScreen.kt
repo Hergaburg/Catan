@@ -68,19 +68,27 @@ import com.example.model.DevCardType
 import com.example.model.DiceRollRecord
 import com.example.model.GamePhase
 import com.example.model.PIPS
-import com.example.model.PLAYER_PALETTES
+import com.example.model.PlayMode
+import com.example.model.PlayerState
 import com.example.model.ProgressCardType
 import com.example.model.ResourceType
 import com.example.model.UiMode
+import com.example.model.paletteFor
 import com.example.ui.components.AncientGlyphIcon
 import com.example.ui.components.BoardViewportTransform
-import com.example.ui.components.CommodityEmblem
+import com.example.ui.components.CityImprovementTrackDockStrip
+import com.example.ui.components.CompactAiTradeOfferBar
 import com.example.ui.components.DieFaceCanvas
 import com.example.ui.components.EventDieCanvas
 import com.example.ui.components.GameModalHost
 import com.example.ui.components.GlobalFxOverlay
 import com.example.ui.components.HexBoardCanvas
+import com.example.ui.components.HudPlayerCityTrackBadges
+import com.example.ui.components.LanInGameStatusBar
+import com.example.ui.components.OnlineInGameStatusBar
+import com.example.ui.components.PassAndPlayHandoffOverlay
 import com.example.ui.components.ResourceHandCard
+import com.example.ui.components.RollHarvestBannerOverlay
 import com.example.ui.components.WalnutDiceTrayOverlay
 import com.example.ui.haptics.TactilePulse
 import com.example.ui.haptics.rememberAncientHaptics
@@ -148,6 +156,7 @@ fun GameScreen(
     var boardTransform by remember { mutableStateOf(BoardViewportTransform()) }
     val hudPlayerCenters = remember { mutableStateMapOf<Int, Offset>() }
     val handCardCenters = remember { mutableStateMapOf<ResourceType, Offset>() }
+    val commodityCardCenters = remember { mutableStateMapOf<CommodityType, Offset>() }
 
     Box(
         modifier = modifier
@@ -166,6 +175,12 @@ fun GameScreen(
                 }
             )
 
+            if (state.playMode.isLan) {
+                LanInGameStatusBar(state = state, viewModel = viewModel)
+            } else if (state.playMode.isOnline) {
+                OnlineInGameStatusBar(state = state)
+            }
+
             // =================================================================
             // 2. INTERACTIVE ZOOMABLE / PANNABLE HEX ISLAND BOARD
             // =================================================================
@@ -179,6 +194,8 @@ fun GameScreen(
                     isPreview = false,
                     phase = state.phase,
                     currentPlayer = state.currentPlayer,
+                    players = state.players,
+                    localSeatId = state.localSeatId,
                     uiMode = state.uiMode,
                     setupLastSettlement = state.setupLastSettlement,
                     roads = state.roads,
@@ -318,6 +335,7 @@ fun GameScreen(
                 DiceLogOverlayWindow(
                     recentRolls = state.recentRolls,
                     rollCounts = state.rollCounts,
+                    players = state.players,
                     expanded = diceLogExpanded,
                     onToggleExpanded = {
                         SoundSynthesizer.sfxStoneButtonClick()
@@ -332,13 +350,48 @@ fun GameScreen(
                         )
                 )
 
+                // Active Outgoing Human Trade Offer Pill
+                val outgoingOffer = state.activeHumanTradeOffer
+                if (outgoingOffer != null && outgoingOffer.proposerId == state.localSeatId && state.activeModal == null) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = if (promptText != null) 44.dp else 8.dp, end = 8.dp)
+                            .clip(AncientShapes.Panel)
+                            .background(ObsidianMattePanel.copy(alpha = 0.95f))
+                            .border(1.dp, Amber300, AncientShapes.Panel)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Trade Offer Sent...",
+                            color = Amber200,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "Withdraw",
+                            color = Rose400,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(AncientShapes.Micro)
+                                .background(ObsidianMatteDeep)
+                                .border(0.8.dp, Rose400.copy(alpha = 0.6f), AncientShapes.Micro)
+                                .clickable { viewModel.cancelHumanTradeOffer() }
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                }
+
                 // Pinned Undo Placement Control (Bottom-Left)
                 val undoAvailable = state.canUndo &&
                         !state.busy &&
-                        state.currentPlayer == 0 &&
+                        state.isLocalPlayersTurn &&
                         state.phase != GamePhase.GAMEOVER &&
                         state.activeModal == null
-                if (state.phase != GamePhase.GAMEOVER && state.currentPlayer == 0) {
+                if (state.phase != GamePhase.GAMEOVER && state.isLocalPlayersTurn) {
                     val undoText = if (undoAvailable && state.lastUndoLabel != null) {
                         "Undo ${state.lastUndoLabel}"
                     } else {
@@ -438,6 +491,38 @@ fun GameScreen(
                     )
                 }
 
+                // Roll Harvest Summary Banner (Resources & Commodities earned on the roll)
+                if (state.rollHarvestBanner != null && state.diceOverlay == null && state.activeModal == null) {
+                    RollHarvestBannerOverlay(
+                        banner = state.rollHarvestBanner,
+                        players = state.players,
+                        onDismiss = { viewModel.dismissRollHarvestBanner() },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(
+                                top = if (promptText != null) 46.dp else 8.dp,
+                                start = 12.dp,
+                                end = 12.dp
+                            )
+                    )
+                }
+
+                // Compact Floating AI Trade Offer Bar (non-blocking, docked above Bottom Hand Dock)
+                val pendingAiOffer = state.pendingAiTradeOffer
+                if (pendingAiOffer != null && state.activeModal == null) {
+                    CompactAiTradeOfferBar(
+                        broadcast = pendingAiOffer,
+                        players = state.players,
+                        onAccept = { viewModel.acceptAiTableTradeBroadcast(pendingAiOffer) },
+                        onCounter = { viewModel.openCounterForPendingAiTrade() },
+                        onPass = { viewModel.passAiTableTradeOffer() },
+                        onMute = { viewModel.muteAiTradeOffersAndPass() },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+
                 // Centered Obsidian & Hairline Bronze Stone Dice Basin
                 if (state.diceOverlay != null) {
                     WalnutDiceTrayOverlay(overlay = state.diceOverlay)
@@ -453,6 +538,9 @@ fun GameScreen(
                 shakeOffsetX = 0f,
                 onResourceCardPositioned = { res, center ->
                     handCardCenters[res] = center
+                },
+                onCommodityCardPositioned = { comm, center ->
+                    commodityCardCenters[comm] = center
                 }
             )
         }
@@ -464,10 +552,13 @@ fun GameScreen(
             boardTransform = boardTransform,
             hudPlayerCenters = hudPlayerCenters,
             handCardCenters = handCardCenters,
+            commodityCardCenters = commodityCardCenters,
             flyingResourceCards = state.flyingResourceCards,
             flyingStealCard = state.flyingStealCard,
             robberVignetteActive = state.robberVignetteActive,
             robberBannerText = state.robberBannerText,
+            players = state.players,
+            localSeatId = state.localSeatId,
             awardClaimAnim = state.awardClaimAnim,
             hudVpDeltaPops = state.hudVpDeltaPops,
             discardFanAnim = state.discardFanAnim
@@ -477,6 +568,16 @@ fun GameScreen(
         // 5. MODAL CONTAINER
         // =====================================================================
         GameModalHost(state = state, viewModel = viewModel)
+
+        // =====================================================================
+        // 6. PASS & PLAY PRIVACY HANDOFF CURTAIN (ABOVE HAND & MODALS)
+        // =====================================================================
+        if (state.handoffCurtain != null) {
+            PassAndPlayHandoffOverlay(
+                state = state,
+                onReveal = { viewModel.dismissHandoffCurtain() }
+            )
+        }
     }
 }
 
@@ -484,6 +585,7 @@ fun GameScreen(
 private fun DiceLogOverlayWindow(
     recentRolls: List<DiceRollRecord>,
     rollCounts: Map<Int, Int>,
+    players: List<PlayerState>,
     expanded: Boolean,
     onToggleExpanded: () -> Unit,
     modifier: Modifier = Modifier
@@ -560,7 +662,7 @@ private fun DiceLogOverlayWindow(
                     )
                 } else {
                     recentRolls.forEachIndexed { idx, record ->
-                        val pal = PLAYER_PALETTES.getOrNull(record.rollerId) ?: PLAYER_PALETTES[0]
+                        val pal = players.paletteFor(record.rollerId)
                         val isLatest = idx == 0
                         val isSeven = record.sum == 7
                         val isHot = record.sum == 6 || record.sum == 8
@@ -818,10 +920,18 @@ private fun TopGameHud(
                         tag = "btn_sound"
                     )
                     HudSlabButton(
-                        text = "AI: ${state.aiSpeed.label}",
+                        text = "Pace: ${state.aiSpeed.label}",
                         onClick = { viewModel.toggleAiSpeed() },
                         tag = "btn_speed"
                     )
+                    if (state.playMode == PlayMode.SOLO && state.aiTradeOffersMuted) {
+                        HudSlabButton(
+                            text = "Offers: Off",
+                            textColor = Rose400,
+                            onClick = { viewModel.toggleAiTradeOffersMuted() },
+                            tag = "btn_unmute_ai_trades"
+                        )
+                    }
                     HudSlabButton(
                         glyph = AncientGlyph.TROPHY,
                         glyphTint = BronzeGoldTrim,
@@ -860,12 +970,12 @@ private fun TopGameHud(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 orderedPlayers.forEachIndexed { turnIdx, p ->
-                    val pal = PLAYER_PALETTES[p.id]
+                    val pal = state.players.paletteFor(p.id)
                     val active = p.id == state.currentPlayer && state.phase != GamePhase.GAMEOVER
                     val pulsed = state.hudPulsePlayerId == p.id
                     val vp = ExpansionRulesEngine.calcTotalVP(
                         pid = p.id,
-                        includeSecret = p.isHuman || state.phase == GamePhase.GAMEOVER,
+                        includeSecret = p.id == state.localSeatId || state.phase == GamePhase.GAMEOVER,
                         players = state.players,
                         buildings = state.buildings,
                         longestRoadOwner = state.longestRoadOwner,
@@ -913,9 +1023,10 @@ private fun TopGameHud(
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(8.dp)
+                                        .size(9.dp)
                                         .clip(CircleShape)
                                         .background(pal.color)
+                                        .border(1.dp, pal.outline, CircleShape)
                                 )
                                 Text(
                                     text = p.name,
@@ -1045,6 +1156,12 @@ private fun TopGameHud(
                                     )
                                 }
                             }
+                        }
+                        if (state.board.expansionMode.hasCitiesAndKnights) {
+                            HudPlayerCityTrackBadges(
+                                player = p,
+                                metropolises = state.metropolises
+                            )
                         }
                     }
                 }
@@ -1204,50 +1321,53 @@ private fun BottomPlayerDock(
     state: AppUiState,
     viewModel: GameViewModel,
     shakeOffsetX: Float,
-    onResourceCardPositioned: (ResourceType, Offset) -> Unit
+    onResourceCardPositioned: (ResourceType, Offset) -> Unit,
+    onCommodityCardPositioned: (CommodityType, Offset) -> Unit
 ) {
-    val p = state.players.getOrNull(0) ?: return
+    val localPid = state.localSeatId
+    val p = state.players.getOrNull(localPid) ?: return
+    val localPal = state.players.paletteFor(localPid)
     val isSeafarers = state.board.expansionMode.hasSeafarers
     val isCK = state.board.expansionMode.hasCitiesAndKnights
     val total = p.totalCards
-    val handLimit = ExpansionRulesEngine.getHandLimit(0, state.buildings, state.cityWalls)
+    val handLimit = ExpansionRulesEngine.getHandLimit(localPid, state.buildings, state.cityWalls)
 
     val blockingModes = setOf(
         UiMode.MOVE_ROBBER, UiMode.MOVE_ROBBER_OR_PIRATE, UiMode.PLACE_MERCHANT,
         UiMode.INVENTOR_PICK_HEX_1, UiMode.INVENTOR_PICK_HEX_2,
         UiMode.DIPLOMAT_REMOVE_ROAD, UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT
     )
-    val myTurn = state.phase == GamePhase.PLAY && state.currentPlayer == 0 && !state.busy
+    val myTurn = state.phase == GamePhase.PLAY && state.isLocalPlayersTurn && !state.busy
     val canAct = myTurn && state.hasRolled && state.uiMode !in blockingModes && state.freeRoadsLeft == 0
 
     val canRoad = canAct && p.roadsLeft > 0 &&
             CatanRulesEngine.canAfford(p, BUILD_COST_ROAD) &&
-            CatanRulesEngine.getValidRoadEdges(0, null, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
+            CatanRulesEngine.getValidRoadEdges(localPid, null, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
 
     val canSettle = canAct && p.settlementsLeft > 0 &&
             CatanRulesEngine.canAfford(p, BUILD_COST_SETTLEMENT) &&
-            CatanRulesEngine.getValidSettlementVertices(0, false, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
+            CatanRulesEngine.getValidSettlementVertices(localPid, false, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
 
     val cityCost = if (state.medicineDiscountActive) BUILD_COST_CITY_MEDICINE else BUILD_COST_CITY
     val canCity = canAct && p.citiesLeft > 0 &&
             CatanRulesEngine.canAfford(p, cityCost) &&
-            CatanRulesEngine.getValidCityVertices(0, state.buildings).isNotEmpty()
+            CatanRulesEngine.getValidCityVertices(localPid, state.buildings).isNotEmpty()
 
     val canShip = isSeafarers && canAct && p.shipsLeft > 0 &&
             CatanRulesEngine.canAfford(p, BUILD_COST_SHIP) &&
-            ExpansionRulesEngine.getValidShipEdges(0, null, state.board, state.buildings, state.roads, state.ships, state.knights, state.pirateHex).isNotEmpty()
+            ExpansionRulesEngine.getValidShipEdges(localPid, null, state.board, state.buildings, state.roads, state.ships, state.knights, state.pirateHex).isNotEmpty()
 
     val canSailShip = isSeafarers && canAct && !state.shipMovedThisTurn &&
-            ExpansionRulesEngine.getMovableShipEdges(0, state.turnNumber, state.board, state.buildings, state.ships, state.pirateHex).isNotEmpty()
+            ExpansionRulesEngine.getMovableShipEdges(localPid, state.turnNumber, state.board, state.buildings, state.ships, state.pirateHex).isNotEmpty()
 
     val canRecruitKnight = isCK && canAct &&
-            ExpansionRulesEngine.canRecruitBasicKnight(0, state.knights) &&
+            ExpansionRulesEngine.canRecruitBasicKnight(localPid, state.knights) &&
             CatanRulesEngine.canAfford(p, BUILD_COST_KNIGHT) &&
-            ExpansionRulesEngine.getValidKnightPlacementVertices(0, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
+            ExpansionRulesEngine.getValidKnightPlacementVertices(localPid, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
 
     val canCityWall = isCK && canAct &&
             (state.engineerFreeWallActive || CatanRulesEngine.canAfford(p, BUILD_COST_CITY_WALL)) &&
-            ExpansionRulesEngine.getValidCityWallVertices(0, state.buildings, state.cityWalls).isNotEmpty()
+            ExpansionRulesEngine.getValidCityWallVertices(localPid, state.buildings, state.cityWalls).isNotEmpty()
 
     val hasAlchemistPreRoll = isCK && myTurn && !state.hasRolled &&
             p.progressCards.contains(ProgressCardType.ALCHEMIST)
@@ -1292,8 +1412,15 @@ private fun BottomPlayerDock(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(localPal.color)
+                                .border(1.dp, localPal.outline, CircleShape)
+                        )
                         Text(
-                            text = "YOUR HAND",
+                            text = if (p.name.equals("You", ignoreCase = true)) "YOUR HAND" else "${p.name.uppercase()}'S HAND",
                             color = Amber300,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.Black,
@@ -1378,52 +1505,20 @@ private fun BottomPlayerDock(
                     }
                 }
 
-                // 1b. Cities & Knights Commodities Strip
+                // 1b. Cities & Knights Commodities + Live City Improvement Track Pips Strip
                 if (isCK) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        CommodityType.entries.forEach { comm ->
-                            val qty = p.commodities[comm] ?: 0
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(AncientShapes.Small)
-                                    .background(if (qty > 0) comm.bgColor.copy(alpha = 0.65f) else ObsidianMattePanel)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (qty > 0) comm.accentColor.copy(alpha = 0.78f) else BronzeHairlineDim,
-                                        shape = AncientShapes.Small
-                                    )
-                                    .clickable { viewModel.openModal(ActiveModal.CityImprovements) }
-                                    .testTag("comm_chip_${comm.name.lowercase()}")
-                                    .padding(horizontal = 7.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    CommodityEmblem(commodity = comm, size = 18.dp)
-                                    Text(
-                                        text = comm.displayName,
-                                        color = if (qty > 0) Slate100 else Slate400,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                }
-                                Text(
-                                    text = "$qty",
-                                    color = if (qty > 0) comm.accentColor else Slate400,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                            }
-                        }
-                    }
+                    CityImprovementTrackDockStrip(
+                        state = state,
+                        player = p,
+                        canAct = canAct,
+                        commodityDeltaPops = state.commodityDeltaPops,
+                        harvestGlowCommodities = state.harvestGlowCommodities,
+                        paceMultiplier = state.aiSpeed.multiplier,
+                        onOpenTrack = { track ->
+                            viewModel.openModal(ActiveModal.CityImprovements(initialTrack = track))
+                        },
+                        onCommodityCardPositioned = onCommodityCardPositioned
+                    )
                 }
 
                 // 2. 5 Chamfered Resource Tablets
@@ -1434,7 +1529,7 @@ private fun BottomPlayerDock(
                     ResourceType.entries.forEach { res ->
                         val count = p.res[res] ?: 0
                         val rate = ExpansionRulesEngine.getEffectiveResourceTradeRate(
-                            0, res, state.board, state.buildings, state.merchant
+                            localPid, res, state.board, state.buildings, state.merchant
                         )
                         val pops = state.cardDeltaPops.filter { it.resource == res }
                         ResourceHandCard(
@@ -1442,6 +1537,8 @@ private fun BottomPlayerDock(
                             count = count,
                             tradeRate = rate,
                             deltaPops = pops,
+                            harvestGlowCount = state.harvestGlowResources[res] ?: 0,
+                            paceMultiplier = state.aiSpeed.multiplier,
                             onClick = {
                                 if (canAct && count >= 1) {
                                     viewModel.openModal(ActiveModal.Trade(preselectedGive = res))
@@ -1635,7 +1732,7 @@ private fun BottomPlayerDock(
                                 bgColor = ObsidianMatteSelected,
                                 borderColor = BronzeHairlineBright,
                                 glyphTint = BronzeGoldTrim,
-                                onClick = { viewModel.openModal(ActiveModal.CityImprovements) },
+                                onClick = { viewModel.openModal(ActiveModal.CityImprovements()) },
                                 tag = "act_cities_track_button",
                                 modifier = Modifier.weight(1.1f)
                             )

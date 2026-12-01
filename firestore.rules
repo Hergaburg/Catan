@@ -1,0 +1,333 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared Hardened Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.size() == 6 && code.matches('^[A-Z0-9]{6}$');
+    }
+
+    function isValidTimestampBound(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints (Anti-Update-Gap)
+    // -------------------------------------------------------------------------
+    function isValidOnlineRoom(data) {
+      return data.roomCode is string && isValidRoomCode(data.roomCode) &&
+        data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+        data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 24 &&
+        data.visibility in ['PUBLIC', 'PRIVATE'] &&
+        data.status in ['LOBBY', 'ACTIVE', 'FINISHED'] &&
+        data.expansionMode in ['BASE', 'SEAFARERS', 'CITIES_AND_KNIGHTS', 'SEAFARERS_CITIES_AND_KNIGHTS'] &&
+        data.seafarersScenario in ['NEW_SHORES', 'FOUR_ISLANDS', 'FOG_ISLANDS', 'THROUGH_THE_DESERT', 'FORGOTTEN_TRIBE', 'NEW_WORLD'] &&
+        data.playerCount is int && data.playerCount >= 3 && data.playerCount <= 4 &&
+        data.vpTarget is int && data.vpTarget >= 6 && data.vpTarget <= 20 &&
+        data.aiDifficulty in ['EASY', 'MEDIUM', 'HARD', 'MASTER'] &&
+        data.aiSpeed in ['FAST', 'NORMAL'] &&
+        data.randomizerConfig is map &&
+        data.previewBoard is map &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
+        data.hostUid in data.memberUids &&
+        data.memberUids[0] is string &&
+        data.seats is list && data.seats.size() == 4 &&
+        data.seats[0] is map &&
+        data.turnNumber is int && data.turnNumber >= 0 && data.turnNumber <= 10000 &&
+        data.currentPlayer is int && data.currentPlayer >= 0 && data.currentPlayer <= 3 &&
+        data.phase in ['SETUP', 'PLAY', 'GAMEOVER'] &&
+        data.winnerId is int && data.winnerId >= -1 && data.winnerId <= 3 &&
+        data.stateVersion is int && data.stateVersion >= 0 && data.stateVersion <= 1000000 &&
+        isValidTimestampBound(data.createdAt) &&
+        isValidTimestampBound(data.updatedAt);
+    }
+
+    function isValidSeatView(data) {
+      return data.roomCode is string && isValidRoomCode(data.roomCode) &&
+        data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+        data.seatUid is string && data.seatUid.size() >= 1 && data.seatUid.size() <= 128 &&
+        data.seatIndex is int && data.seatIndex >= 0 && data.seatIndex <= 3 &&
+        data.stateVersion is int && data.stateVersion >= 0 && data.stateVersion <= 1000000 &&
+        data.winnerId is int && data.winnerId >= -1 && data.winnerId <= 3 &&
+        data.snapshot is map &&
+        isValidTimestampBound(data.updatedAt);
+    }
+
+    function isValidHostSecret(data) {
+      return data.roomCode is string && isValidRoomCode(data.roomCode) &&
+        data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+        data.stateVersion is int && data.stateVersion >= 0 && data.stateVersion <= 1000000 &&
+        data.snapshot is map &&
+        isValidTimestampBound(data.updatedAt);
+    }
+
+    function isValidOnlineAction(data) {
+      return data.roomCode is string && isValidRoomCode(data.roomCode) &&
+        data.hostUid is string && data.hostUid.size() >= 1 && data.hostUid.size() <= 128 &&
+        data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+        data.seatIndex is int && data.seatIndex >= 0 && data.seatIndex <= 3 &&
+        data.actionType is string && data.actionType.size() >= 1 && data.actionType.size() <= 48 &&
+        data.payload is map &&
+        data.processed is bool &&
+        isValidTimestampBound(data.createdAt);
+    }
+
+    // -------------------------------------------------------------------------
+    // /onlineRooms/{roomCode}
+    // -------------------------------------------------------------------------
+    match /onlineRooms/{roomCode} {
+      // Single-doc get: public rooms, open lobbies by direct 6-char code, or seated members
+      allow get: if isSignedIn() &&
+                    isValidRoomCode(roomCode) &&
+                    (
+                      existing().visibility == 'PUBLIC' ||
+                      existing().status == 'LOBBY' ||
+                      request.auth.uid in existing().memberUids
+                    );
+
+      // List queries strictly enforced at rule layer:
+      // 1) Public Lobby Browser: where('visibility', '==', 'PUBLIC').where('status', '==', 'LOBBY')
+      // 2) My Active Matches:    where('memberUids', 'array-contains', uid)
+      allow list: if isSignedIn() &&
+                     (
+                       (resource.data.visibility == 'PUBLIC' && resource.data.status == 'LOBBY') ||
+                       request.auth.uid in resource.data.memberUids
+                     );
+
+      // Room creation: creator must be hostUid and sole initial member in LOBBY state
+      allow create: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       incoming().keys().hasAll([
+                         'roomCode', 'hostUid', 'hostName', 'visibility', 'status',
+                         'expansionMode', 'seafarersScenario', 'playerCount', 'vpTarget',
+                         'aiDifficulty', 'aiSpeed', 'randomizerConfig', 'previewBoard',
+                         'memberUids', 'seats', 'turnNumber', 'currentPlayer', 'phase',
+                         'winnerId', 'stateVersion', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'roomCode', 'hostUid', 'hostName', 'visibility', 'status',
+                         'expansionMode', 'seafarersScenario', 'playerCount', 'vpTarget',
+                         'aiDifficulty', 'aiSpeed', 'randomizerConfig', 'previewBoard',
+                         'memberUids', 'seats', 'turnNumber', 'currentPlayer', 'phase',
+                         'winnerId', 'stateVersion', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().roomCode == roomCode &&
+                       incoming().hostUid == request.auth.uid &&
+                       incoming().status == 'LOBBY' &&
+                       incoming().phase == 'SETUP' &&
+                       incoming().winnerId == -1 &&
+                       incoming().memberUids.size() == 1 &&
+                       incoming().memberUids[0] == request.auth.uid &&
+                       isValidOnlineRoom(incoming());
+
+      // Action-based update with terminal state locking when FINISHED
+      allow update: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       isValidOnlineRoom(incoming()) &&
+                       existing().status != 'FINISHED' &&
+                       incoming().roomCode == existing().roomCode &&
+                       incoming().hostUid == existing().hostUid &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         // Action 1: Host updates lobby config, seat toggles, or match progress
+                         (
+                           existing().hostUid == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'hostName', 'visibility', 'status', 'expansionMode',
+                             'seafarersScenario', 'playerCount', 'vpTarget',
+                             'aiDifficulty', 'aiSpeed', 'randomizerConfig',
+                             'previewBoard', 'memberUids', 'seats', 'turnNumber',
+                             'currentPlayer', 'phase', 'winnerId', 'stateVersion',
+                             'updatedAt'
+                           ])
+                         ) ||
+                         // Action 2: Authenticated guest joins, updates own seat/color/ready, or leaves while in LOBBY
+                         (
+                           existing().status == 'LOBBY' &&
+                           incoming().status == 'LOBBY' &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'memberUids', 'seats', 'updatedAt'
+                           ]) &&
+                           (
+                             request.auth.uid in incoming().memberUids ||
+                             request.auth.uid in existing().memberUids
+                           )
+                         )
+                       );
+
+      allow delete: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       existing().hostUid == request.auth.uid;
+
+      // -----------------------------------------------------------------------
+      // /onlineRooms/{roomCode}/seatViews/{seatUid}
+      // Strictly isolates each player's privacy-masked hand & match snapshot
+      // -----------------------------------------------------------------------
+      match /seatViews/{seatUid} {
+        allow get: if isSignedIn() &&
+                      isValidRoomCode(roomCode) &&
+                      isValidId(seatUid) &&
+                      (request.auth.uid == seatUid || existing().hostUid == request.auth.uid);
+
+        allow list: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       (resource.data.seatUid == request.auth.uid || resource.data.hostUid == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidId(seatUid) &&
+                         incoming().keys().hasAll([
+                           'roomCode', 'hostUid', 'seatUid', 'seatIndex',
+                           'stateVersion', 'winnerId', 'snapshot', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'roomCode', 'hostUid', 'seatUid', 'seatIndex',
+                           'stateVersion', 'winnerId', 'snapshot', 'updatedAt'
+                         ]) &&
+                         incoming().roomCode == roomCode &&
+                         incoming().seatUid == seatUid &&
+                         incoming().hostUid == request.auth.uid &&
+                         isValidSeatView(incoming()) &&
+                         exists(/databases/$(database)/documents/onlineRooms/$(roomCode)) &&
+                         get(/databases/$(database)/documents/onlineRooms/$(roomCode)).data.hostUid == request.auth.uid;
+
+        allow update: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidId(seatUid) &&
+                         isValidSeatView(incoming()) &&
+                         existing().hostUid == request.auth.uid &&
+                         incoming().hostUid == existing().hostUid &&
+                         incoming().roomCode == existing().roomCode &&
+                         incoming().seatUid == existing().seatUid &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'seatIndex', 'stateVersion', 'winnerId', 'snapshot', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidId(seatUid) &&
+                         existing().hostUid == request.auth.uid;
+      }
+
+      // -----------------------------------------------------------------------
+      // /onlineRooms/{roomCode}/hostSecrets/{docId}
+      // Strictly host-only authoritative snapshot + secret draw decks
+      // -----------------------------------------------------------------------
+      match /hostSecrets/{docId} {
+        allow get: if isSignedIn() &&
+                      isValidRoomCode(roomCode) &&
+                      docId == 'authoritative' &&
+                      existing().hostUid == request.auth.uid;
+
+        allow list: if false;
+
+        allow create: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         docId == 'authoritative' &&
+                         incoming().keys().hasAll([
+                           'roomCode', 'hostUid', 'stateVersion', 'snapshot', 'updatedAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'roomCode', 'hostUid', 'stateVersion', 'snapshot', 'updatedAt'
+                         ]) &&
+                         incoming().roomCode == roomCode &&
+                         incoming().hostUid == request.auth.uid &&
+                         isValidHostSecret(incoming()) &&
+                         exists(/databases/$(database)/documents/onlineRooms/$(roomCode)) &&
+                         get(/databases/$(database)/documents/onlineRooms/$(roomCode)).data.hostUid == request.auth.uid;
+
+        allow update: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         docId == 'authoritative' &&
+                         isValidHostSecret(incoming()) &&
+                         existing().hostUid == request.auth.uid &&
+                         incoming().hostUid == existing().hostUid &&
+                         incoming().roomCode == existing().roomCode &&
+                         incoming().diff(existing()).affectedKeys().hasOnly([
+                           'stateVersion', 'snapshot', 'updatedAt'
+                         ]);
+
+        allow delete: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         docId == 'authoritative' &&
+                         existing().hostUid == request.auth.uid;
+      }
+
+      // -----------------------------------------------------------------------
+      // /onlineRooms/{roomCode}/actions/{actionId}
+      // Seated member action queue consumed by Host
+      // -----------------------------------------------------------------------
+      match /actions/{actionId} {
+        allow get: if isSignedIn() &&
+                      isValidRoomCode(roomCode) &&
+                      isValidId(actionId) &&
+                      (existing().hostUid == request.auth.uid || existing().actorUid == request.auth.uid);
+
+        allow list: if isSignedIn() &&
+                       isValidRoomCode(roomCode) &&
+                       (resource.data.hostUid == request.auth.uid || resource.data.actorUid == request.auth.uid);
+
+        allow create: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidId(actionId) &&
+                         incoming().keys().hasAll([
+                           'roomCode', 'hostUid', 'actorUid', 'seatIndex',
+                           'actionType', 'payload', 'processed', 'createdAt'
+                         ]) &&
+                         incoming().keys().hasOnly([
+                           'roomCode', 'hostUid', 'actorUid', 'seatIndex',
+                           'actionType', 'payload', 'processed', 'createdAt'
+                         ]) &&
+                         incoming().roomCode == roomCode &&
+                         incoming().actorUid == request.auth.uid &&
+                         incoming().processed == false &&
+                         isValidOnlineAction(incoming()) &&
+                         exists(/databases/$(database)/documents/onlineRooms/$(roomCode)) &&
+                         request.auth.uid in get(/databases/$(database)/documents/onlineRooms/$(roomCode)).data.memberUids &&
+                         get(/databases/$(database)/documents/onlineRooms/$(roomCode)).data.hostUid == incoming().hostUid &&
+                         get(/databases/$(database)/documents/onlineRooms/$(roomCode)).data.status != 'FINISHED';
+
+        allow update: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidId(actionId) &&
+                         isValidOnlineAction(incoming()) &&
+                         existing().hostUid == request.auth.uid &&
+                         incoming().hostUid == existing().hostUid &&
+                         incoming().actorUid == existing().actorUid &&
+                         incoming().roomCode == existing().roomCode &&
+                         incoming().seatIndex == existing().seatIndex &&
+                         incoming().actionType == existing().actionType &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['processed']);
+
+        allow delete: if isSignedIn() &&
+                         isValidRoomCode(roomCode) &&
+                         isValidId(actionId) &&
+                         existing().hostUid == request.auth.uid;
+      }
+    }
+  }
+}

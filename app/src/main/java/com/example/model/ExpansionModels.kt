@@ -128,41 +128,176 @@ enum class CommodityType(
         accentColor = Color(0xFF34D399),
         bgColor = Color(0xFF063729),
         glyph = AncientGlyph.PAPER
-    )
+    );
+
+    fun improvementTrack(): CityImprovementTrack = when (this) {
+        CLOTH -> CityImprovementTrack.TRADE
+        COIN -> CityImprovementTrack.POLITICS
+        PAPER -> CityImprovementTrack.SCIENCE
+    }
+}
+
+data class CityImprovementTierInfo(
+    val level: Int,
+    val title: String,
+    val redDieMax: Int,
+    val specialBadge: String? = null,
+    val summary: String
+) {
+    val redDieRangeLabel: String
+        get() = "Red 1–$redDieMax"
 }
 
 enum class CityImprovementTrack(
     val displayName: String,
+    val shortCode: String,
     val commodity: CommodityType,
+    val commoditySourceDesc: String,
     val accentColor: Color,
     val lv3PowerName: String,
     val lv3PowerDesc: String,
-    val glyph: AncientGlyph
+    val glyph: AncientGlyph,
+    val tiers: List<CityImprovementTierInfo>
 ) {
     TRADE(
         displayName = "Trade",
+        shortCode = "TRD",
         commodity = CommodityType.CLOTH,
+        commoditySourceDesc = "Cities on Pasture produce 1 Wool + 1 Cloth.",
         accentColor = Color(0xFFEAB308),
         lv3PowerName = "Merchant Fleet",
         lv3PowerDesc = "Trade any commodity with the bank at 2:1.",
-        glyph = AncientGlyph.TRADE_SHIP
+        glyph = AncientGlyph.TRADE_SHIP,
+        tiers = listOf(
+            CityImprovementTierInfo(
+                level = 1,
+                title = "Market",
+                redDieMax = 2,
+                summary = "Draw a Trade Progress Card on Trade Gate with Red Die 1–2."
+            ),
+            CityImprovementTierInfo(
+                level = 2,
+                title = "Trading House",
+                redDieMax = 3,
+                summary = "Expands Trade Gate Progress Card draws to Red Die 1–3."
+            ),
+            CityImprovementTierInfo(
+                level = 3,
+                title = "Merchant Guild",
+                redDieMax = 4,
+                specialBadge = "Merchant Fleet",
+                summary = "Unlocks Merchant Fleet: trade any Commodity with the bank at 2:1."
+            ),
+            CityImprovementTierInfo(
+                level = 4,
+                title = "Bank",
+                redDieMax = 5,
+                specialBadge = "Metropolis +2 VP",
+                summary = "First to Lv 4 claims the Trade Metropolis (+2 VP & immune to Barbarian pillage)."
+            ),
+            CityImprovementTierInfo(
+                level = 5,
+                title = "Great Exchange",
+                redDieMax = 6,
+                specialBadge = "Max • Steal Metro",
+                summary = "Draws on every Trade Gate roll (1–6) and overtakes a rival's Lv 4 Trade Metropolis."
+            )
+        )
     ),
     POLITICS(
         displayName = "Politics",
+        shortCode = "POL",
         commodity = CommodityType.COIN,
+        commoditySourceDesc = "Cities on Mountains produce 1 Ore + 1 Coin.",
         accentColor = Color(0xFF38BDF8),
         lv3PowerName = "Mighty Knights",
         lv3PowerDesc = "Promote Strong Knights to Strength-3 Mighty Knights.",
-        glyph = AncientGlyph.POLITICS_PILLAR
+        glyph = AncientGlyph.POLITICS_PILLAR,
+        tiers = listOf(
+            CityImprovementTierInfo(
+                level = 1,
+                title = "Town Hall",
+                redDieMax = 2,
+                summary = "Draw a Politics Progress Card on Politics Gate with Red Die 1–2."
+            ),
+            CityImprovementTierInfo(
+                level = 2,
+                title = "Church",
+                redDieMax = 3,
+                summary = "Expands Politics Gate Progress Card draws to Red Die 1–3."
+            ),
+            CityImprovementTierInfo(
+                level = 3,
+                title = "Fortress",
+                redDieMax = 4,
+                specialBadge = "Mighty Knights",
+                summary = "Unlocks Mighty Knights: promote Strong Knights to Strength-3 defenders."
+            ),
+            CityImprovementTierInfo(
+                level = 4,
+                title = "Cathedral",
+                redDieMax = 5,
+                specialBadge = "Metropolis +2 VP",
+                summary = "First to Lv 4 claims the Politics Metropolis (+2 VP & immune to Barbarian pillage)."
+            ),
+            CityImprovementTierInfo(
+                level = 5,
+                title = "High Council",
+                redDieMax = 6,
+                specialBadge = "Max • Steal Metro",
+                summary = "Draws on every Politics Gate roll (1–6) and overtakes a rival's Lv 4 Politics Metropolis."
+            )
+        )
     ),
     SCIENCE(
         displayName = "Science",
+        shortCode = "SCI",
         commodity = CommodityType.PAPER,
+        commoditySourceDesc = "Cities on Forest produce 1 Lumber + 1 Paper.",
         accentColor = Color(0xFF34D399),
         lv3PowerName = "Aqueduct",
         lv3PowerDesc = "Gain 1 chosen resource whenever a non-7 roll gives you nothing.",
-        glyph = AncientGlyph.SCIENCE_GEAR
-    )
+        glyph = AncientGlyph.SCIENCE_GEAR,
+        tiers = listOf(
+            CityImprovementTierInfo(
+                level = 1,
+                title = "Abbey",
+                redDieMax = 2,
+                summary = "Draw a Science Progress Card on Science Gate with Red Die 1–2."
+            ),
+            CityImprovementTierInfo(
+                level = 2,
+                title = "Library",
+                redDieMax = 3,
+                summary = "Expands Science Gate Progress Card draws to Red Die 1–3."
+            ),
+            CityImprovementTierInfo(
+                level = 3,
+                title = "Aqueduct",
+                redDieMax = 4,
+                specialBadge = "Aqueduct",
+                summary = "Unlocks Aqueduct: pick 1 free resource whenever a non-7 roll gives you nothing."
+            ),
+            CityImprovementTierInfo(
+                level = 4,
+                title = "Theater",
+                redDieMax = 5,
+                specialBadge = "Metropolis +2 VP",
+                summary = "First to Lv 4 claims the Science Metropolis (+2 VP & immune to Barbarian pillage)."
+            ),
+            CityImprovementTierInfo(
+                level = 5,
+                title = "University",
+                redDieMax = 6,
+                specialBadge = "Max • Steal Metro",
+                summary = "Draws on every Science Gate roll (1–6) and overtakes a rival's Lv 4 Science Metropolis."
+            )
+        )
+    );
+
+    fun tierInfo(level: Int): CityImprovementTierInfo? = tiers.firstOrNull { it.level == level }
+
+    fun currentTitle(level: Int): String = tierInfo(level)?.title ?: "Unimproved"
 }
 
 enum class EventDieFace(

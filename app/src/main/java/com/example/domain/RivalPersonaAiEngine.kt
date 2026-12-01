@@ -489,7 +489,9 @@ object RivalPersonaAiEngine {
         proposerOffers: Map<ResourceType, Int>,
         proposerRequests: Map<ResourceType, Int>,
         aiAcceptorId: Int?,
-        players: List<PlayerState>
+        players: List<PlayerState>,
+        priority: com.example.model.AiTableOfferPriority = com.example.model.AiTableOfferPriority.ROUTINE_BUILD,
+        goalLabel: String = ""
     ): AiTableTradeBroadcast {
         val proposerName = players.firstOrNull { it.id == proposerId }?.name ?: getPersona(proposerId).name
         val otherAis = players.filter { !it.isHuman && it.id != proposerId }
@@ -514,6 +516,12 @@ object RivalPersonaAiEngine {
             )
         }
 
+        val tag = if (priority == com.example.model.AiTableOfferPriority.CRITICAL_BUILD) {
+            "KEY BUILD"
+        } else {
+            "OPEN OFFER"
+        }
+
         return AiTableTradeBroadcast(
             id = broadcastId,
             proposerId = proposerId,
@@ -522,10 +530,12 @@ object RivalPersonaAiEngine {
             proposerOffers = proposerOffers,
             proposerRequests = proposerRequests,
             proclamation = "Offering $offerSummary to the table for $requestSummary.",
-            moodTag = "OPEN OFFER",
+            moodTag = tag,
             tableReactions = reactions,
             aiAcceptorId = aiAcceptorId,
-            aiAcceptorName = aiAcceptorId?.let { id -> players.firstOrNull { it.id == id }?.name }
+            aiAcceptorName = aiAcceptorId?.let { id -> players.firstOrNull { it.id == id }?.name },
+            priority = priority,
+            goalLabel = goalLabel
         )
     }
 }

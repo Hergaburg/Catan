@@ -9,6 +9,9 @@ import com.example.domain.ExpansionRulesEngine
 import com.example.domain.RivalPersonaAiEngine
 import com.example.model.ActiveModal
 import com.example.model.AiDifficulty
+import com.example.model.AiSpeed
+import com.example.model.AiTableOfferPriority
+import com.example.model.AiTurnTableOfferCandidate
 import com.example.model.BoardMode
 import com.example.model.BoardRandomizerConfig
 import com.example.model.Building
@@ -17,10 +20,15 @@ import com.example.model.CityImprovementTrack
 import com.example.model.CommodityType
 import com.example.model.EdgeTerrain
 import com.example.model.EventDieFace
+import com.example.model.DevCardType
 import com.example.model.ExpansionMode
+import com.example.model.GamePhase
 import com.example.model.KnightPiece
+import com.example.model.LanStatus
 import com.example.model.MerchantPiece
 import com.example.model.MetropolisClaim
+import com.example.model.PlayMode
+import com.example.model.PlayerHarvestSummary
 import com.example.model.PlayerState
 import com.example.model.ProgressCardDeck
 import com.example.model.ProgressCardType
@@ -29,6 +37,8 @@ import com.example.model.RivalTradeDecision
 import com.example.model.SeafarersScenario
 import com.example.model.ShipPiece
 import com.example.model.TerrainType
+import com.example.model.TokenColor
+import com.example.network.LanProtocol
 import com.example.ui.haptics.TactilePulse
 import com.example.viewmodel.GameViewModel
 import kotlin.math.abs
@@ -1364,6 +1374,771 @@ class ExampleUnitTest {
             boardA.hexes.map { it.terrain } == boardB.hexes.map { it.terrain }
         )
     }
+
+    @Test
+    fun tokenColors_allTenAvailable_oneTapSwapPreventsDuplicates_andPersistsInSaveStore() {
+        assertEquals(10, TokenColor.entries.size)
+        val expectedNames = setOf(
+            "Red", "Blue", "Orange", "White", "Green", "Brown",
+            "Purple", "Pink", "Black", "Teal"
+        )
+        assertEquals(expectedNames, TokenColor.entries.map { it.label }.toSet())
+        // Verify zero emojis / non-ASCII symbols in display labels
+        TokenColor.entries.forEach { color ->
+            assertTrue(color.label.all { it.code in 32..126 })
+            val pal = color.toPalette()
+            assertTrue(pal.color != pal.outline)
+        }
+
+        val tempDir = java.nio.file.Files.createTempDirectory("catan_token_color_test").toFile()
+        try {
+            val vm1 = GameViewModel()
+            vm1.attachSaveStore(tempDir)
+            vm1.setPlayerCount(4)
+
+            // Default seats have 4 distinct colors (RED, BLUE, ORANGE, WHITE)
+            val initialSeats = vm1.state.value.seatConfigs
+            assertEquals(4, initialSeats.map { it.tokenColor }.distinct().size)
+            val seat0Initial = initialSeats[0].tokenColor
+            val seat1Initial = initialSeats[1].tokenColor
+
+            // 1-tap swap: selecting seat 1's color for seat 0 swaps them cleanly with no duplicates
+            vm1.selectSeatColor(0, seat1Initial)
+            val afterSwap = vm1.state.value.seatConfigs
+            assertEquals(seat1Initial, afterSwap[0].tokenColor)
+            assertEquals(seat0Initial, afterSwap[1].tokenColor)
+            assertEquals(4, afterSwap.map { it.tokenColor }.distinct().size)
+
+            // Pick newly added expansion colors (PURPLE, TEAL, BLACK, PINK)
+            vm1.selectSeatColor(0, TokenColor.PURPLE)
+            vm1.selectSeatColor(1, TokenColor.TEAL)
+            vm1.selectSeatColor(2, TokenColor.BLACK)
+            vm1.selectSeatColor(3, TokenColor.PINK)
+            val customSeats = vm1.state.value.seatConfigs
+            assertEquals(
+                listOf(TokenColor.PURPLE, TokenColor.TEAL, TokenColor.BLACK, TokenColor.PINK),
+                customSeats.map { it.tokenColor }
+            )
+
+            // Start match and persist via LocalSaveStore
+            vm1.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+            assertEquals(TokenColor.PURPLE, vm1.state.value.players[0].tokenColor)
+            assertEquals(TokenColor.TEAL, vm1.state.value.players[1].tokenColor)
+            assertEquals(TokenColor.BLACK, vm1.state.value.players[2].tokenColor)
+            assertEquals(TokenColor.PINK, vm1.state.value.players[3].tokenColor)
+            assertTrue(vm1.autoSaveNow())
+
+            // Cold restart restores all 4 custom colors accurately
+            val vm2 = GameViewModel()
+            vm2.attachSaveStore(tempDir)
+            assertTrue(vm2.resumeAutoSave())
+            assertEquals(
+                listOf(TokenColor.PURPLE, TokenColor.TEAL, TokenColor.BLACK, TokenColor.PINK),
+                vm2.state.value.players.map { it.tokenColor }
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun passAndPlay_handoffCurtainAndHumanToHumanTradeFlow() {
+        val vm = GameViewModel()
+        vm.setPlayerCount(3)
+        vm.setPlayMode(PlayMode.PASS_AND_PLAY)
+        vm.updateSeatName(0, "Alice")
+        vm.updateSeatName(1, "Bob")
+        vm.selectSeatColor(0, TokenColor.TEAL)
+        vm.selectSeatColor(1, TokenColor.PURPLE)
+        // Seat 0 & 1 human, Seat 2 AI
+        if (!vm.state.value.seatConfigs[1].isHuman) vm.toggleSeatHuman(1)
+        if (vm.state.value.seatConfigs[2].isHuman) vm.toggleSeatHuman(2)
+
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2))
+        // Start of Pass & Play shows handoff curtain for Alice (seat 0)
+        assertEquals(PlayMode.PASS_AND_PLAY, vm.state.value.playMode)
+        assertNotNull(vm.state.value.handoffCurtain)
+        assertEquals(0, vm.state.value.handoffCurtain?.targetPlayerId)
+        vm.dismissHandoffCurtain()
+        assertNull(vm.state.value.handoffCurtain)
+        assertEquals(0, vm.state.value.localSeatId)
+
+        // Alice places her first setup settlement and road
+        val s0 = vm.state.value
+        val validVertices0 = CatanRulesEngine.getValidSettlementVertices(
+            pid = 0,
+            board = s0.board,
+            buildings = s0.buildings,
+            roads = s0.roads,
+            ships = s0.ships,
+            isSetup = true
+        )
+        assertTrue(validVertices0.isNotEmpty())
+        val v0 = validVertices0.first()
+        vm.onVertexTapped(v0)
+        val e0 = vm.state.value.board.vertices[v0].edges.first { eid ->
+            val e = vm.state.value.board.edges[eid]
+            e.edgeTerrain != EdgeTerrain.SEA && vm.state.value.roads[eid] == null
+        }
+        vm.onEdgeTapped(e0)
+
+        // Control shifts to Bob (seat 1) and raises the privacy handoff curtain
+        assertEquals(1, vm.state.value.currentPlayer)
+        assertNotNull("Expected privacy handoff curtain for Bob", vm.state.value.handoffCurtain)
+        assertEquals(1, vm.state.value.handoffCurtain?.targetPlayerId)
+        vm.dismissHandoffCurtain()
+        assertNull(vm.state.value.handoffCurtain)
+        assertEquals(1, vm.state.value.localSeatId)
+
+        // Jump cleanly into PLAY phase on Alice's rolled turn to test Human-to-Human trading
+        val sField = GameViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = sField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+        stateFlow.value = stateFlow.value.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 0,
+            viewingPlayerId = 0,
+            hasRolled = true,
+            handoffCurtain = null,
+            activeModal = null,
+            players = stateFlow.value.players.map { p ->
+                when (p.id) {
+                    0 -> p.copy(res = mapOf(ResourceType.LUMBER to 3, ResourceType.BRICK to 0, ResourceType.WOOL to 0, ResourceType.GRAIN to 0, ResourceType.ORE to 0))
+                    1 -> p.copy(res = mapOf(ResourceType.LUMBER to 0, ResourceType.BRICK to 2, ResourceType.WOOL to 0, ResourceType.GRAIN to 0, ResourceType.ORE to 0))
+                    else -> p
+                }
+            }
+        )
+
+        // Alice proposes 2 Lumber for 1 Brick to Bob
+        vm.proposeHumanTrade(
+            giveMap = mapOf(ResourceType.LUMBER to 2),
+            wantMap = mapOf(ResourceType.BRICK to 1),
+            targetPlayerIds = listOf(1)
+        )
+        assertNotNull(vm.state.value.activeHumanTradeOffer)
+        assertNotNull(vm.state.value.handoffCurtain)
+        assertEquals(1, vm.state.value.handoffCurtain?.targetPlayerId)
+
+        // Bob dismisses curtain and accepts
+        vm.dismissHandoffCurtain()
+        assertTrue(vm.state.value.activeModal is ActiveModal.HumanTradeResponse)
+        vm.respondToHumanTrade(accept = true)
+
+        // Trade executed cleanly and resources swapped
+        assertNull(vm.state.value.activeHumanTradeOffer)
+        val alice = vm.state.value.players[0]
+        val bob = vm.state.value.players[1]
+        assertEquals(1, alice.res[ResourceType.LUMBER])
+        assertEquals(1, alice.res[ResourceType.BRICK])
+        assertEquals(2, bob.res[ResourceType.LUMBER])
+        assertEquals(1, bob.res[ResourceType.BRICK])
+        // Handoff curtain returns device to Alice
+        assertEquals(0, vm.state.value.handoffCurtain?.targetPlayerId)
+    }
+
+    @Test
+    fun wifiLan_localhostTcpLoopback_syncsLobbyMasksSecretsAndRejectsForgedToken() {
+        val hostVm = GameViewModel()
+        val clientVm = GameViewModel()
+        try {
+            hostVm.setPlayerCount(4)
+            hostVm.setPlayMode(PlayMode.LAN_HOST)
+            hostVm.updateLocalLanIdentity("HostAlice", TokenColor.RED)
+            hostVm.startLanHostLobby(preferredPort = 0)
+
+            val port = hostVm.getActiveLanHostPort()
+            assertTrue("Host TCP server should bind to an ephemeral port > 0", port > 0)
+
+            clientVm.setPlayMode(PlayMode.LAN_CLIENT)
+            clientVm.updateLocalLanIdentity("ClientBob", TokenColor.TEAL)
+            clientVm.joinLanLobby("127.0.0.1", port)
+
+            // Wait up to 3 seconds for TCP handshake & WELCOME
+            val deadlineJoin = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < deadlineJoin &&
+                clientVm.state.value.lanState.status != LanStatus.CONNECTED
+            ) {
+                Thread.sleep(40)
+            }
+            assertEquals(LanStatus.CONNECTED, clientVm.state.value.lanState.status)
+            assertEquals(1, clientVm.state.value.lanState.localSeatId)
+
+            // Client changes color to PINK and marks Ready
+            clientVm.selectSeatColor(1, TokenColor.PINK)
+            clientVm.toggleLanClientReady()
+
+            val deadlineReady = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < deadlineReady &&
+                (hostVm.state.value.seatConfigs[1].tokenColor != TokenColor.PINK ||
+                    !hostVm.state.value.seatConfigs[1].isReady)
+            ) {
+                Thread.sleep(40)
+            }
+            assertEquals(TokenColor.PINK, hostVm.state.value.seatConfigs[1].tokenColor)
+            assertTrue(hostVm.state.value.seatConfigs[1].isReady)
+
+            // Verify per-seat privacy masking hides Host's secret VP/Dev cards & draw deck from Client
+            val secretHostState = hostVm.state.value.copy(
+                phase = GamePhase.PLAY,
+                players = listOf(
+                    PlayerState(
+                        id = 0,
+                        name = "HostAlice",
+                        isHuman = true,
+                        tokenColor = TokenColor.RED,
+                        dev = listOf(DevCardType.VP, DevCardType.MONOPOLY),
+                        progressCards = listOf(ProgressCardType.PRINTER)
+                    ),
+                    PlayerState(
+                        id = 1,
+                        name = "ClientBob",
+                        isHuman = true,
+                        tokenColor = TokenColor.PINK,
+                        dev = listOf(DevCardType.VP)
+                    )
+                ),
+                devDeck = listOf(DevCardType.VP, DevCardType.ROAD_BUILDING)
+            )
+            val maskedForClient = LanProtocol.maskStateForRecipient(secretHostState, recipientSeatId = 1)
+            assertTrue("Draw deck must be stripped before transmission", maskedForClient.devDeck.isEmpty())
+            assertEquals(2, maskedForClient.players[0].dev.size)
+            assertFalse(
+                "Host secret VP card must be masked from Client",
+                maskedForClient.players[0].dev.contains(DevCardType.VP)
+            )
+            assertEquals(
+                "Client's own VP card must remain visible to Client",
+                listOf(DevCardType.VP),
+                maskedForClient.players[1].dev
+            )
+
+            // Host starts the LAN match with Client (seat 1) going first so Client can tap a vertex
+            hostVm.startLanMatch(turnOrderOverride = listOf(1, 0, 2, 3))
+            val deadlineStart = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < deadlineStart && !clientVm.state.value.isInGame) {
+                Thread.sleep(40)
+            }
+            assertTrue("Client should transition into live match", clientVm.state.value.isInGame)
+            assertEquals(1, clientVm.state.value.localSeatId)
+            assertEquals(1, clientVm.state.value.currentPlayer)
+            assertEquals(TokenColor.PINK, clientVm.state.value.players[1].tokenColor)
+
+            // Rogue TCP socket attempting to send an ACTION with a forged token must be ignored by Host
+            val validVertexForClient = CatanRulesEngine.getValidSettlementVertices(
+                pid = 1,
+                board = clientVm.state.value.board,
+                buildings = clientVm.state.value.buildings,
+                roads = clientVm.state.value.roads,
+                ships = clientVm.state.value.ships,
+                isSetup = true
+            ).first()
+
+            java.net.Socket("127.0.0.1", port).use { rogue ->
+                val out = java.io.BufferedWriter(java.io.OutputStreamWriter(rogue.getOutputStream(), Charsets.UTF_8))
+                out.write(
+                    LanProtocol.encodeAction(
+                        token = "forged-invalid-token",
+                        action = "TAP_VERTEX",
+                        payload = mapOf("vid" to validVertexForClient)
+                    )
+                )
+                out.newLine()
+                out.flush()
+                Thread.sleep(150)
+            }
+            assertNull(
+                "Forged token action must NOT mutate Host board state",
+                hostVm.state.value.buildings[validVertexForClient]
+            )
+
+            // Legitimate Client taps vertex; Host applies it and broadcasts back to Client
+            clientVm.onVertexTapped(validVertexForClient)
+            val deadlineMove = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < deadlineMove &&
+                hostVm.state.value.buildings[validVertexForClient] == null
+            ) {
+                Thread.sleep(40)
+            }
+            assertEquals(1, hostVm.state.value.buildings[validVertexForClient]?.owner)
+
+            val deadlineEcho = System.currentTimeMillis() + 3_000L
+            while (System.currentTimeMillis() < deadlineEcho &&
+                clientVm.state.value.buildings[validVertexForClient] == null
+            ) {
+                Thread.sleep(40)
+            }
+            assertEquals(1, clientVm.state.value.buildings[validVertexForClient]?.owner)
+        } finally {
+            clientVm.leaveLanSession()
+            hostVm.leaveLanSession()
+        }
+    }
+
+    @Test
+    fun onlineRoomCode_generationNormalizationAndValidation_workAccurately() {
+        val repoCompanion = com.example.network.OnlineMatchRepository
+        val rng = Random(2026)
+        val generated = (1..25).map { repoCompanion.generateRoomCode(rng) }
+        generated.forEach { code ->
+            assertEquals(6, code.length)
+            assertTrue("Generated code $code should be valid", repoCompanion.isValidRoomCode(code))
+            assertFalse("Code $code should omit ambiguous 0/O/1/I", code.any { it in setOf('0', 'O', '1', 'I') })
+        }
+        assertEquals("AB23XY", repoCompanion.normalizeRoomCode("  ab-23 xy!99 "))
+        assertTrue(repoCompanion.isValidRoomCode("AB23XY"))
+        assertFalse(repoCompanion.isValidRoomCode("AB23X"))
+        assertFalse(repoCompanion.isValidRoomCode("ab23xy"))
+    }
+
+    @Test
+    fun onlineRoomSeats_hostOpenAiClosedGating_enforcesThreeToFourActiveSeatsAndReadiness() {
+        val seats4 = com.example.model.defaultOnlineSeats(
+            hostUid = "host-1",
+            hostName = "Host",
+            hostColor = TokenColor.PURPLE,
+            playerCount = 4
+        )
+        assertEquals(4, seats4.size)
+        assertEquals(com.example.model.OnlineSeatSlotMode.HUMAN, seats4[0].slotMode)
+        assertEquals(TokenColor.PURPLE, seats4[0].tokenColor)
+        assertEquals(3, seats4.count { it.slotMode == com.example.model.OnlineSeatSlotMode.OPEN })
+        assertEquals(4, seats4.map { it.tokenColor }.toSet().size)
+
+        fun roomWith(seats: List<com.example.model.OnlineSeatInfo>) = com.example.model.OnlineRoomSummary(
+            roomCode = "CATAN9",
+            hostUid = "host-1",
+            hostName = "Host",
+            visibility = com.example.model.OnlineRoomVisibility.PUBLIC,
+            status = com.example.model.OnlineRoomStatus.LOBBY,
+            expansionMode = ExpansionMode.BASE,
+            seafarersScenario = SeafarersScenario.NEW_SHORES,
+            playerCount = seats.count { it.slotMode != com.example.model.OnlineSeatSlotMode.CLOSED },
+            vpTarget = 10,
+            aiDifficulty = AiDifficulty.MEDIUM,
+            aiSpeed = com.example.model.AiSpeed.NORMAL,
+            randomizerConfig = BoardMode.BALANCED.toConfig(),
+            memberUids = listOf("host-1"),
+            seats = seats,
+            previewBoard = null
+        )
+
+        // Cannot start while any seat is still OPEN
+        assertFalse(roomWith(seats4).canHostStartMatch)
+
+        // Switching 2 seats to AI and 1 seat to CLOSED yields a valid 3-player table ready to start
+        val threePlayerSeats = seats4.map { s ->
+            when (s.seatIndex) {
+                1, 2 -> s.copy(slotMode = com.example.model.OnlineSeatSlotMode.AI, ready = true)
+                3 -> s.copy(slotMode = com.example.model.OnlineSeatSlotMode.CLOSED, ready = true)
+                else -> s
+            }
+        }
+        assertTrue(roomWith(threePlayerSeats).canHostStartMatch)
+        assertEquals(3, roomWith(threePlayerSeats).activeSeats.size)
+
+        // A joined HUMAN who is NOT ready blocks start until they tap Ready
+        val guestNotReady = threePlayerSeats.map { s ->
+            if (s.seatIndex == 1) {
+                s.copy(
+                    slotMode = com.example.model.OnlineSeatSlotMode.HUMAN,
+                    uid = "guest-1",
+                    name = "Guest",
+                    ready = false
+                )
+            } else s
+        }
+        assertFalse(roomWith(guestNotReady).canHostStartMatch)
+
+        val guestReady = guestNotReady.map { s ->
+            if (s.seatIndex == 1) s.copy(ready = true) else s
+        }
+        assertTrue(roomWith(guestReady).canHostStartMatch)
+
+        // Only 2 active seats (2 closed) must NOT be allowed to start
+        val twoActiveOnly = threePlayerSeats.map { s ->
+            if (s.seatIndex == 2) s.copy(slotMode = com.example.model.OnlineSeatSlotMode.CLOSED) else s
+        }
+        assertFalse(roomWith(twoActiveOnly).canHostStartMatch)
+    }
+
+    @Test
+    fun firestoreNativeMapCodec_roundTripsFullStateWithHumanTradeModalAndZeroNestedArrays() {
+        val vm = GameViewModel()
+        vm.setExpansionMode(ExpansionMode.SEAFARERS)
+        vm.setSeafarersScenario(SeafarersScenario.FOG_ISLANDS)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+        val offer = com.example.model.HumanTradeOffer(
+            id = 7,
+            proposerId = 0,
+            give = mapOf(ResourceType.LUMBER to 2),
+            want = mapOf(ResourceType.ORE to 1),
+            targetPlayerIds = listOf(1, 2),
+            responses = mapOf(
+                1 to com.example.model.HumanTradeDecision.PENDING,
+                2 to com.example.model.HumanTradeDecision.DECLINED
+            )
+        )
+        val stateWithModal = vm.state.value.copy(
+            playMode = PlayMode.ONLINE_HOST,
+            activeHumanTradeOffer = offer,
+            activeModal = ActiveModal.HumanTradeResponse(offer = offer, responderId = 1)
+        )
+        val summary = com.example.model.SaveSlotSummary(
+            slotId = "online_CATAN9",
+            label = "Online #CATAN9",
+            isAutoSave = true,
+            savedAtMillis = 123456L,
+            turnNumber = stateWithModal.turnNumber,
+            phase = stateWithModal.phase,
+            humanVp = 2,
+            vpTarget = stateWithModal.vpTarget,
+            playerCount = stateWithModal.players.size,
+            difficulty = stateWithModal.activeAiDifficulty,
+            currentPlayerName = stateWithModal.players.first().name,
+            expansionMode = stateWithModal.expansionMode,
+            seafarersScenario = stateWithModal.seafarersScenario
+        )
+
+        val nativeMap = com.example.data.SaveJsonCodec.encodeToNativeMap(summary, stateWithModal)
+
+        // Verify Firestore invariant: zero directly nested Lists (List<List<*>>) anywhere in tree
+        fun assertNoNestedArrays(node: Any?, path: String) {
+            when (node) {
+                is Map<*, *> -> node.forEach { (k, v) -> assertNoNestedArrays(v, "$path.$k") }
+                is List<*> -> node.forEachIndexed { idx, elem ->
+                    assertFalse("Nested List found at $path[$idx] (unsupported by Firestore)", elem is List<*>)
+                    assertNoNestedArrays(elem, "$path[$idx]")
+                }
+            }
+        }
+        assertNoNestedArrays(nativeMap, "root")
+
+        val decoded = com.example.data.SaveJsonCodec.decodeFromNativeMap(nativeMap)
+        assertNotNull(decoded)
+        assertEquals(ExpansionMode.SEAFARERS, decoded!!.expansionMode)
+        assertEquals(SeafarersScenario.FOG_ISLANDS, decoded.seafarersScenario)
+        assertEquals(PlayMode.ONLINE_HOST, decoded.playMode)
+        assertEquals(offer, decoded.activeHumanTradeOffer)
+        val decodedModal = decoded.pendingModal as? ActiveModal.HumanTradeResponse
+        assertNotNull("HumanTradeResponse modal should round-trip cleanly", decodedModal)
+        assertEquals(1, decodedModal!!.responderId)
+        assertEquals(offer, decodedModal.offer)
+    }
+
+    @Test
+    fun tabletopPacingCalibration_preservesEnumNamesAndScalesMultipliers() {
+        assertEquals(listOf("NORMAL", "FAST"), AiSpeed.entries.map { it.name })
+        assertEquals(1.60f, AiSpeed.NORMAL.multiplier, 0.001f)
+        assertEquals(1.00f, AiSpeed.FAST.multiplier, 0.001f)
+        assertTrue(AiSpeed.NORMAL.multiplier > AiSpeed.FAST.multiplier)
+        assertEquals("Tabletop", AiSpeed.NORMAL.subtitle)
+        assertEquals("Brisk", AiSpeed.FAST.subtitle)
+    }
+
+    @Test
+    fun cityImprovementFlipchartTiers_alignWithCityGateRulesAndCommodities() {
+        assertEquals(CityImprovementTrack.TRADE, CommodityType.CLOTH.improvementTrack())
+        assertEquals(CityImprovementTrack.POLITICS, CommodityType.COIN.improvementTrack())
+        assertEquals(CityImprovementTrack.SCIENCE, CommodityType.PAPER.improvementTrack())
+
+        CityImprovementTrack.entries.forEach { track ->
+            assertEquals(5, track.tiers.size)
+            assertEquals("Unimproved", track.currentTitle(0))
+            assertTrue(track.commoditySourceDesc.isNotBlank())
+            track.tiers.forEachIndexed { idx, tier ->
+                val expectedLevel = idx + 1
+                assertEquals(expectedLevel, tier.level)
+                assertEquals(tier.title, track.currentTitle(expectedLevel))
+                // Verify redDieMax exactly matches ExpansionRulesEngine.doesCityGateTrigger
+                for (redDie in 1..6) {
+                    assertEquals(
+                        redDie <= tier.redDieMax,
+                        ExpansionRulesEngine.doesCityGateTrigger(redDie, expectedLevel)
+                    )
+                }
+            }
+            assertNotNull(track.tierInfo(3)?.specialBadge)
+            assertNotNull(track.tierInfo(4)?.specialBadge)
+            assertNotNull(track.tierInfo(5)?.specialBadge)
+        }
+    }
+
+    @Test
+    fun playerHarvestSummary_countsResourcesCommoditiesAndGoldPicksTogether() {
+        val summary = PlayerHarvestSummary(
+            playerId = 0,
+            playerName = "You",
+            resources = mapOf(ResourceType.WOOL to 1, ResourceType.ORE to 2),
+            commodities = mapOf(CommodityType.CLOTH to 1, CommodityType.COIN to 1),
+            goldPicks = 1
+        )
+        assertEquals(6, summary.totalCards)
+
+        val emptySummary = PlayerHarvestSummary(playerId = 1, playerName = "Freya")
+        assertEquals(0, emptySummary.totalCards)
+    }
+
+    @Test
+    fun aiTurnTableOfferClassified_distinguishesCriticalRoutineAndSpeculative() {
+        val board = BoardGenerator.generateBoard(BoardMode.BALANCED)
+        val firstVertex = board.vertices.first().id
+        val aiWithSettlement = PlayerState(
+            id = 1,
+            name = "Bjorn",
+            isHuman = false,
+            res = mapOf(
+                ResourceType.GRAIN to 2,
+                ResourceType.ORE to 2,
+                ResourceType.WOOL to 2
+            )
+        )
+        val buildings = mapOf(firstVertex to Building(owner = 1, type = BuildingType.SETTLEMENT))
+
+        // Missing 1 Ore for a City with spare Wool -> CRITICAL_BUILD
+        val critical = CatanRulesEngine.computeAiTurnTableOfferClassified(
+            ai = aiWithSettlement,
+            board = board,
+            buildings = buildings,
+            roads = emptyMap(),
+            devDeckNotEmpty = true
+        )
+        assertNotNull(critical)
+        assertEquals(AiTableOfferPriority.CRITICAL_BUILD, critical!!.priority)
+        assertEquals("City", critical.goalLabel)
+        assertEquals(mapOf(ResourceType.ORE to 1), critical.requests)
+        assertEquals(mapOf(ResourceType.WOOL to 1), critical.offers)
+
+        // Missing 1 Ore for a Dev Card (no city or settlement spots) -> ROUTINE_BUILD
+        val aiForDev = PlayerState(
+            id = 1,
+            name = "Bjorn",
+            isHuman = false,
+            res = mapOf(
+                ResourceType.WOOL to 1,
+                ResourceType.GRAIN to 1,
+                ResourceType.LUMBER to 2
+            )
+        )
+        val routine = CatanRulesEngine.computeAiTurnTableOfferClassified(
+            ai = aiForDev,
+            board = board,
+            buildings = emptyMap(),
+            roads = emptyMap(),
+            devDeckNotEmpty = true
+        )
+        assertNotNull(routine)
+        assertEquals(AiTableOfferPriority.ROUTINE_BUILD, routine!!.priority)
+        assertEquals("Dev Card", routine.goalLabel)
+
+        // Pure surplus rebalancing with empty dev deck and no valid build targets -> SPECULATIVE
+        val aiSpeculative = PlayerState(
+            id = 1,
+            name = "Bjorn",
+            isHuman = false,
+            res = mapOf(ResourceType.WOOL to 4)
+        )
+        val speculative = CatanRulesEngine.computeAiTurnTableOfferClassified(
+            ai = aiSpeculative,
+            board = board,
+            buildings = emptyMap(),
+            roads = emptyMap(),
+            devDeckNotEmpty = false
+        )
+        assertNotNull(speculative)
+        assertEquals(AiTableOfferPriority.SPECULATIVE, speculative!!.priority)
+    }
+
+    @Test
+    fun shouldPromptHumanForAiTableOffer_respectsAffordabilityMuteCooldownAndCriticalBypass() {
+        val humanWithOre = PlayerState(
+            id = 0,
+            name = "You",
+            isHuman = true,
+            res = mapOf(ResourceType.ORE to 2, ResourceType.LUMBER to 1)
+        )
+        val humanWithoutOre = PlayerState(
+            id = 0,
+            name = "You",
+            isHuman = true,
+            res = mapOf(ResourceType.LUMBER to 3)
+        )
+        val routineOffer = AiTurnTableOfferCandidate(
+            offers = mapOf(ResourceType.BRICK to 1),
+            requests = mapOf(ResourceType.ORE to 1),
+            priority = AiTableOfferPriority.ROUTINE_BUILD,
+            goalLabel = "Dev Card"
+        )
+        val criticalOffer = AiTurnTableOfferCandidate(
+            offers = mapOf(ResourceType.BRICK to 1),
+            requests = mapOf(ResourceType.ORE to 1),
+            priority = AiTableOfferPriority.CRITICAL_BUILD,
+            goalLabel = "City"
+        )
+        val speculativeOffer = AiTurnTableOfferCandidate(
+            offers = mapOf(ResourceType.WOOL to 1),
+            requests = mapOf(ResourceType.ORE to 1),
+            priority = AiTableOfferPriority.SPECULATIVE,
+            goalLabel = "Surplus"
+        )
+
+        // 1. Strict affordability: never prompt if human lacks requested resource
+        assertFalse(
+            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                offer = criticalOffer,
+                human = humanWithoutOre,
+                proposerId = 1,
+                proposerVp = 5,
+                vpTarget = 10,
+                currentTurn = 5,
+                lastPromptTurnByAi = emptyMap(),
+                lastGlobalHumanPromptTurn = -1,
+                aiTradeOffersMuted = false,
+                difficulty = AiDifficulty.HARD
+            )
+        )
+
+        // 2. Mute toggle suppresses even critical offers
+        assertFalse(
+            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                offer = criticalOffer,
+                human = humanWithOre,
+                proposerId = 1,
+                proposerVp = 8,
+                vpTarget = 10,
+                currentTurn = 5,
+                lastPromptTurnByAi = emptyMap(),
+                lastGlobalHumanPromptTurn = -1,
+                aiTradeOffersMuted = true,
+                difficulty = AiDifficulty.HARD
+            )
+        )
+
+        // 3. Speculative offers stay AI-to-AI only
+        assertFalse(
+            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                offer = speculativeOffer,
+                human = humanWithOre,
+                proposerId = 1,
+                proposerVp = 4,
+                vpTarget = 10,
+                currentTurn = 5,
+                lastPromptTurnByAi = emptyMap(),
+                lastGlobalHumanPromptTurn = -1,
+                aiTradeOffersMuted = false,
+                difficulty = AiDifficulty.MEDIUM
+            )
+        )
+
+        // 4. Routine offer allowed when off cooldown and relevant
+        assertTrue(
+            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                offer = routineOffer,
+                human = humanWithOre,
+                proposerId = 1,
+                proposerVp = 4,
+                vpTarget = 10,
+                currentTurn = 6,
+                lastPromptTurnByAi = mapOf(1 to 4),
+                lastGlobalHumanPromptTurn = 5,
+                aiTradeOffersMuted = false,
+                difficulty = AiDifficulty.MEDIUM
+            )
+        )
+
+        // 5. Routine offer blocked by per-AI 2-turn cooldown (and 3-turn on Easy)
+        assertFalse(
+            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                offer = routineOffer,
+                human = humanWithOre,
+                proposerId = 1,
+                proposerVp = 4,
+                vpTarget = 10,
+                currentTurn = 5,
+                lastPromptTurnByAi = mapOf(1 to 4),
+                lastGlobalHumanPromptTurn = 4,
+                aiTradeOffersMuted = false,
+                difficulty = AiDifficulty.MEDIUM
+            )
+        )
+        assertFalse(
+            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                offer = routineOffer,
+                human = humanWithOre,
+                proposerId = 1,
+                proposerVp = 4,
+                vpTarget = 10,
+                currentTurn = 6,
+                lastPromptTurnByAi = mapOf(1 to 4),
+                lastGlobalHumanPromptTurn = 4,
+                aiTradeOffersMuted = false,
+                difficulty = AiDifficulty.EASY
+            )
+        )
+
+        // 6. Routine offer blocked by global 1-per-round breather
+        assertFalse(
+            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                offer = routineOffer,
+                human = humanWithOre,
+                proposerId = 2,
+                proposerVp = 4,
+                vpTarget = 10,
+                currentTurn = 6,
+                lastPromptTurnByAi = mapOf(1 to 6),
+                lastGlobalHumanPromptTurn = 6,
+                aiTradeOffersMuted = false,
+                difficulty = AiDifficulty.HARD
+            )
+        )
+
+        // 7. Routine offer skipped if human already overflows (3+) on offered resource
+        val humanOverflowingBrick = humanWithOre.copy(
+            res = mapOf(ResourceType.ORE to 2, ResourceType.BRICK to 3)
+        )
+        assertFalse(
+            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                offer = routineOffer,
+                human = humanOverflowingBrick,
+                proposerId = 1,
+                proposerVp = 4,
+                vpTarget = 10,
+                currentTurn = 10,
+                lastPromptTurnByAi = emptyMap(),
+                lastGlobalHumanPromptTurn = -1,
+                aiTradeOffersMuted = false,
+                difficulty = AiDifficulty.HARD
+            )
+        )
+
+        // 8. CRITICAL_BUILD bypasses per-AI and global cooldowns to protect AI strategy
+        assertTrue(
+            AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                offer = criticalOffer,
+                human = humanWithOre,
+                proposerId = 1,
+                proposerVp = 6,
+                vpTarget = 10,
+                currentTurn = 5,
+                lastPromptTurnByAi = mapOf(1 to 5),
+                lastGlobalHumanPromptTurn = 5,
+                aiTradeOffersMuted = false,
+                difficulty = AiDifficulty.MASTER
+            )
+        )
+    }
+
+    @Test
+    fun toggleAiTradeOffersMuted_updatesStateFlagCleanly() {
+        val vm = GameViewModel()
+        assertFalse(vm.state.value.aiTradeOffersMuted)
+        vm.toggleAiTradeOffersMuted()
+        assertTrue(vm.state.value.aiTradeOffersMuted)
+        vm.toggleAiTradeOffersMuted()
+        assertFalse(vm.state.value.aiTradeOffersMuted)
+    }
 }
+
+
 
 

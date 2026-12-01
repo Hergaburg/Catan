@@ -47,10 +47,18 @@ import com.example.model.AiSpeed
 import com.example.model.AncientGlyph
 import com.example.model.ExpansionMode
 import com.example.model.GamePhase
+import com.example.model.LanStatus
+import com.example.model.OnlineConnectionStatus
+import com.example.model.PlayMode
 import com.example.model.SeafarersScenario
+import com.example.model.TokenColor
 import com.example.ui.components.AncientGlyphIcon
 import com.example.ui.components.GameModalHost
 import com.example.ui.components.HexBoardCanvas
+import com.example.ui.components.LanLobbySection
+import com.example.ui.components.OnlineLobbyHubSection
+import com.example.ui.components.PassAndPlaySeatRosterSection
+import com.example.ui.components.TokenColorSwatchGrid
 import com.example.ui.haptics.rememberAncientHaptics
 import com.example.ui.theme.Amber200
 import com.example.ui.theme.Amber300
@@ -203,7 +211,7 @@ fun SetupScreen(
                                     fontSize = 11.sp
                                 )
                             }
-                            val hasRand = state.randomizerConfig.hasAnyRandomization
+                            val hasRand = state.randomizerConfig.hasAnyRandomization && !state.playMode.isRemoteClient
                             Button(
                                 onClick = { viewModel.rerollPreview() },
                                 enabled = hasRand,
@@ -270,6 +278,128 @@ fun SetupScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        // Play Mode Selector (2x2 Grid: Solo / Pass & Play / Wi-Fi LAN / Online)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            SectionLabel("PLAY MODE")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SetupOptionSlab(
+                                    text = "Solo",
+                                    active = state.playMode == PlayMode.SOLO,
+                                    onClick = { viewModel.setPlayMode(PlayMode.SOLO) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("mode_solo")
+                                )
+                                SetupOptionSlab(
+                                    text = "Pass & Play",
+                                    active = state.playMode == PlayMode.PASS_AND_PLAY,
+                                    onClick = { viewModel.setPlayMode(PlayMode.PASS_AND_PLAY) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("mode_pass_play")
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                SetupOptionSlab(
+                                    text = "Wi-Fi LAN",
+                                    active = state.playMode.isLan,
+                                    onClick = {
+                                        if (!state.playMode.isLan) {
+                                            viewModel.setPlayMode(PlayMode.LAN_HOST)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("mode_wifi_lan")
+                                )
+                                SetupOptionSlab(
+                                    text = "Online",
+                                    active = state.playMode.isOnline,
+                                    onClick = {
+                                        if (!state.playMode.isOnline) {
+                                            viewModel.setPlayMode(PlayMode.ONLINE_HOST)
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("mode_online")
+                                )
+                            }
+                            Text(
+                                text = state.playMode.subtitle,
+                                color = Slate300,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                lineHeight = 14.sp
+                            )
+                        }
+
+                        // Mode-Specific Seat / Token Color / LAN / Online Lobby Controls
+                        when {
+                            state.playMode == PlayMode.SOLO -> {
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val myColor = state.seatConfigs.firstOrNull()?.tokenColor ?: TokenColor.RED
+                                    val takenColors = state.seatConfigs.take(state.playerCount).map { it.tokenColor }.toSet()
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        SectionLabel("YOUR TOKEN COLOR")
+                                        Text(
+                                            text = myColor.label,
+                                            color = BronzeGoldTrim,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    TokenColorSwatchGrid(
+                                        selectedColor = myColor,
+                                        takenColors = takenColors,
+                                        onSelect = { color -> viewModel.selectSeatColor(0, color) },
+                                        testTagPrefix = "color_swatch"
+                                    )
+                                }
+                            }
+                            state.playMode == PlayMode.PASS_AND_PLAY -> {
+                                PassAndPlaySeatRosterSection(
+                                    state = state,
+                                    viewModel = viewModel
+                                )
+                            }
+                            state.playMode.isLan -> {
+                                LanLobbySection(
+                                    state = state,
+                                    viewModel = viewModel
+                                )
+                            }
+                            state.playMode.isOnline -> {
+                                OnlineLobbyHubSection(
+                                    state = state,
+                                    viewModel = viewModel
+                                )
+                            }
+                        }
+
+                        // Host / Local Match Configuration Controls (hidden for remote clients who follow Host's rules)
+                        val showBoardConfig = !state.playMode.isRemoteClient
+                        if (showBoardConfig) {
                         // Expansion Mode Selector (2x2 Grid)
                         Column(
                             modifier = Modifier.fillMaxWidth(),
@@ -436,7 +566,19 @@ fun SetupScreen(
                             }
 
                             Column(modifier = Modifier.weight(1f)) {
-                                SectionLabel("AI SPEED")
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    SectionLabel("GAME PACE")
+                                    Text(
+                                        text = state.aiSpeed.subtitle,
+                                        color = BronzeGoldTrim,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(5.dp))
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     SetupOptionSlab(
@@ -660,8 +802,12 @@ fun SetupScreen(
                             }
                         }
 
-                        // Local Save / Resume Section
-                        val autoSave = state.savedSlots.firstOrNull { it.isAutoSave }
+                        } // end if (showBoardConfig)
+
+                        // Local Save / Resume Section (shown for local Solo / Pass & Play modes)
+                        val autoSave = if (!state.playMode.isRemoteClient && !state.playMode.isOnline) {
+                            state.savedSlots.firstOrNull { it.isAutoSave }
+                        } else null
                         if (autoSave != null) {
                             val phaseLabel = if (autoSave.phase == GamePhase.SETUP) "Setup" else "Turn ${autoSave.turnNumber}"
                             Row(
@@ -719,7 +865,7 @@ fun SetupScreen(
                             }
                         }
 
-                        if (state.savedSlots.isNotEmpty()) {
+                        if (state.savedSlots.isNotEmpty() && !state.playMode.isRemoteClient && !state.playMode.isOnline) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -749,32 +895,102 @@ fun SetupScreen(
                         }
 
                         // Start Match CTA Slab (Burnished Matte Bronze)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .clip(AncientShapes.Button)
-                                .background(Amber400)
-                                .border(1.2.dp, BronzeGoldTrim, AncientShapes.Button)
-                                .clickable { viewModel.startNewMatch(usePreviewBoard = true) }
-                                .testTag("start_game_button")
-                                .padding(vertical = 13.dp, horizontal = 14.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
+                        if (state.playMode == PlayMode.LAN_HOST && state.lanState.status == LanStatus.HOSTING) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(AncientShapes.Button)
+                                    .background(Emerald500)
+                                    .border(1.2.dp, Emerald400, AncientShapes.Button)
+                                    .clickable { viewModel.startLanMatch() }
+                                    .testTag("lan_start_match_button")
+                                    .padding(vertical = 13.dp, horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AncientGlyphIcon(
+                                    glyph = AncientGlyph.TEMPLE,
+                                    tint = Slate950,
+                                    size = 17.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Start Wi-Fi LAN Match",
+                                    color = Slate950,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 0.4.sp
+                                )
+                            }
+                        } else if (state.playMode == PlayMode.ONLINE_HOST &&
+                            state.onlineState.status == OnlineConnectionStatus.IN_LOBBY &&
+                            state.onlineState.activeRoom != null
                         ) {
-                            AncientGlyphIcon(
-                                glyph = AncientGlyph.TEMPLE,
-                                tint = Slate950,
-                                size = 17.dp
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Settle the Island of Catan",
-                                color = Slate950,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Black,
-                                letterSpacing = 0.4.sp
-                            )
+                            val canStart = state.onlineState.activeRoom.canHostStartMatch
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(AncientShapes.Button)
+                                    .background(if (canStart) Emerald500 else ObsidianMatteRaised)
+                                    .border(
+                                        1.2.dp,
+                                        if (canStart) Emerald400 else BronzeHairlineDim,
+                                        AncientShapes.Button
+                                    )
+                                    .clickable(enabled = canStart) { viewModel.startOnlineMatch() }
+                                    .testTag("online_start_match_button")
+                                    .padding(vertical = 13.dp, horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AncientGlyphIcon(
+                                    glyph = AncientGlyph.HARBOR_PORT,
+                                    tint = if (canStart) Slate950 else Slate400,
+                                    size = 17.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (canStart) "Start Online Match" else "Configure Seats to Start",
+                                    color = if (canStart) Slate950 else Slate400,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 0.4.sp
+                                )
+                            }
+                        } else if (!state.playMode.isLan && !state.playMode.isOnline) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .clip(AncientShapes.Button)
+                                    .background(Amber400)
+                                    .border(1.2.dp, BronzeGoldTrim, AncientShapes.Button)
+                                    .clickable { viewModel.startNewMatch(usePreviewBoard = true) }
+                                    .testTag("start_game_button")
+                                    .padding(vertical = 13.dp, horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AncientGlyphIcon(
+                                    glyph = AncientGlyph.TEMPLE,
+                                    tint = Slate950,
+                                    size = 17.dp
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = if (state.playMode == PlayMode.PASS_AND_PLAY) {
+                                        "Start Pass & Play Match"
+                                    } else {
+                                        "Settle the Island of Catan"
+                                    },
+                                    color = Slate950,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 0.4.sp
+                                )
+                            }
                         }
                     }
                 }

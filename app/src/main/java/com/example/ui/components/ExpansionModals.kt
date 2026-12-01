@@ -39,9 +39,9 @@ import com.example.model.BUILD_COST_ACTIVATE_KNIGHT
 import com.example.model.BUILD_COST_KNIGHT
 import com.example.model.CityImprovementTrack
 import com.example.model.CommodityType
-import com.example.model.PLAYER_PALETTES
 import com.example.model.ProgressCardType
 import com.example.model.ResourceType
+import com.example.model.paletteFor
 import com.example.ui.haptics.TactilePulse
 import com.example.ui.haptics.rememberAncientHaptics
 import com.example.ui.theme.Amber200
@@ -120,9 +120,10 @@ fun CityImprovementsModalContent(
     state: AppUiState,
     viewModel: GameViewModel
 ) {
-    val p = state.players.getOrNull(0) ?: return
+    val localPid = state.localSeatId
+    val p = state.players.getOrNull(localPid) ?: return
     val haptics = rememberAncientHaptics()
-    val canAct = state.currentPlayer == 0 && state.hasRolled && !state.busy
+    val canAct = state.isLocalPlayersTurn && state.hasRolled && !state.busy
 
     // Commodities Owned Banner
     Row(
@@ -177,7 +178,7 @@ fun CityImprovementsModalContent(
         val level = p.cityImprovements[track] ?: 0
         val cost = ExpansionRulesEngine.getImprovementCost(level, state.craneDiscountActive)
         val canUpgrade = canAct && ExpansionRulesEngine.canUpgradeCityImprovement(
-            pid = 0,
+            pid = localPid,
             track = track,
             player = p,
             buildings = state.buildings,
@@ -268,7 +269,7 @@ fun CityImprovementsModalContent(
                     } else {
                         "Metropolis (+2 VP): First to Lv 4"
                     },
-                    color = if (metroOwner?.id == 0) Amber300 else Slate300,
+                    color = if (metroOwner?.id == localPid) Amber300 else Slate300,
                     fontSize = 10.5.sp,
                     fontWeight = FontWeight.Bold
                 )
@@ -308,24 +309,25 @@ fun KnightActionsModalContent(
     vertexId: Int,
     viewModel: GameViewModel
 ) {
-    val p = state.players.getOrNull(0) ?: return
+    val localPid = state.localSeatId
+    val p = state.players.getOrNull(localPid) ?: return
     val knight = state.knights[vertexId]
-    if (knight == null || knight.owner != 0) {
+    if (knight == null || knight.owner != localPid) {
         Text("No controllable Knight at this intersection.", color = Slate400, fontSize = 12.sp)
         return
     }
     val haptics = rememberAncientHaptics()
-    val canAct = state.currentPlayer == 0 && state.hasRolled && !state.busy
+    val canAct = state.isLocalPlayersTurn && state.hasRolled && !state.busy
 
     val canActivate = canAct && !knight.isActive && CatanRulesEngine.canAfford(p, BUILD_COST_ACTIVATE_KNIGHT)
     val freeSmith = state.smithUpgradesLeft > 0
     val canPromote = canAct &&
-        ExpansionRulesEngine.canPromoteKnight(vertexId, 0, p, state.knights, state.turnNumber, ignoreTurnLimit = freeSmith) &&
+        ExpansionRulesEngine.canPromoteKnight(vertexId, localPid, p, state.knights, state.turnNumber, ignoreTurnLimit = freeSmith) &&
         (freeSmith || CatanRulesEngine.canAfford(p, BUILD_COST_KNIGHT))
     val moveTargets = if (canAct && knight.isActive && knight.actedTurn != state.turnNumber) {
         ExpansionRulesEngine.getValidKnightMoveVertices(
             fromVid = vertexId,
-            pid = 0,
+            pid = localPid,
             strength = knight.strength,
             board = state.board,
             buildings = state.buildings,
@@ -492,9 +494,9 @@ fun ProgressCardsModalContent(
     state: AppUiState,
     viewModel: GameViewModel
 ) {
-    val p = state.players.getOrNull(0) ?: return
+    val p = state.players.getOrNull(state.localSeatId) ?: return
     val haptics = rememberAncientHaptics()
-    val isMyTurn = state.currentPlayer == 0 && !state.busy
+    val isMyTurn = state.isLocalPlayersTurn && !state.busy
 
     Text(
         text = "Progress Cards are earned on City Gate rolls matching your City Improvement levels (max 4 non-VP cards in hand).",
@@ -902,7 +904,7 @@ fun SpyPickerModalContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(tp.name, color = PLAYER_PALETTES[tid].light, fontSize = 14.sp, fontWeight = FontWeight.Black)
+            Text(tp.name, color = state.players.paletteFor(tid).light, fontSize = 14.sp, fontWeight = FontWeight.Black)
             Text("$cardCount Progress Card(s)", color = Amber300, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
     }
@@ -944,7 +946,7 @@ fun MasterMerchantPickerModalContent(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(tp.name, color = PLAYER_PALETTES[tid].light, fontSize = 14.sp, fontWeight = FontWeight.Black)
+            Text(tp.name, color = state.players.paletteFor(tid).light, fontSize = 14.sp, fontWeight = FontWeight.Black)
             Text("$vp VP • ${tp.totalCards} cards", color = Amber300, fontSize = 12.sp, fontWeight = FontWeight.Bold)
         }
     }
@@ -956,7 +958,7 @@ fun CommercialHarborPickerModalContent(
     targetPlayerIds: List<Int>,
     viewModel: GameViewModel
 ) {
-    val p = state.players.getOrNull(0) ?: return
+    val p = state.players.getOrNull(state.localSeatId) ?: return
     val haptics = rememberAncientHaptics()
     var selectedTarget by remember { mutableStateOf(targetPlayerIds.firstOrNull()) }
     var giveRes by remember { mutableStateOf(ResourceType.entries.firstOrNull { (p.res[it] ?: 0) > 0 }) }
@@ -989,7 +991,7 @@ fun CommercialHarborPickerModalContent(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(tp.name, color = PLAYER_PALETTES[tid].light, fontSize = 12.sp, fontWeight = FontWeight.Black)
+                Text(tp.name, color = state.players.paletteFor(tid).light, fontSize = 12.sp, fontWeight = FontWeight.Black)
             }
         }
     }

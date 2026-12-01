@@ -58,8 +58,11 @@ import com.example.model.KnightPiece
 import com.example.model.MerchantPiece
 import com.example.model.MetropolisClaim
 import com.example.model.PIPS
-import com.example.model.PLAYER_PALETTES
+import com.example.model.PlayerPalette
+import com.example.model.PlayerState
 import com.example.model.PointF2D
+import com.example.model.TokenColor
+import com.example.model.paletteFor
 import com.example.model.RobberFlightAnim
 import com.example.model.RobberLandingShockwave
 import com.example.model.RolledHexHighlight
@@ -122,6 +125,8 @@ fun HexBoardCanvas(
     modifier: Modifier = Modifier,
     phase: GamePhase = GamePhase.SETUP,
     currentPlayer: Int = 0,
+    players: List<PlayerState> = emptyList(),
+    localSeatId: Int = 0,
     uiMode: UiMode = UiMode.IDLE,
     setupLastSettlement: Int? = null,
     roads: Map<Int, Int> = emptyMap(),
@@ -435,9 +440,9 @@ fun HexBoardCanvas(
                                 }
                                 UiMode.IDLE -> {
                                     // Tap own Knight on board to open Knight Actions modal
-                                    if (board.expansionMode.hasCitiesAndKnights && currentPlayer == 0) {
+                                    if (board.expansionMode.hasCitiesAndKnights && currentPlayer == localSeatId) {
                                         val tappedKnight = knights.entries
-                                            .filter { it.value.owner == 0 }
+                                            .filter { it.value.owner == localSeatId }
                                             .map { it.key to board.vertices[it.key] }
                                             .minByOrNull { (_, v) -> hypot(v.x - svgPt.x, v.y - svgPt.y) }
                                         if (tappedKnight != null &&
@@ -553,7 +558,8 @@ fun HexBoardCanvas(
                     val e = board.edges[eid]
                     val v1 = board.vertices[e.v1]
                     val v2 = board.vertices[e.v2]
-                    val pal = PLAYER_PALETTES[pid]
+                    val pal = players.paletteFor(pid)
+                    val isWhiteToken = players.getOrNull(pid)?.tokenColor == TokenColor.WHITE
                     val roadAnim = activeAnimForEdge(eid, BoardPieceAnimKind.ROAD_DROP)
                     val (lift, _) = if (roadAnim != null) dropPhysics(roadAnim.second) else (0f to 1f)
                     val shadowSpread = 1f + lift * 0.04f
@@ -569,9 +575,9 @@ fun HexBoardCanvas(
                         strokeWidth = 13.5f * shadowSpread,
                         cap = StrokeCap.Round
                     )
-                    // Universal obsidian outer ink outline for figure-ground separation
+                    // High-contrast outer ink outline (pewter-silver for Black, dark slate for White, obsidian for others)
                     drawLine(
-                        color = Color(0xFF0E0A08),
+                        color = pal.outline,
                         start = Offset(v1.x, v1.y - lift),
                         end = Offset(v2.x, v2.y - lift),
                         strokeWidth = 12.6f,
@@ -612,7 +618,7 @@ fun HexBoardCanvas(
                     }
                     // Crisp top specular ridge
                     drawLine(
-                        color = Color.White.copy(alpha = if (pid == 3) 0.95f else 0.72f),
+                        color = Color.White.copy(alpha = if (isWhiteToken) 0.95f else 0.72f),
                         start = Offset(v1.x, v1.y - 1.7f - lift),
                         end = Offset(v2.x, v2.y - 1.7f - lift),
                         strokeWidth = 1.9f,
@@ -653,15 +659,15 @@ fun HexBoardCanvas(
                                 y1 = curY - (v2.y - v1.y) / 2f,
                                 x2 = curX + (v2.x - v1.x) / 2f,
                                 y2 = curY + (v2.y - v1.y) / 2f,
-                                owner = ship.owner,
+                                pal = players.paletteFor(ship.owner),
                                 lift = lift
                             )
                         } else {
-                            drawShipPiece(v1.x, v1.y, v2.x, v2.y, ship.owner)
+                            drawShipPiece(v1.x, v1.y, v2.x, v2.y, players.paletteFor(ship.owner))
                         }
                     } else {
                         val (lift, _) = if (shipAnim != null) dropPhysics(shipAnim.second) else (0f to 1f)
-                        drawShipPiece(v1.x, v1.y, v2.x, v2.y, ship.owner, lift = lift)
+                        drawShipPiece(v1.x, v1.y, v2.x, v2.y, players.paletteFor(ship.owner), lift = lift)
                     }
                 }
 
@@ -671,14 +677,14 @@ fun HexBoardCanvas(
                     val v = board.vertices.getOrNull(vid) ?: return@forEach
                     val wallAnim = activeAnimForVertex(vid, BoardPieceAnimKind.CITY_WALL_DROP)
                     val (lift, scale) = if (wallAnim != null) dropPhysics(wallAnim.second) else (0f to 1f)
-                    drawCityWallRing(v.x, v.y, owner, lift = lift, scale = scale)
+                    drawCityWallRing(v.x, v.y, players.paletteFor(owner), lift = lift, scale = scale)
                 }
 
                 buildings.forEach { (vid, b) ->
                     val v = board.vertices[vid]
                     val bAnim = activeAnimForVertex(vid, BoardPieceAnimKind.SETTLEMENT_DROP, BoardPieceAnimKind.CITY_DROP)
                     val (lift, scale) = if (bAnim != null) dropPhysics(bAnim.second) else (0f to 1f)
-                    drawBuildingPiece(v.x, v.y, b, lift = lift, scale = scale)
+                    drawBuildingPiece(v.x, v.y, b, players.paletteFor(b.owner), lift = lift, scale = scale)
                 }
 
                 metropolises.forEach { (track, claim) ->
@@ -689,14 +695,15 @@ fun HexBoardCanvas(
                 knights.forEach { (vid, knight) ->
                     val v = board.vertices.getOrNull(vid) ?: return@forEach
                     val kAnim = activeAnimForVertex(vid, BoardPieceAnimKind.KNIGHT_DROP, BoardPieceAnimKind.KNIGHT_FLIP)
+                    val kPal = players.paletteFor(knight.owner)
                     if (kAnim != null && kAnim.first.kind == BoardPieceAnimKind.KNIGHT_FLIP) {
                         val t = kAnim.second
                         val flipCos = kotlin.math.abs(cos(t * PI).toFloat()).coerceAtLeast(0.10f)
                         val flipLift = sin(t * PI).toFloat() * 7.5f
-                        drawKnightPiece(v.x, v.y, knight, labelPaint, lift = flipLift, flipScaleX = flipCos)
+                        drawKnightPiece(v.x, v.y, knight, kPal, labelPaint, lift = flipLift, flipScaleX = flipCos)
                     } else {
                         val (lift, scale) = if (kAnim != null) dropPhysics(kAnim.second) else (0f to 1f)
-                        drawKnightPiece(v.x, v.y, knight, labelPaint, lift = lift, scale = scale)
+                        drawKnightPiece(v.x, v.y, knight, kPal, labelPaint, lift = lift, scale = scale)
                     }
                 }
 
@@ -745,7 +752,7 @@ fun HexBoardCanvas(
                 if (merchant != null) {
                     val mh = board.hexes.getOrNull(merchant.hexId)
                     if (mh != null) {
-                        drawMerchantFigurine(mh.cx - 24f, mh.cy - 18f, merchant.ownerId)
+                        drawMerchantFigurine(mh.cx - 24f, mh.cy - 18f, players.paletteFor(merchant.ownerId))
                     }
                 }
 
@@ -898,7 +905,7 @@ fun HexBoardCanvas(
                     rolledHighlight.buildingVertexIds.forEach { vid ->
                         val v = board.vertices[vid]
                         val b = buildings[vid] ?: return@forEach
-                        val pal = PLAYER_PALETTES[b.owner]
+                        val pal = players.paletteFor(b.owner)
                         drawCircle(
                             color = pal.color.copy(alpha = 0.22f),
                             radius = 15.5f + 3f * pulseProgress,
@@ -940,7 +947,7 @@ fun HexBoardCanvas(
                         roadVertices.add(e.v1)
                         roadVertices.add(e.v2)
                         val pid = roads[eid]
-                        val playerColor = if (pid != null) PLAYER_PALETTES[pid].color else Color(0xFFFACC15)
+                        val playerColor = if (pid != null) players.paletteFor(pid).color else Color(0xFFFACC15)
 
                         // Outer golden aura pulse
                         drawLine(
@@ -986,7 +993,7 @@ fun HexBoardCanvas(
 
                 // 10. Largest Army Celebration Chivalric Stronghold Aura
                 if (highlightedArmyOwner != null) {
-                    val pal = PLAYER_PALETTES.getOrNull(highlightedArmyOwner) ?: PLAYER_PALETTES[0]
+                    val pal = players.paletteFor(highlightedArmyOwner)
                     buildings.forEach { (vid, b) ->
                         if (b.owner == highlightedArmyOwner) {
                             val v = board.vertices[vid]
@@ -1894,11 +1901,11 @@ private fun DrawScope.drawBuildingPiece(
     x: Float,
     y: Float,
     b: Building,
+    pal: PlayerPalette,
     lift: Float = 0f,
     scale: Float = 1f
 ) {
-    val pal = PLAYER_PALETTES[b.owner]
-    val outlineInk = Color(0xFF0E0A08)
+    val outlineInk = pal.outline
     val shadowRx = (if (b.type == BuildingType.CITY) 18f else 14f) * (1f + lift * 0.015f)
     val shadowAlpha = (0.60f - lift * 0.022f).coerceIn(0.24f, 0.62f)
     drawOval(
@@ -2183,10 +2190,9 @@ private fun DrawScope.drawShipPiece(
     y1: Float,
     x2: Float,
     y2: Float,
-    owner: Int,
+    pal: PlayerPalette,
     lift: Float = 0f
 ) {
-    val pal = PLAYER_PALETTES[owner]
     val mx = (x1 + x2) / 2f
     val my = (y1 + y2) / 2f
     // Subtle wake line along the sea lane
@@ -2226,7 +2232,7 @@ private fun DrawScope.drawShipPiece(
         lineTo(mx, sy + 0.5f)
         close()
     }
-    drawPath(sail, color = Color(0xFF0E0A08), style = Stroke(width = 3.2f, join = StrokeJoin.Round))
+    drawPath(sail, color = pal.outline, style = Stroke(width = 3.2f, join = StrokeJoin.Round))
     drawPath(sail, color = pal.color)
     drawPath(sail, color = Color.White.copy(alpha = 0.85f), style = Stroke(width = 1.1f))
 }
@@ -2275,11 +2281,10 @@ private fun DrawScope.drawPirateFigurine(
 private fun DrawScope.drawCityWallRing(
     x: Float,
     y: Float,
-    owner: Int,
+    pal: PlayerPalette,
     lift: Float = 0f,
     scale: Float = 1f
 ) {
-    val pal = PLAYER_PALETTES[owner]
     drawCircle(
         color = Color.Black.copy(alpha = (0.45f - lift * 0.015f).coerceIn(0.18f, 0.45f)),
         radius = 22.5f * scale,
@@ -2327,12 +2332,12 @@ private fun DrawScope.drawKnightPiece(
     x: Float,
     y: Float,
     knight: KnightPiece,
+    pal: PlayerPalette,
     labelPaint: Paint,
     lift: Float = 0f,
     scale: Float = 1f,
     flipScaleX: Float = 1f
 ) {
-    val pal = PLAYER_PALETTES[knight.owner]
     // Grounded directional shadow under the wooden knight disk
     drawOval(
         color = Color.Black.copy(alpha = (0.50f - lift * 0.02f).coerceIn(0.20f, 0.52f)),
@@ -2357,8 +2362,8 @@ private fun DrawScope.drawKnightPiece(
                 style = Stroke(width = 2.2f)
             )
         }
-        // Outer obsidian bezel
-        drawCircle(color = Color(0xFF0E0A08), radius = 13.5f, center = Offset(x, y))
+        // High-contrast outer bezel
+        drawCircle(color = pal.outline, radius = 13.5f, center = Offset(x, y))
         drawCircle(
             color = if (knight.isActive) pal.color else pal.dark,
             radius = 11.2f,
@@ -2371,15 +2376,15 @@ private fun DrawScope.drawKnightPiece(
             style = Stroke(width = 1.6f)
         )
         drawContext.canvas.nativeCanvas.apply {
-            labelPaint.color = android.graphics.Color.WHITE
+            val isLightFill = knight.isActive && pal.color == TokenColor.WHITE.color
+            labelPaint.color = if (isLightFill) android.graphics.Color.rgb(30, 41, 59) else android.graphics.Color.WHITE
             labelPaint.textSize = 12f
             drawText(knight.strength.toString(), x, y + 4.3f, labelPaint)
         }
     }
 }
 
-private fun DrawScope.drawMerchantFigurine(x: Float, y: Float, owner: Int) {
-    val pal = PLAYER_PALETTES[owner]
+private fun DrawScope.drawMerchantFigurine(x: Float, y: Float, pal: PlayerPalette) {
     val cone = Path().apply {
         moveTo(x, y - 14f)
         lineTo(x + 9f, y + 8f)

@@ -22,6 +22,9 @@ import com.example.model.KnightPiece
 import com.example.model.LogEntry
 import com.example.model.MerchantPiece
 import com.example.model.MetropolisClaim
+import com.example.model.HumanTradeDecision
+import com.example.model.HumanTradeOffer
+import com.example.model.PlayMode
 import com.example.model.PlayerState
 import com.example.model.ProgressCardDeck
 import com.example.model.ProgressCardType
@@ -30,6 +33,7 @@ import com.example.model.SaveSlotSummary
 import com.example.model.SeafarersScenario
 import com.example.model.ShipPiece
 import com.example.model.TerrainType
+import com.example.model.TokenColor
 import com.example.model.UiMode
 import com.example.viewmodel.AppUiState
 import java.io.File
@@ -86,7 +90,13 @@ data class SavedMatchPayload(
     val craneDiscountActive: Boolean = false,
     val medicineDiscountActive: Boolean = false,
     val smithUpgradesLeft: Int = 0,
-    val alchemistOverride: Pair<Int, Int>? = null
+    val alchemistOverride: Pair<Int, Int>? = null,
+    // Multiplayer state (v3 backward-compatible)
+    val playMode: PlayMode = PlayMode.SOLO,
+    val pendingHumanDiscards: Map<Int, Int> = emptyMap(),
+    val pendingHumanGoldPicks: Map<Int, Int> = emptyMap(),
+    val pendingHumanPillage: Map<Int, List<Int>> = emptyMap(),
+    val activeHumanTradeOffer: HumanTradeOffer? = null
 )
 
 /**
@@ -198,6 +208,10 @@ class LocalSaveStore(private val saveDir: File) {
 internal object SaveJsonCodec {
 
     fun encode(summary: SaveSlotSummary, state: AppUiState): String {
+        return writeValue(encodeToNativeMap(summary, state))
+    }
+
+    fun encodeToNativeMap(summary: SaveSlotSummary, state: AppUiState): Map<String, Any?> {
         val root = linkedMapOf<String, Any?>(
             "version" to LocalSaveStore.SCHEMA_VERSION,
             "summary" to linkedMapOf(
@@ -217,6 +231,7 @@ internal object SaveJsonCodec {
             ),
             "config" to linkedMapOf(
                 "playerCount" to state.playerCount,
+                "playMode" to state.playMode.name,
                 "aiSpeed" to state.aiSpeed.name,
                 "aiDifficulty" to state.aiDifficulty.name,
                 "activeAiDifficulty" to state.activeAiDifficulty.name,
@@ -245,6 +260,7 @@ internal object SaveJsonCodec {
                     "id" to p.id,
                     "name" to p.name,
                     "isHuman" to p.isHuman,
+                    "tokenColor" to p.tokenColor.name,
                     "res" to ResourceType.entries.associate { r -> r.name to (p.res[r] ?: 0) },
                     "dev" to p.dev.map { it.name },
                     "newDev" to p.newDev.map { it.name },
@@ -336,10 +352,23 @@ internal object SaveJsonCodec {
                 "craneDiscountActive" to state.craneDiscountActive,
                 "medicineDiscountActive" to state.medicineDiscountActive,
                 "smithUpgradesLeft" to state.smithUpgradesLeft,
-                "alchemistOverride" to state.alchemistOverride?.let { listOf(it.first, it.second) }
+                "alchemistOverride" to state.alchemistOverride?.let { listOf(it.first, it.second) },
+                "pendingHumanDiscards" to state.pendingHumanDiscards.entries.associate { (k, v) -> k.toString() to v },
+                "pendingHumanGoldPicks" to state.pendingHumanGoldPicks.entries.associate { (k, v) -> k.toString() to v },
+                "pendingHumanPillage" to state.pendingHumanPillage.entries.associate { (k, v) -> k.toString() to v },
+                "activeHumanTradeOffer" to state.activeHumanTradeOffer?.let { offer ->
+                    linkedMapOf(
+                        "id" to offer.id,
+                        "proposerId" to offer.proposerId,
+                        "give" to offer.give.entries.associate { (r, c) -> r.name to c },
+                        "want" to offer.want.entries.associate { (r, c) -> r.name to c },
+                        "targetPlayerIds" to offer.targetPlayerIds,
+                        "responses" to offer.responses.entries.associate { (pid, d) -> pid.toString() to d.name }
+                    )
+                }
             )
         )
-        return writeValue(root)
+        return root
     }
 
     private fun encodePendingModal(modal: ActiveModal?): Map<String, Any?>? {
@@ -368,6 +397,10 @@ internal object SaveJsonCodec {
             )
             is ActiveModal.TradeMonopoly -> linkedMapOf("type" to "TRADE_MONOPOLY")
             is ActiveModal.ResourceMonopoly -> linkedMapOf("type" to "RESOURCE_MONOPOLY")
+            is ActiveModal.HumanTradeResponse -> linkedMapOf(
+                "type" to "HUMAN_TRADE_RESPONSE",
+                "responderId" to modal.responderId
+            )
             else -> null
         }
     }
@@ -375,6 +408,11 @@ internal object SaveJsonCodec {
     @Suppress("UNCHECKED_CAST")
     fun decode(raw: String): SavedMatchPayload? {
         val root = JsonParser(raw).parseValue() as? Map<String, Any?> ?: return null
+        return decodeFromNativeMap(root)
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    fun decodeFromNativeMap(root: Map<String, Any?>): SavedMatchPayload? {
         val sumObj = root["summary"] as? Map<String, Any?> ?: return null
         val cfgObj = root["config"] as? Map<String, Any?> ?: return null
         val boardObj = root["board"] as? Map<String, Any?> ?: return null
@@ -444,10 +482,12 @@ internal object SaveJsonCodec {
                 ?.mapNotNull { (it as? Number)?.toInt() }
                 ?.toSet() ?: emptySet()
 
+            val pid = pObj.intOr("id", 0)
             PlayerState(
-                id = pObj.intOr("id", 0),
+                id = pid,
                 name = pObj.strOr("name", "Player"),
                 isHuman = pObj.boolOr("isHuman", false),
+                tokenColor = TokenColor.fromNameOrDefault(pObj["tokenColor"] as? String, pid),
                 res = resMap,
                 dev = devList,
                 newDev = newDevList,
@@ -632,6 +672,64 @@ internal object SaveJsonCodec {
             seafarersScenario = enumValueOrNull<SeafarersScenario>(sumObj.strOr("seafarersScenario", seafarersScenario.name)) ?: seafarersScenario
         )
 
+        val pendingDiscards = (matchObj["pendingHumanDiscards"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+            val pid = k.toIntOrNull() ?: return@mapNotNull null
+            val cnt = (v as? Number)?.toInt() ?: return@mapNotNull null
+            pid to cnt
+        }?.toMap() ?: emptyMap()
+
+        val pendingGold = (matchObj["pendingHumanGoldPicks"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+            val pid = k.toIntOrNull() ?: return@mapNotNull null
+            val cnt = (v as? Number)?.toInt() ?: return@mapNotNull null
+            pid to cnt
+        }?.toMap() ?: emptyMap()
+
+        val pendingPillage = (matchObj["pendingHumanPillage"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+            val pid = k.toIntOrNull() ?: return@mapNotNull null
+            val verts = (v as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
+            pid to verts
+        }?.toMap() ?: emptyMap()
+
+        val tradeOfferObj = matchObj["activeHumanTradeOffer"] as? Map<String, Any?>
+        val activeHumanTradeOffer = tradeOfferObj?.let { o ->
+            val giveMap = (o["give"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+                val r = enumValueOrNull<ResourceType>(k) ?: return@mapNotNull null
+                val c = (v as? Number)?.toInt() ?: return@mapNotNull null
+                r to c
+            }?.toMap() ?: emptyMap()
+            val wantMap = (o["want"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+                val r = enumValueOrNull<ResourceType>(k) ?: return@mapNotNull null
+                val c = (v as? Number)?.toInt() ?: return@mapNotNull null
+                r to c
+            }?.toMap() ?: emptyMap()
+            val targets = (o["targetPlayerIds"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
+            val responses = (o["responses"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+                val pid = k.toIntOrNull() ?: return@mapNotNull null
+                val dec = (v as? String)?.let { enumValueOrNull<HumanTradeDecision>(it) } ?: HumanTradeDecision.PENDING
+                pid to dec
+            }?.toMap() ?: targets.associateWith { HumanTradeDecision.PENDING }
+            HumanTradeOffer(
+                id = o.intOr("id", 1),
+                proposerId = o.intOr("proposerId", 0),
+                give = giveMap,
+                want = wantMap,
+                targetPlayerIds = targets,
+                responses = responses
+            )
+        }
+
+        val pendingModalFinal = if (pendingModalObj?.get("type") as? String == "HUMAN_TRADE_RESPONSE" && activeHumanTradeOffer != null) {
+            ActiveModal.HumanTradeResponse(
+                offer = activeHumanTradeOffer,
+                responderId = pendingModalObj.intOr("responderId", 0)
+            )
+        } else {
+            pendingModal
+        }
+
+        val savedPlayMode = enumValueOrNull<PlayMode>(cfgObj.strOr("playMode", "SOLO"))
+            ?: if (players.count { it.isHuman } > 1) PlayMode.PASS_AND_PLAY else PlayMode.SOLO
+
         return SavedMatchPayload(
             summary = summary,
             playerCount = cfgObj.intOr("playerCount", players.size),
@@ -668,7 +766,7 @@ internal object SaveJsonCodec {
             eventTickerGlyph = (matchObj["eventTickerGlyph"] as? String)?.let { enumValueOrNull<AncientGlyph>(it) },
             recentRolls = recentRolls,
             rollCounts = rollCounts,
-            pendingModal = pendingModal,
+            pendingModal = pendingModalFinal,
             ships = ships,
             pirateHex = (matchObj["pirateHex"] as? Number)?.toInt(),
             shipMovedThisTurn = matchObj.boolOr("shipMovedThisTurn", false),
@@ -683,9 +781,18 @@ internal object SaveJsonCodec {
             craneDiscountActive = matchObj.boolOr("craneDiscountActive", false),
             medicineDiscountActive = matchObj.boolOr("medicineDiscountActive", false),
             smithUpgradesLeft = matchObj.intOr("smithUpgradesLeft", 0),
-            alchemistOverride = alchemistOverride
+            alchemistOverride = alchemistOverride,
+            playMode = savedPlayMode,
+            pendingHumanDiscards = pendingDiscards,
+            pendingHumanGoldPicks = pendingGold,
+            pendingHumanPillage = pendingPillage,
+            activeHumanTradeOffer = activeHumanTradeOffer
         )
     }
+
+    fun writeJson(value: Any?): String = writeValue(value)
+
+    fun parseJson(src: String): Any? = JsonParser(src).parseValue()
 
     private inline fun <reified T : Enum<T>> enumValueOrNull(name: String): T? =
         runCatching { enumValueOf<T>(name) }.getOrNull()
