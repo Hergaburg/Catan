@@ -91,6 +91,17 @@ enum class TerrainType(val resource: ResourceType?) {
             FOREST -> CommodityType.PAPER
             else -> null
         }
+    val displayName: String
+        get() = when (this) {
+            FOREST -> "Forest"
+            HILLS -> "Hills"
+            PASTURE -> "Pasture"
+            FIELDS -> "Fields"
+            MOUNTAINS -> "Mountains"
+            DESERT -> "Desert"
+            GOLD -> "Gold River"
+            SEA -> "Sea"
+        }
 }
 
 enum class HarborType(val resource: ResourceType?) {
@@ -632,7 +643,27 @@ data class ProgressCardRevealState(
     val playerTrackLevel: Int,
     val rollerName: String,
     val rolledByLocal: Boolean,
-    val holdsOverLimitAfterDraw: Boolean = false
+    val holdsOverLimitAfterDraw: Boolean = false,
+    val customHeaderLabel: String? = null,
+    val customTriggerLabel: String? = null
+)
+
+data class OpponentCardAlertState(
+    val id: Long,
+    val actorId: Int,
+    val actorName: String,
+    val actorTokenColor: TokenColor,
+    val cardTitle: String,
+    val cardCategoryLabel: String,
+    val cardGlyph: AncientGlyph,
+    val cardDescription: String,
+    val progressDeck: ProgressCardDeck? = null,
+    val impactSummary: String,
+    val lostResources: Map<ResourceType, Int> = emptyMap(),
+    val lostCommodities: Map<CommodityType, Int> = emptyMap(),
+    val gainedResources: Map<ResourceType, Int> = emptyMap(),
+    val stolenProgressCard: ProgressCardType? = null,
+    val boardImpactLabel: String? = null
 )
 
 enum class AwardType(
@@ -752,13 +783,17 @@ data class RivalTradeProposal(
     val dialogue: String,
     val moodTag: String,
     val playerGives: Map<ResourceType, Int> = emptyMap(),
-    val playerReceives: Map<ResourceType, Int> = emptyMap()
+    val playerReceives: Map<ResourceType, Int> = emptyMap(),
+    val playerGivesComm: Map<CommodityType, Int> = emptyMap(),
+    val playerReceivesComm: Map<CommodityType, Int> = emptyMap()
 )
 
 data class TableTradeRoundResult(
     val proposedGives: Map<ResourceType, Int> = emptyMap(),
     val proposedReceives: Map<ResourceType, Int> = emptyMap(),
-    val responses: List<RivalTradeProposal> = emptyList()
+    val responses: List<RivalTradeProposal> = emptyList(),
+    val proposedGivesComm: Map<CommodityType, Int> = emptyMap(),
+    val proposedReceivesComm: Map<CommodityType, Int> = emptyMap()
 )
 
 sealed class RivalTradeStatus {
@@ -793,7 +828,9 @@ data class AiTableTradeBroadcast(
     val aiAcceptorId: Int? = null,
     val aiAcceptorName: String? = null,
     val priority: AiTableOfferPriority = AiTableOfferPriority.ROUTINE_BUILD,
-    val goalLabel: String = ""
+    val goalLabel: String = "",
+    val proposerOffersComm: Map<CommodityType, Int> = emptyMap(),
+    val proposerRequestsComm: Map<CommodityType, Int> = emptyMap()
 )
 
 data class SaveSlotSummary(
@@ -847,6 +884,11 @@ sealed class ActiveModal {
     data object TradeMonopoly : ActiveModal()
     data object ResourceMonopoly : ActiveModal()
     data class BarbarianPillage(val cityVertices: List<Int>) : ActiveModal()
+    data class BarbarianRewardDeckPicker(
+        val knightStrength: Int,
+        val barbarianStrength: Int,
+        val tiedDefenderNames: String
+    ) : ActiveModal()
     data class BarbarianReport(val title: String, val summary: String, val defended: Boolean) : ActiveModal()
     data class SpyPicker(val targetPlayerIds: List<Int>) : ActiveModal()
     data class MasterMerchantPicker(val targetPlayerIds: List<Int>) : ActiveModal()

@@ -7,6 +7,7 @@ import com.example.model.BUILD_COST_ROAD
 import com.example.model.BUILD_COST_SETTLEMENT
 import com.example.model.Building
 import com.example.model.BuildingType
+import com.example.model.CommodityType
 import com.example.model.DevCardType
 import com.example.model.EdgeTerrain
 import com.example.model.GameBoard
@@ -34,6 +35,15 @@ object CatanRulesEngine {
 
     fun canAfford(player: PlayerState, cost: Map<ResourceType, Int>): Boolean {
         return cost.all { (res, needed) -> (player.res[res] ?: 0) >= needed }
+    }
+
+    fun canAffordBundle(
+        player: PlayerState,
+        resCost: Map<ResourceType, Int>,
+        commCost: Map<CommodityType, Int> = emptyMap()
+    ): Boolean {
+        return resCost.all { (res, needed) -> needed <= 0 || (player.res[res] ?: 0) >= needed } &&
+            commCost.all { (comm, needed) -> needed <= 0 || (player.commodities[comm] ?: 0) >= needed }
     }
 
     fun spendResources(
@@ -150,12 +160,13 @@ object CatanRulesEngine {
             .map { it.key }
     }
 
-    // Exact DFS Longest Road respecting enemy settlement splits, returning the ordered edge IDs
+    // Exact DFS Longest Road respecting enemy settlement and enemy knight splits, returning the ordered edge IDs
     fun computeLongestRoadPath(
         pid: Int,
         board: GameBoard,
         buildings: Map<Int, Building>,
-        roads: Map<Int, Int>
+        roads: Map<Int, Int>,
+        knights: Map<Int, KnightPiece> = emptyMap()
     ): List<Int> {
         data class AdjEdge(val to: Int, val eid: Int)
         val adj = mutableMapOf<Int, MutableList<AdjEdge>>()
@@ -179,8 +190,9 @@ object CatanRulesEngine {
                 if (used.contains(edge.eid)) continue
                 used.add(edge.eid)
                 currentPath.add(edge.eid)
-                val blocker = buildings[edge.to]?.let { it.owner != pid } ?: false
-                if (blocker) {
+                val buildingBlocker = buildings[edge.to]?.let { it.owner != pid } ?: false
+                val knightBlocker = knights[edge.to]?.let { it.owner != pid } ?: false
+                if (buildingBlocker || knightBlocker) {
                     if (currentPath.size > bestPath.size) {
                         bestPath = currentPath.toList()
                     }
@@ -202,9 +214,10 @@ object CatanRulesEngine {
         pid: Int,
         board: GameBoard,
         buildings: Map<Int, Building>,
-        roads: Map<Int, Int>
+        roads: Map<Int, Int>,
+        knights: Map<Int, KnightPiece> = emptyMap()
     ): Int {
-        return computeLongestRoadPath(pid, board, buildings, roads).size
+        return computeLongestRoadPath(pid, board, buildings, roads, knights).size
     }
 
     fun calcVP(
@@ -331,26 +344,34 @@ object CatanRulesEngine {
         giveMap: Map<ResourceType, Int>,
         getMap: Map<ResourceType, Int>,
         candidates: List<PlayerState>,
-        difficulty: AiDifficulty = AiDifficulty.MEDIUM
+        difficulty: AiDifficulty = AiDifficulty.MEDIUM,
+        giveCommMap: Map<CommodityType, Int> = emptyMap(),
+        getCommMap: Map<CommodityType, Int> = emptyMap()
     ): Pair<PlayerState?, String> {
         val activeGives = giveMap.filterValues { it > 0 }
         val activeGets = getMap.filterValues { it > 0 }
+        val activeGiveComms = giveCommMap.filterValues { it > 0 }
+        val activeGetComms = getCommMap.filterValues { it > 0 }
 
-        if (activeGives.isEmpty() || activeGets.isEmpty()) {
-            return null to "Select at least 1 resource to give and 1 to receive."
+        if ((activeGives.isEmpty() && activeGiveComms.isEmpty()) ||
+            (activeGets.isEmpty() && activeGetComms.isEmpty())
+        ) {
+            return null to "Select at least 1 card to give and 1 to receive."
         }
-        if (activeGives.keys.intersect(activeGets.keys).isNotEmpty()) {
-            return null to "Cannot offer and request the same resource type in one trade."
+        if (activeGives.keys.intersect(activeGets.keys).isNotEmpty() ||
+            activeGiveComms.keys.intersect(activeGetComms.keys).isNotEmpty()
+        ) {
+            return null to "Cannot offer and request the same card type in one trade."
         }
 
-        // Filter AI candidates that actually possess all the requested resource amounts
+        // Filter AI candidates that actually possess all the requested resource + commodity amounts
         val capableCandidates = candidates.filter { ai ->
-            activeGets.all { (res, qty) -> (ai.res[res] ?: 0) >= qty }
+            canAffordBundle(ai, activeGets, activeGetComms)
         }
 
         if (capableCandidates.isEmpty()) {
             val targetLabel = if (candidates.size == 1) candidates.first().name else "No AI opponent"
-            return null to "$targetLabel currently holds enough of the requested resources."
+            return null to "$targetLabel currently holds enough of the requested cards."
         }
 
         val minUtility = when (difficulty) {
@@ -372,10 +393,26 @@ object CatanRulesEngine {
                 for (i in 0 until qty) {
                     val heldAfter = currentHeld + i
                     val cardVal = when {
-                        heldAfter == 0 -> 1.45f // AI needs this missing resource
-                        heldAfter == 1 -> 1.15f // Useful second copy
+                        heldAfter == 0 -> 1.45f
+                        heldAfter == 1 -> 1.15f
                         heldAfter == 2 -> 0.90f
                         else -> 0.70f
+                    }
+                    utility += cardVal
+                }
+            }
+
+            // Value of commodities the AI receives (slightly higher value for City Improvements)
+            activeGiveComms.forEach { (comm, qty) ->
+                val trackLv = ai.cityImprovements[comm.improvementTrack()] ?: 0
+                val nextCost = (trackLv + 1).coerceAtMost(5)
+                val currentHeld = ai.commodities[comm] ?: 0
+                for (i in 0 until qty) {
+                    val heldAfter = currentHeld + i
+                    val cardVal = when {
+                        trackLv < 5 && heldAfter < nextCost -> 1.55f
+                        heldAfter == 0 -> 1.35f
+                        else -> 0.95f
                     }
                     utility += cardVal
                 }
@@ -387,9 +424,25 @@ object CatanRulesEngine {
                 for (i in 0 until qty) {
                     val remainingBeforeGive = currentHeld - i
                     val cardCost = when {
-                        remainingBeforeGive >= 3 -> 0.85f // AI has high surplus
-                        remainingBeforeGive == 2 -> 1.05f // AI has a spare copy
-                        else -> 1.55f // AI is giving away its last copy of this resource
+                        remainingBeforeGive >= 3 -> 0.85f
+                        remainingBeforeGive == 2 -> 1.05f
+                        else -> 1.55f
+                    }
+                    utility -= cardCost
+                }
+            }
+
+            // Cost of commodities the AI gives up
+            activeGetComms.forEach { (comm, qty) ->
+                val trackLv = ai.cityImprovements[comm.improvementTrack()] ?: 0
+                val nextCost = (trackLv + 1).coerceAtMost(5)
+                val currentHeld = ai.commodities[comm] ?: 0
+                for (i in 0 until qty) {
+                    val remainingBeforeGive = currentHeld - i
+                    val cardCost = when {
+                        trackLv < 5 && remainingBeforeGive <= nextCost -> 1.65f
+                        remainingBeforeGive >= 3 -> 1.05f
+                        else -> 1.35f
                     }
                     utility -= cardCost
                 }
@@ -405,7 +458,7 @@ object CatanRulesEngine {
             bestPartner to ""
         } else {
             val who = if (candidates.size == 1) candidates.first().name else "The AI opponents"
-            null to "$who declined — try offering more resources or requesting a resource they have in surplus."
+            null to "$who declined — try offering more cards or requesting cards they have in surplus."
         }
     }
 
@@ -413,6 +466,21 @@ object CatanRulesEngine {
         return bundle.entries
             .filter { it.value > 0 }
             .joinToString(", ") { (res, qty) -> "$qty ${res.displayName}" }
+    }
+
+    fun formatTradeBundle(
+        resBundle: Map<ResourceType, Int>,
+        commBundle: Map<CommodityType, Int> = emptyMap()
+    ): String {
+        val parts = buildList {
+            resBundle.entries.filter { it.value > 0 }.forEach { (res, qty) ->
+                add("$qty ${res.displayName}")
+            }
+            commBundle.entries.filter { it.value > 0 }.forEach { (comm, qty) ->
+                add("$qty ${comm.displayName}")
+            }
+        }
+        return parts.joinToString(", ")
     }
 
     /**

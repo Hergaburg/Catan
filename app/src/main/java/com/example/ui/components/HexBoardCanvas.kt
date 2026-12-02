@@ -199,7 +199,7 @@ fun HexBoardCanvas(
                 val k = if (src != null) knights[src] else null
                 if (src != null && k != null) {
                     ExpansionRulesEngine.getValidKnightMoveVertices(
-                        src, currentPlayer, k.strength, board, buildings, roads, knights
+                        src, currentPlayer, k.strength, board, buildings, roads, knights, ships
                     )
                 } else emptyList()
             }
@@ -947,10 +947,12 @@ private fun DynamicBoardOverlayLayer(
 
             // 4. Grounded 60/120 FPS Pawn Movement for Robber, Pirate & Merchant Figurines
             if (!robberInFlight) {
-                val rh = board.hexes[robberHex]
-                val rx = if (rh.number != null) rh.cx + 22f else rh.cx
-                val ry = if (rh.number != null) rh.cy - 18f else rh.cy - 2f
-                drawRobberFigurine(rx, ry, 0.96f)
+                val rh = board.hexes.getOrNull(robberHex)
+                if (rh != null) {
+                    val rx = if (rh.number != null) rh.cx + 22f else rh.cx
+                    val ry = if (rh.number != null) rh.cy - 18f else rh.cy - 2f
+                    drawRobberFigurine(rx, ry, 0.96f)
+                }
             } else if (robberFlight != null) {
                 val t = robberFlightProgress.value.coerceIn(0f, 1f)
                 val e = if (t < 0.5f) 2f * t * t else 1f - (-2f * t + 2f).pow(2) / 2f

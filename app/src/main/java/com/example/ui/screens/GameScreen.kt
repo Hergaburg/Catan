@@ -52,6 +52,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -83,15 +86,17 @@ import com.example.model.paletteFor
 import com.example.ui.components.AncientGlyphIcon
 import com.example.ui.components.BoardViewportTransform
 import com.example.ui.components.CityImprovementTrackDockStrip
+import com.example.ui.components.CommodityEmblem
 import com.example.ui.components.CompactAiTradeOfferBar
 import com.example.ui.components.GameModalHost
 import com.example.ui.components.GlobalFxOverlay
 import com.example.ui.components.HexBoardCanvas
 import com.example.ui.components.HudPlayerCityTrackBadges
 import com.example.ui.components.LanInGameStatusBar
-import com.example.ui.components.OnlineInGameStatusBar
+import com.example.ui.components.OpponentCardAlertOverlay
 import com.example.ui.components.PassAndPlayHandoffOverlay
 import com.example.ui.components.ProgressCardRevealOverlay
+import com.example.ui.components.ResourceEmblem
 import com.example.ui.components.ResourceHandCard
 import com.example.ui.components.RollHarvestBannerOverlay
 import com.example.ui.components.WalnutDiceTrayOverlay
@@ -147,7 +152,9 @@ fun GameScreen(
             UiMode.BUILD_SHIP, UiMode.MOVE_SHIP_SELECT, UiMode.MOVE_SHIP_DEST,
             UiMode.PLACE_KNIGHT, UiMode.MOVE_KNIGHT_DEST, UiMode.BUILD_CITY_WALL
         )
-        if (state.activeModal != null) {
+        if (state.opponentCardAlert != null) {
+            viewModel.dismissOpponentCardAlert()
+        } else if (state.activeModal != null) {
             viewModel.closeModal()
         } else if (state.progressCardReveal != null) {
             viewModel.dismissProgressCardReveal()
@@ -182,8 +189,6 @@ fun GameScreen(
 
             if (state.playMode.isLan) {
                 LanInGameStatusBar(state = state, viewModel = viewModel)
-            } else if (state.playMode.isOnline) {
-                OnlineInGameStatusBar(state = state)
             }
 
             // =================================================================
@@ -530,35 +535,78 @@ fun GameScreen(
                 // Active Outgoing Human Trade Offer Pill (only while awaiting responses)
                 val outgoingOffer = state.activeHumanTradeOffer
                 if (outgoingOffer != null && outgoingOffer.proposerId == state.localSeatId && state.activeModal == null) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(top = if (promptText != null) 44.dp else 8.dp, end = 8.dp)
                             .clip(AncientShapes.Panel)
-                            .background(ObsidianMattePanel.copy(alpha = 0.95f))
+                            .background(ObsidianMattePanel.copy(alpha = 0.96f))
                             .border(1.dp, Amber300, AncientShapes.Panel)
                             .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "Trade Offer Sent...",
-                            color = Amber200,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                        Text(
-                            text = "Withdraw",
-                            color = Rose400,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Black,
-                            modifier = Modifier
-                                .clip(AncientShapes.Micro)
-                                .background(ObsidianMatteDeep)
-                                .border(0.8.dp, Rose400.copy(alpha = 0.6f), AncientShapes.Micro)
-                                .clickable { viewModel.cancelHumanTradeOffer() }
-                                .padding(horizontal = 7.dp, vertical = 3.dp)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Trade Offer Sent...",
+                                color = Amber200,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "Withdraw",
+                                color = Rose400,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                modifier = Modifier
+                                    .clip(AncientShapes.Micro)
+                                    .background(ObsidianMatteDeep)
+                                    .border(0.8.dp, Rose400.copy(alpha = 0.6f), AncientShapes.Micro)
+                                    .clickable { viewModel.cancelHumanTradeOffer() }
+                                    .testTag("hud_withdraw_human_trade_button")
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            outgoingOffer.give.forEach { (res, qty) ->
+                                if (qty > 0) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        ResourceEmblem(resource = res, size = 14.dp)
+                                        Text("${qty}x ${res.shortCode}", color = Amber200, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            outgoingOffer.giveComm.forEach { (comm, qty) ->
+                                if (qty > 0) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        CommodityEmblem(commodity = comm, size = 14.dp)
+                                        Text("${qty}x ${comm.displayName}", color = comm.accentColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            Text("↔", color = BronzeGoldTrim, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                            outgoingOffer.want.forEach { (res, qty) ->
+                                if (qty > 0) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        ResourceEmblem(resource = res, size = 14.dp)
+                                        Text("${qty}x ${res.shortCode}", color = Emerald400, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                            outgoingOffer.wantComm.forEach { (comm, qty) ->
+                                if (qty > 0) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        CommodityEmblem(commodity = comm, size = 14.dp)
+                                        Text("${qty}x ${comm.displayName}", color = comm.accentColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -797,6 +845,17 @@ fun GameScreen(
                 reveal = cardReveal,
                 onDismiss = { viewModel.dismissProgressCardReveal() },
                 onViewCards = { viewModel.openProgressCardsFromReveal() }
+            )
+        }
+
+        // =====================================================================
+        // 4c. OPPONENT CARD PLAYED ON YOU ALERT OVERLAY
+        // =====================================================================
+        val opponentAlert = state.opponentCardAlert
+        if (opponentAlert != null && state.handoffCurtain == null) {
+            OpponentCardAlertOverlay(
+                alert = opponentAlert,
+                onDismiss = { viewModel.dismissOpponentCardAlert() }
             )
         }
 
@@ -1384,8 +1443,10 @@ private fun BottomPlayerDock(
             (state.engineerFreeWallActive || CatanRulesEngine.canAfford(p, BUILD_COST_CITY_WALL)) &&
             ExpansionRulesEngine.getValidCityWallVertices(localPid, state.buildings, state.cityWalls).isNotEmpty()
 
+    val alchemistIdx = p.progressCards.indexOf(ProgressCardType.ALCHEMIST)
     val hasAlchemistPreRoll = isCK && myTurn && !state.hasRolled &&
-            p.progressCards.contains(ProgressCardType.ALCHEMIST)
+            state.alchemistOverride == null &&
+            alchemistIdx != -1
 
     val canBuyDev = !isCK && canAct && state.devDeck.isNotEmpty() && CatanRulesEngine.canAfford(p, BUILD_COST_DEV)
     val playableDevs = p.dev.count { it != DevCardType.VP }
@@ -1652,25 +1713,36 @@ private fun BottomPlayerDock(
                         val overHandLimit = ordinaryCount > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
                         DockActionButton(
                             glyph = AncientGlyph.SCROLL,
-                            label = stringResource(R.string.progress_cards_dock_label, ordinaryCount),
+                            label = stringResource(R.string.progress_cards_dock_short_label),
                             enabled = canOpenDev,
                             highlighted = overHandLimit,
                             bgColor = if (overHandLimit) ObsidianMatteSelected else Violet900,
                             borderColor = if (overHandLimit) Amber400 else Violet400.copy(alpha = 0.55f),
                             glyphTint = if (overHandLimit) Amber300 else Violet400,
+                            badgeText = stringResource(R.string.progress_cards_dock_count_badge, ordinaryCount),
+                            badgeBgColor = if (overHandLimit) Amber400 else Color(0xFF3B1D6A),
+                            badgeTextColor = if (overHandLimit) Slate950 else Color(0xFFF3E8FF),
+                            badgeBorderColor = if (overHandLimit) BronzeGoldTrim else Violet400,
+                            contentDescriptionOverride = stringResource(R.string.progress_cards_dock_cd, ordinaryCount),
                             onClick = { viewModel.openModal(ActiveModal.ProgressCards) },
                             tag = "act_progress_cards_button",
                             modifier = Modifier.weight(1.25f)
                         )
                     } else {
+                        val devCount = p.dev.size + p.newDev.size
                         DockActionButton(
                             glyph = AncientGlyph.SCROLL,
-                            label = "Dev (${p.dev.size + p.newDev.size})",
+                            label = stringResource(R.string.dev_cards_dock_short_label),
                             enabled = canOpenDev,
                             highlighted = false,
                             bgColor = Violet900,
                             borderColor = Violet400.copy(alpha = 0.55f),
                             glyphTint = Violet400,
+                            badgeText = "$devCount",
+                            badgeBgColor = Color(0xFF3B1D6A),
+                            badgeTextColor = Color(0xFFF3E8FF),
+                            badgeBorderColor = Violet400,
+                            contentDescriptionOverride = stringResource(R.string.dev_cards_dock_cd, devCount),
                             onClick = { viewModel.openModal(ActiveModal.DevCards) },
                             tag = "act_dev_button",
                             modifier = Modifier.weight(1.2f)
@@ -1716,7 +1788,7 @@ private fun BottomPlayerDock(
                                     bgColor = Color(0xFF0E3323),
                                     borderColor = Emerald400,
                                     glyphTint = Emerald400,
-                                    onClick = { viewModel.openModal(ActiveModal.AlchemistDice) },
+                                    onClick = { viewModel.playProgressCard(alchemistIdx) },
                                     tag = "act_alchemist_button",
                                     modifier = Modifier.weight(1.1f)
                                 )
@@ -1724,12 +1796,25 @@ private fun BottomPlayerDock(
                             val knightModeActive = state.uiMode == UiMode.PLACE_KNIGHT || state.uiMode == UiMode.MOVE_KNIGHT_DEST
                             DockActionButton(
                                 glyph = AncientGlyph.HELMET,
-                                label = if (myKnightsCount > 0) "Knights ($myKnightsCount)" else "Knight",
+                                label = if (myKnightsCount > 0) {
+                                    stringResource(R.string.knights_dock_plural_label)
+                                } else {
+                                    stringResource(R.string.knights_dock_singular_label)
+                                },
                                 enabled = canOpenKnights,
                                 highlighted = knightModeActive || hasSmithUpgradePending,
                                 bgColor = if (myKnightsCount > 0) ObsidianMatteSelected else ObsidianMatteRaised,
                                 borderColor = if (knightModeActive || hasSmithUpgradePending) Color(0xFF60A5FA) else BronzeHairline,
                                 glyphTint = Color(0xFF60A5FA),
+                                badgeText = if (myKnightsCount > 0) "$myKnightsCount" else null,
+                                badgeBgColor = Color(0xFF0F2942),
+                                badgeTextColor = Color(0xFFE0F2FE),
+                                badgeBorderColor = Color(0xFF60A5FA),
+                                contentDescriptionOverride = if (myKnightsCount > 0) {
+                                    stringResource(R.string.knights_dock_cd, myKnightsCount)
+                                } else {
+                                    stringResource(R.string.knights_dock_empty_cd)
+                                },
                                 onClick = {
                                     if (knightModeActive) {
                                         viewModel.cancelBuildMode()
@@ -1738,7 +1823,7 @@ private fun BottomPlayerDock(
                                     }
                                 },
                                 tag = "act_knight_button",
-                                modifier = Modifier.weight(1.15f)
+                                modifier = Modifier.weight(1.25f)
                             )
                             DockActionButton(
                                 glyph = AncientGlyph.CITY_WALL,
@@ -1782,44 +1867,97 @@ private fun DockActionButton(
     bgColor: Color = ObsidianMatteRaised,
     borderColor: Color = BronzeHairlineDim,
     textColor: Color = Slate100,
-    glyphTint: Color = BronzeGoldTrim
+    glyphTint: Color = BronzeGoldTrim,
+    badgeText: String? = null,
+    badgeBgColor: Color = ObsidianMatteDeep,
+    badgeTextColor: Color = Slate100,
+    badgeBorderColor: Color = BronzeHairline,
+    contentDescriptionOverride: String? = null
 ) {
     val isActiveBuildToggle = highlighted && bgColor == ObsidianMatteRaised
     val finalBg = if (isActiveBuildToggle) Amber400 else bgColor
     val finalBorder = if (highlighted) BronzeGoldTrim else borderColor
     val finalTextColor = if (isActiveBuildToggle) Slate950 else textColor
     val finalGlyphTint = if (isActiveBuildToggle) Slate950 else glyphTint
+    val hasBadge = !badgeText.isNullOrEmpty()
 
-    Row(
+    Box(
         modifier = modifier
             .height(37.dp)
             .alpha(if (enabled) 1f else 0.42f)
-            .clip(AncientShapes.Button)
-            .background(finalBg)
-            .border(
-                width = 1.dp,
-                color = finalBorder,
-                shape = AncientShapes.Button
-            )
-            .clickable(enabled = enabled, onClick = onClick)
-            .testTag(tag)
-            .padding(horizontal = 4.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        AncientGlyphIcon(
-            glyph = glyph,
-            tint = finalGlyphTint,
-            size = 12.5.dp
-        )
-        Spacer(modifier = Modifier.width(3.dp))
-        Text(
-            text = label,
-            color = finalTextColor,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.ExtraBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(AncientShapes.Button)
+                .background(finalBg)
+                .border(
+                    width = 1.dp,
+                    color = finalBorder,
+                    shape = AncientShapes.Button
+                )
+                .clickable(enabled = enabled, onClick = onClick)
+                .then(
+                    if (contentDescriptionOverride != null) {
+                        Modifier.semantics(mergeDescendants = true) {
+                            contentDescription = contentDescriptionOverride
+                        }
+                    } else {
+                        Modifier
+                    }
+                )
+                .testTag(tag)
+                .padding(
+                    start = if (hasBadge) 3.dp else 4.dp,
+                    end = if (hasBadge) 3.dp else 4.dp,
+                    top = if (hasBadge) 3.dp else 0.dp
+                ),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AncientGlyphIcon(
+                glyph = glyph,
+                tint = finalGlyphTint,
+                size = 12.5.dp
+            )
+            Spacer(modifier = Modifier.width(if (hasBadge) 2.5.dp else 3.dp))
+            Text(
+                text = label,
+                color = finalTextColor,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (hasBadge) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 2.dp, y = (-3).dp)
+                    .background(badgeBgColor, CircleShape)
+                    .border(width = 0.85.dp, color = badgeBorderColor, shape = CircleShape)
+                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                    .then(
+                        if (contentDescriptionOverride != null) {
+                            Modifier.clearAndSetSemantics {}
+                        } else {
+                            Modifier
+                        }
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = badgeText.orEmpty(),
+                    color = badgeTextColor,
+                    fontSize = 8.5.sp,
+                    lineHeight = 9.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
     }
 }

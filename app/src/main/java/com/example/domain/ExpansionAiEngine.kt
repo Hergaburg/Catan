@@ -536,7 +536,7 @@ object ExpansionAiEngine {
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
         rng: Random = Random.Default
     ): Int? {
-        if (!board.expansionMode.hasCitiesAndKnights) return null
+        if (!board.expansionMode.hasCitiesAndKnights || robberHex < 0) return null
         val eligible = knights.entries.filter { (vid, k) ->
             k.owner == aiId &&
                 ExpansionRulesEngine.canKnightChaseRobber(vid, robberHex, board, knights, turnNumber) &&
@@ -584,7 +584,8 @@ object ExpansionAiEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
-        merchant: MerchantPiece?
+        merchant: MerchantPiece?,
+        ships: Map<Int, ShipPiece> = emptyMap()
     ): Pair<Int, Int>? {
         if (!board.expansionMode.hasCitiesAndKnights || difficulty < AiDifficulty.HARD) return null
 
@@ -594,16 +595,18 @@ object ExpansionAiEngine {
             )
         }
         val topOppVp = oppVps.values.maxOrNull() ?: 0
-        val robberBlocksMine = board.hexes.getOrNull(robberHex)?.vertices?.any { buildings[it]?.owner == aiId } == true
+        val robberBlocksMine = robberHex >= 0 &&
+            board.hexes.getOrNull(robberHex)?.vertices?.any { buildings[it]?.owner == aiId } == true
 
         var bestMove: Pair<Int, Int>? = null
         var bestScore = 16f // Minimum tactical threshold so knights don't deactivate pointlessly
 
         for ((fromVid, k) in knights) {
-            if (k.owner != aiId || !k.isActive || k.actedTurn == turnNumber) continue
+            if (k.owner != aiId || !k.canPerformAction(turnNumber)) continue
             if (wouldEndangerBarbarianDefense(aiId, k, barbarianPosition, buildings, knights, metropolises)) continue
 
-            val alreadyNextToRobber = robberHex in (board.vertices.getOrNull(fromVid)?.hexes ?: emptyList())
+            val alreadyNextToRobber = robberHex >= 0 &&
+                robberHex in (board.vertices.getOrNull(fromVid)?.hexes ?: emptyList())
             val dests = ExpansionRulesEngine.getValidKnightMoveVertices(
                 fromVid = fromVid,
                 pid = aiId,
@@ -611,7 +614,8 @@ object ExpansionAiEngine {
                 board = board,
                 buildings = buildings,
                 roads = roads,
-                knights = knights
+                knights = knights,
+                ships = ships
             )
             for (toVid in dests) {
                 var sc = 0f
@@ -809,7 +813,8 @@ object ExpansionAiEngine {
                 track = track,
                 player = ai,
                 buildings = buildings,
-                craneDiscountActive = craneDiscountActive
+                craneDiscountActive = craneDiscountActive,
+                metropolises = metropolises
             )
         }
         if (available.isEmpty()) return null
@@ -955,7 +960,14 @@ object ExpansionAiEngine {
         }
         ProgressCardType.CRANE -> {
             val canUpgrade = CityImprovementTrack.entries.any { t ->
-                ExpansionRulesEngine.canUpgradeCityImprovement(ai.id, t, ai, buildings, craneDiscountActive = true)
+                ExpansionRulesEngine.canUpgradeCityImprovement(
+                    pid = ai.id,
+                    track = t,
+                    player = ai,
+                    buildings = buildings,
+                    craneDiscountActive = true,
+                    metropolises = metropolises
+                )
             }
             if (canUpgrade) 82f else 0f
         }
@@ -1030,6 +1042,7 @@ object ExpansionAiEngine {
             }
         }
         ProgressCardType.BISHOP -> {
+            if (robberHex < 0) return 0f
             val targetHex = AiStrategyEngine.chooseRobberHex(
                 ai.id, robberHex, 13, difficulty, board, buildings, players, longestRoadOwner, null,
                 metropolises = metropolises, merchant = merchant
@@ -1071,7 +1084,8 @@ object ExpansionAiEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
-        merchant: MerchantPiece?
+        merchant: MerchantPiece?,
+        knights: Map<Int, KnightPiece> = emptyMap()
     ): Int? {
         val oppRemovable = ExpansionRulesEngine.getRemovableDiplomatRoads(board, buildings, roads)
             .filter { eid -> roads[eid] != aiId }
@@ -1082,8 +1096,8 @@ object ExpansionAiEngine {
             val ownerVp = ExpansionRulesEngine.calcTotalVP(
                 owner, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
             )
-            val curLen = CatanRulesEngine.computeLongestRoad(owner, board, buildings, roads)
-            val newLen = CatanRulesEngine.computeLongestRoad(owner, board, buildings, roads - eid)
+            val curLen = CatanRulesEngine.computeLongestRoad(owner, board, buildings, roads, knights)
+            val newLen = CatanRulesEngine.computeLongestRoad(owner, board, buildings, roads - eid, knights)
             val shrinksRoad = (curLen - newLen).coerceAtLeast(0)
             val breaksLongest = owner == longestRoadOwner && shrinksRoad > 0
             ownerVp * 10 + shrinksRoad * 18 + (if (breaksLongest) 45 else 0)

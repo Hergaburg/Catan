@@ -34,6 +34,8 @@
     <string name="knights_status_active">ACTIVE</string>
     <string name="knights_status_inactive">INACTIVE</string>
     <string name="knights_status_acted">ACTED</string>
+    <string name="knights_status_ready_next_turn">READY NEXT TURN</string>
+    <string name="knights_status_promoted">PROMOTED</string>
     <string name="knights_robber_nearby">ROBBER NEARBY</string>
     <string name="knights_locate_button">Locate</string>
     <string name="knights_locating_banner">Locating %1$s Knight (Str %2$d)</string>
@@ -53,6 +55,20 @@
     <string name="progress_cards_faceup_vp_header">FACE-UP PLAY AREA (VICTORY POINTS • EXEMPT FROM LIMIT)</string>
     <string name="progress_cards_hand_header">SECRET HAND (%1$d / 4 MAX)</string>
     <string name="progress_cards_over_limit_banner">Over 4-card hand limit (%1$d/4): Play a card this turn or you must return 1 to the bottom of its matching deck when ending your turn.</string>
-    <string name="progress_cards_dock_label">Cards (%1$d/4)</string>
+    <string name="progress_cards_dock_short_label">Cards</string>
+    <string name="progress_cards_dock_count_badge">%1$d/4</string>
+    <string name="progress_cards_dock_cd">Cards, %1$d of 4</string>
+    <string name="dev_cards_dock_short_label">Dev</string>
+    <string name="dev_cards_dock_cd">Development cards, %1$d</string>
+    <string name="knights_dock_singular_label">Knight</string>
+    <string name="knights_dock_plural_label">Knights</string>
+    <string name="knights_dock_cd">Knights, %1$d deployed</string>
+    <string name="knights_dock_empty_cd">Knight command, none deployed</string>
     <string name="progress_cards_vp_faceup_tag">FACE UP +1 VP</string>
+    <string name="opponent_card_alert_header">%1$s PLAYED ON YOU</string>
+    <string name="opponent_card_alert_dev_badge">DEVELOPMENT CARD</string>
+    <string name="opponent_card_alert_progress_badge">%1$s PROGRESS CARD</string>
+    <string name="opponent_card_alert_impact_header">IMPACT ON YOU</string>
+    <string name="opponent_card_alert_stolen_card">STOLEN: %1$s (%2$s)</string>
+    <string name="opponent_card_alert_dismiss">Got It</string>
 </resources>

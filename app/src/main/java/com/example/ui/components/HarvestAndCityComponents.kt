@@ -376,7 +376,7 @@ fun ProgressCardRevealOverlay(
             ) {
                 // Header
                 Text(
-                    text = stringResource(R.string.progress_reveal_header),
+                    text = reveal.customHeaderLabel ?: stringResource(R.string.progress_reveal_header),
                     fontFamily = CinzelFontFamily,
                     color = Amber300,
                     fontSize = 12.sp,
@@ -385,7 +385,7 @@ fun ProgressCardRevealOverlay(
                     textAlign = TextAlign.Center
                 )
 
-                // Trigger Reason Pill: Event Gate + Red Die vs Your Track Level
+                // Trigger Reason Pill: Custom trigger (e.g., Barbarian tie reward) or Event Gate + Red Die
                 Row(
                     modifier = Modifier
                         .clip(AncientShapes.Small)
@@ -395,37 +395,54 @@ fun ProgressCardRevealOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    EventDieCanvas(face = reveal.eventDie, size = 18.dp)
-                    Row(
-                        modifier = Modifier
-                            .clip(AncientShapes.Micro)
-                            .background(Color(0xFF991B1B))
-                            .border(0.8.dp, Color(0xFFFCA5A5), AncientShapes.Micro)
-                            .padding(horizontal = 4.dp, vertical = 1.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        DieFaceCanvas(value = reveal.redDie, isRed = true, size = 12.dp)
+                    val customTrigger = reveal.customTriggerLabel
+                    if (customTrigger != null) {
+                        AncientGlyphIcon(
+                            glyph = AncientGlyph.SHIELD,
+                            tint = Emerald400,
+                            size = 16.dp,
+                            contentDescription = "Barbarian defense reward"
+                        )
                         Text(
-                            text = stringResource(R.string.dice_label_red_value, reveal.redDie),
-                            color = Color.White,
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.Black
+                            text = customTrigger,
+                            color = Slate100,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2
+                        )
+                    } else {
+                        EventDieCanvas(face = reveal.eventDie, size = 18.dp)
+                        Row(
+                            modifier = Modifier
+                                .clip(AncientShapes.Micro)
+                                .background(Color(0xFF991B1B))
+                                .border(0.8.dp, Color(0xFFFCA5A5), AncientShapes.Micro)
+                                .padding(horizontal = 4.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            DieFaceCanvas(value = reveal.redDie, isRed = true, size = 12.dp)
+                            Text(
+                                text = stringResource(R.string.dice_label_red_value, reveal.redDie),
+                                color = Color.White,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                        Text(
+                            text = stringResource(
+                                R.string.progress_reveal_trigger,
+                                reveal.eventDie.displayName,
+                                reveal.redDie,
+                                track.displayName,
+                                reveal.playerTrackLevel
+                            ),
+                            color = Slate100,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2
                         )
                     }
-                    Text(
-                        text = stringResource(
-                            R.string.progress_reveal_trigger,
-                            reveal.eventDie.displayName,
-                            reveal.redDie,
-                            track.displayName,
-                            reveal.playerTrackLevel
-                        ),
-                        color = Slate100,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 2
-                    )
                 }
 
                 // Highlighted Jewel-Toned Progress Card Face
@@ -770,7 +787,8 @@ fun CityImprovementTrackDockStrip(
                 track = track,
                 player = player,
                 buildings = state.buildings,
-                craneDiscountActive = state.craneDiscountActive
+                craneDiscountActive = state.craneDiscountActive,
+                metropolises = state.metropolises
             )
             val pops = commodityDeltaPops.filter { it.commodity == comm }
             val glowGain = harvestGlowCommodities[comm] ?: 0
@@ -1265,7 +1283,8 @@ fun CityImprovementFlipchartModalContent(
                 track = track,
                 player = player,
                 buildings = state.buildings,
-                craneDiscountActive = state.craneDiscountActive
+                craneDiscountActive = state.craneDiscountActive,
+                metropolises = state.metropolises
             )
             Column(
                 modifier = Modifier
@@ -1335,7 +1354,8 @@ fun CityImprovementFlipchartModalContent(
         track = selectedTrack,
         player = player,
         buildings = state.buildings,
-        craneDiscountActive = state.craneDiscountActive
+        craneDiscountActive = state.craneDiscountActive,
+        metropolises = state.metropolises
     )
     val metro = state.metropolises[selectedTrack]
     val metroOwner = metro?.let { state.players.getOrNull(it.ownerId) }
@@ -1468,10 +1488,12 @@ fun CityImprovementFlipchartModalContent(
         }
     }
 
-    // 5. Pinned Action Footer with Clear Guidance
+    val needsOpenCityForMetro = level + 1 >= 4 &&
+        ExpansionRulesEngine.getPillagableCities(localPid, state.buildings, state.metropolises).isEmpty()
     val disabledReason = when {
         level >= 5 -> "This city track is at maximum level."
         !hasCity -> "Build at least 1 City on the island before upgrading city improvements."
+        needsOpenCityForMetro -> "Build an open (non-Metropolis) City before upgrading to Level ${level + 1}."
         !state.isLocalPlayersTurn -> "Wait for your turn to upgrade city improvements."
         !state.hasRolled -> "Roll the dice first before upgrading this turn."
         ownedComm < nextCost -> "Need ${nextCost - ownedComm} more ${selectedTrack.commodity.displayName} (have $ownedComm / $nextCost)."
@@ -1830,7 +1852,10 @@ fun CompactAiTradeOfferBar(
                         fontSize = 8.5.sp,
                         fontWeight = FontWeight.Black
                     )
-                    CompactBundleIcons(bundle = broadcast.proposerRequests)
+                    CompactBundleIcons(
+                        bundle = broadcast.proposerRequests,
+                        commBundle = broadcast.proposerRequestsComm
+                    )
                 }
 
                 AncientGlyphIcon(
@@ -1852,7 +1877,10 @@ fun CompactAiTradeOfferBar(
                         fontSize = 8.5.sp,
                         fontWeight = FontWeight.Black
                     )
-                    CompactBundleIcons(bundle = broadcast.proposerOffers)
+                    CompactBundleIcons(
+                        bundle = broadcast.proposerOffers,
+                        commBundle = broadcast.proposerOffersComm
+                    )
                 }
             }
 
@@ -1937,7 +1965,10 @@ fun CompactAiTradeOfferBar(
 }
 
 @Composable
-private fun CompactBundleIcons(bundle: Map<ResourceType, Int>) {
+private fun CompactBundleIcons(
+    bundle: Map<ResourceType, Int>,
+    commBundle: Map<CommodityType, Int> = emptyMap()
+) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -1953,6 +1984,24 @@ private fun CompactBundleIcons(bundle: Map<ResourceType, Int>) {
                     Text(
                         text = "${qty}x ${res.displayName}",
                         color = Slate100,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        CommodityType.entries.forEach { comm ->
+            val qty = commBundle[comm] ?: 0
+            if (qty > 0) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    CommodityEmblem(commodity = comm, size = 18.dp)
+                    Text(
+                        text = "${qty}x ${comm.displayName}",
+                        color = comm.accentColor,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Black,
                         maxLines = 1

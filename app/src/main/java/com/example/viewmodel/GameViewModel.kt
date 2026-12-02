@@ -61,14 +61,7 @@ import com.example.model.LanStatus
 import com.example.model.LogEntry
 import com.example.model.MerchantPiece
 import com.example.model.MetropolisClaim
-import com.example.model.OnlineActionItem
-import com.example.model.OnlineConnectionStatus
-import com.example.model.OnlineRoomStatus
-import com.example.model.OnlineRoomSummary
-import com.example.model.OnlineRoomVisibility
-import com.example.model.OnlineSeatInfo
-import com.example.model.OnlineSeatSlotMode
-import com.example.model.OnlineSessionUiState
+import com.example.model.OpponentCardAlertState
 import com.example.model.PIPS
 import com.example.model.PassAndPlayHandoff
 import com.example.model.PlayMode
@@ -99,8 +92,6 @@ import com.example.network.LanNsdDiscovery
 import com.example.network.LanProtocol
 import com.example.network.LanSessionCallbacks
 import com.example.network.LanSessionManager
-import com.example.network.OnlineMatchRepository
-import com.example.network.friendlyFirestoreErrorMessage
 import com.example.ui.haptics.HapticPulseEvent
 import com.example.ui.haptics.TactilePulse
 import java.io.File
@@ -188,6 +179,7 @@ data class AppUiState(
     val undoCount: Int = 0,
     val lastUndoLabel: String? = null,
     val progressCardReveal: ProgressCardRevealState? = null,
+    val opponentCardAlert: OpponentCardAlertState? = null,
     val recentRolls: List<DiceRollRecord> = emptyList(),
     val rollCounts: Map<Int, Int> = emptyMap(),
     val hapticEvent: HapticPulseEvent? = null,
@@ -205,6 +197,7 @@ data class AppUiState(
     val selectedMoveShipEdge: Int? = null,
     // Cities & Knights runtime state
     val barbarianPosition: Int = 0,
+    val firstBarbarianAttackResolved: Boolean = false,
     val lastEventDie: EventDieFace? = null,
     val lastRedDie: Int? = null,
     val knights: Map<Int, KnightPiece> = emptyMap(),
@@ -229,15 +222,17 @@ data class AppUiState(
     val pendingHumanDiscards: Map<Int, Int> = emptyMap(),
     val pendingHumanGoldPicks: Map<Int, Int> = emptyMap(),
     val pendingHumanPillage: Map<Int, List<Int>> = emptyMap(),
+    val pendingBarbarianDeckPicks: Map<Int, ActiveModal.BarbarianRewardDeckPicker> = emptyMap(),
     val pendingProgressCardDiscards: Map<Int, ProgressCardType?> = emptyMap(),
     val activeHumanTradeOffer: HumanTradeOffer? = null,
-    val lanState: LanSessionUiState = LanSessionUiState(),
-    val onlineState: OnlineSessionUiState = OnlineSessionUiState()
+    val lanState: LanSessionUiState = LanSessionUiState()
 ) {
+    val isRobberLockedOut: Boolean
+        get() = board.expansionMode.hasCitiesAndKnights && !firstBarbarianAttackResolved
+
     val localSeatId: Int
         get() = when {
             playMode.isLan -> lanState.localSeatId
-            playMode.isOnline -> onlineState.localSeatId
             else -> viewingPlayerId
         }
 
@@ -247,7 +242,6 @@ data class AppUiState(
                 PlayMode.SOLO -> currentPlayer == 0
                 PlayMode.PASS_AND_PLAY -> handoffCurtain == null && currentPlayer == viewingPlayerId
                 PlayMode.LAN_HOST, PlayMode.LAN_CLIENT -> currentPlayer == lanState.localSeatId
-                PlayMode.ONLINE_HOST, PlayMode.ONLINE_CLIENT -> currentPlayer == onlineState.localSeatId
             }
 }
 
@@ -297,7 +291,9 @@ class GameViewModel : ViewModel() {
     private var aiTableTradeDeferred: CompletableDeferred<HumanTableTradeDecision>? = null
     private var goldPickDeferred: CompletableDeferred<Unit>? = null
     private var pillageDeferred: CompletableDeferred<Int>? = null
+    private var barbarianDeckPickDeferred: CompletableDeferred<ProgressCardDeck>? = null
     private var progressDiscardDeferred: CompletableDeferred<Unit>? = null
+    private var opponentCardAlertDeferred: CompletableDeferred<Unit>? = null
     private var multiHumanWaitDeferred: CompletableDeferred<Unit>? = null
     private var activeTurnJob: Job? = null
     private val undoStack = ArrayDeque<UndoSnapshot>()
@@ -313,21 +309,8 @@ class GameViewModel : ViewModel() {
     }
     private var lastBroadcastFingerprint: Int = 0
 
-    // Firebase Online multiplayer state
-    private var onlineRepo: OnlineMatchRepository? = null
-    private var onlinePublicBrowserJob: Job? = null
-    private var onlineMyMatchesJob: Job? = null
-    private var onlineRoomJob: Job? = null
-    private var onlineSeatViewJob: Job? = null
-    private var onlineActionsJob: Job? = null
-    private var onlinePublishJob: Job? = null
-    private var onlineLobbySyncJob: Job? = null
-    private var onlineStateVersion: Int = 0
-    private var lastOnlineBroadcastFingerprint: Int = 0
-    private val processedOnlineActionIds = mutableSetOf<String>()
-
     init {
-        // Coalesced structural-state broadcaster for LAN Host & Online Host matches
+        // Coalesced structural-state broadcaster for LAN Host matches
         try {
             viewModelScope.launch {
                 _state.collect { s ->
@@ -336,12 +319,6 @@ class GameViewModel : ViewModel() {
                         if (fp != lastBroadcastFingerprint) {
                             lastBroadcastFingerprint = fp
                             lanSessionManager.broadcastMatchState(s, s.lanState.disconnectedSeatIds)
-                        }
-                    } else if (s.playMode == PlayMode.ONLINE_HOST && s.isInGame) {
-                        val fp = computeLanSyncFingerprint(s)
-                        if (fp != lastOnlineBroadcastFingerprint) {
-                            lastOnlineBroadcastFingerprint = fp
-                            scheduleOnlineMatchPublish()
                         }
                     }
                 }
@@ -355,7 +332,6 @@ class GameViewModel : ViewModel() {
         autoSaveNow()
         lanNsdDiscovery?.releaseAll()
         lanSessionManager.stopAll()
-        stopAllOnlineListeners()
         super.onCleared()
     }
 
@@ -378,6 +354,7 @@ class GameViewModel : ViewModel() {
         h = 31 * h + s.robberHex
         h = 31 * h + (s.pirateHex ?: -1)
         h = 31 * h + s.barbarianPosition
+        h = 31 * h + s.firstBarbarianAttackResolved.hashCode()
         h = 31 * h + (s.lastRoll?.hashCode() ?: 0)
         h = 31 * h + (s.lastEventDie?.hashCode() ?: 0)
         h = 31 * h + (s.longestRoadOwner ?: -1)
@@ -385,6 +362,7 @@ class GameViewModel : ViewModel() {
         h = 31 * h + s.pendingHumanDiscards.hashCode()
         h = 31 * h + s.pendingHumanGoldPicks.hashCode()
         h = 31 * h + s.pendingHumanPillage.hashCode()
+        h = 31 * h + s.pendingBarbarianDeckPicks.hashCode()
         h = 31 * h + s.pendingProgressCardDiscards.hashCode()
         h = 31 * h + (s.activeHumanTradeOffer?.hashCode() ?: 0)
         h = 31 * h + (s.activeModal?.hashCode() ?: 0)
@@ -399,9 +377,6 @@ class GameViewModel : ViewModel() {
         if (s.playMode == PlayMode.LAN_HOST && s.isInGame) {
             lastBroadcastFingerprint = computeLanSyncFingerprint(s)
             lanSessionManager.broadcastMatchState(s, s.lanState.disconnectedSeatIds)
-        } else if (s.playMode == PlayMode.ONLINE_HOST && s.isInGame) {
-            lastOnlineBroadcastFingerprint = computeLanSyncFingerprint(s)
-            scheduleOnlineMatchPublish(immediate = true)
         }
     }
 
@@ -543,6 +518,8 @@ class GameViewModel : ViewModel() {
         pillageDeferred = null
         progressDiscardDeferred?.cancel()
         progressDiscardDeferred = null
+        opponentCardAlertDeferred?.cancel()
+        opponentCardAlertDeferred = null
         undoStack.clear()
 
         val activePlayerIsHuman = payload.players.getOrNull(payload.currentPlayer)?.isHuman == true
@@ -565,7 +542,7 @@ class GameViewModel : ViewModel() {
             activePlayerIsHuman -> payload.currentPlayer
             else -> payload.players.firstOrNull { it.isHuman }?.id ?: 0
         }
-        val restoredPlayMode = if (payload.playMode.isLan || payload.playMode.isOnline) {
+        val restoredPlayMode = if (payload.playMode.isLan) {
             if (payload.players.count { it.isHuman } > 1) PlayMode.PASS_AND_PLAY else PlayMode.SOLO
         } else {
             payload.playMode
@@ -633,6 +610,7 @@ class GameViewModel : ViewModel() {
                 undoCount = 0,
                 lastUndoLabel = null,
                 progressCardReveal = null,
+                opponentCardAlert = null,
                 recentRolls = payload.recentRolls,
                 rollCounts = payload.rollCounts,
                 rivalTradeStatus = RivalTradeStatus.Idle,
@@ -642,6 +620,7 @@ class GameViewModel : ViewModel() {
                 shipMovedThisTurn = payload.shipMovedThisTurn,
                 selectedMoveShipEdge = null,
                 barbarianPosition = payload.barbarianPosition,
+                firstBarbarianAttackResolved = payload.firstBarbarianAttackResolved,
                 lastEventDie = payload.lastEventDie,
                 lastRedDie = payload.lastRedDie,
                 knights = payload.knights,
@@ -664,6 +643,7 @@ class GameViewModel : ViewModel() {
                 pendingHumanDiscards = payload.pendingHumanDiscards,
                 pendingHumanGoldPicks = payload.pendingHumanGoldPicks,
                 pendingHumanPillage = payload.pendingHumanPillage,
+                pendingBarbarianDeckPicks = payload.pendingBarbarianDeckPicks,
                 pendingProgressCardDiscards = payload.pendingProgressCardDiscards,
                 activeHumanTradeOffer = payload.activeHumanTradeOffer
             )
@@ -673,7 +653,9 @@ class GameViewModel : ViewModel() {
         val blockingModal = payload.pendingModal is ActiveModal.DiscardSeven ||
             payload.pendingModal is ActiveModal.GoldPicker ||
             payload.pendingModal is ActiveModal.BarbarianPillage ||
+            payload.pendingModal is ActiveModal.BarbarianRewardDeckPicker ||
             payload.pendingModal is ActiveModal.ProgressCardOverflow ||
+            payload.pendingBarbarianDeckPicks.isNotEmpty() ||
             payload.pendingProgressCardDiscards.isNotEmpty()
         if (payload.phase != GamePhase.GAMEOVER &&
             activePlayer != null &&
@@ -731,9 +713,6 @@ class GameViewModel : ViewModel() {
         if (_state.value.playMode.isLan && !mode.isLan) {
             leaveLanSessionInternal()
         }
-        if (_state.value.playMode.isOnline && !mode.isOnline) {
-            leaveOnlineRoom()
-        }
         _state.update { s ->
             val currentColors = s.seatConfigs.map { it.tokenColor }
             val rebuilt = defaultSeatConfigs(s.playerCount, mode).mapIndexed { idx, def ->
@@ -741,7 +720,6 @@ class GameViewModel : ViewModel() {
                 val keptName = when {
                     mode == PlayMode.SOLO && idx == 0 -> "You"
                     mode == PlayMode.LAN_HOST && idx == 0 -> s.lanState.localPlayerName.ifBlank { "Host" }
-                    mode == PlayMode.ONLINE_HOST && idx == 0 -> s.onlineState.localPlayerName.ifBlank { "Host" }
                     mode == PlayMode.PASS_AND_PLAY && def.isHuman -> s.seatConfigs.getOrNull(idx)?.name
                         ?.takeIf { it != "You" && it !in DEFAULT_AI_NAMES } ?: "Player ${idx + 1}"
                     else -> def.name
@@ -754,9 +732,6 @@ class GameViewModel : ViewModel() {
                 seatConfigs = uniqueSeats,
                 lanState = s.lanState.copy(
                     localPreferredColor = uniqueSeats.firstOrNull()?.tokenColor ?: TokenColor.RED,
-                    errorMessage = null
-                ),
-                onlineState = s.onlineState.copy(
                     errorMessage = null
                 )
             )
@@ -1061,9 +1036,11 @@ class GameViewModel : ViewModel() {
             current is ActiveModal.Monopoly ||
             current is ActiveModal.GoldPicker ||
             current is ActiveModal.BarbarianPillage ||
+            current is ActiveModal.BarbarianRewardDeckPicker ||
             current is ActiveModal.ProgressCardOverflow ||
             current is ActiveModal.TradeMonopoly ||
             current is ActiveModal.ResourceMonopoly ||
+            current is ActiveModal.AlchemistDice ||
             current is ActiveModal.HumanTradeResponse
         ) {
             return
@@ -1100,13 +1077,10 @@ class GameViewModel : ViewModel() {
 
     fun returnToSetupScreen() {
         val currentMode = _state.value.playMode
-        when {
-            currentMode.isLan -> leaveLanSessionInternal()
-            currentMode.isOnline -> {
-                // Keep active cloud room intact in Firestore so player can rejoin anytime from My Active Matches
-                stopOnlineMatchSessionOnly()
-            }
-            else -> autoSaveNow()
+        if (currentMode.isLan) {
+            leaveLanSessionInternal()
+        } else {
+            autoSaveNow()
         }
         SoundSynthesizer.sfxModalClose()
         emitHaptic(TactilePulse.STONE_TAP)
@@ -1117,8 +1091,12 @@ class GameViewModel : ViewModel() {
         aiTableTradeDeferred?.cancel()
         goldPickDeferred?.cancel()
         pillageDeferred?.cancel()
+        barbarianDeckPickDeferred?.cancel()
+        barbarianDeckPickDeferred = null
         progressDiscardDeferred?.cancel()
         progressDiscardDeferred = null
+        opponentCardAlertDeferred?.cancel()
+        opponentCardAlertDeferred = null
         multiHumanWaitDeferred?.cancel()
         undoStack.clear()
         val s = _state.value
@@ -1143,6 +1121,7 @@ class GameViewModel : ViewModel() {
                 undoCount = 0,
                 lastUndoLabel = null,
                 progressCardReveal = null,
+                opponentCardAlert = null,
                 recentRolls = emptyList(),
                 rollCounts = emptyMap(),
                 rivalTradeStatus = RivalTradeStatus.Idle,
@@ -1156,21 +1135,13 @@ class GameViewModel : ViewModel() {
                 pendingHumanDiscards = emptyMap(),
                 pendingHumanGoldPicks = emptyMap(),
                 pendingHumanPillage = emptyMap(),
+                pendingBarbarianDeckPicks = emptyMap(),
                 pendingProgressCardDiscards = emptyMap(),
                 activeHumanTradeOffer = null,
                 playMode = when (it.playMode) {
                     PlayMode.LAN_CLIENT -> PlayMode.LAN_HOST
-                    PlayMode.ONLINE_CLIENT -> PlayMode.ONLINE_HOST
                     else -> it.playMode
-                },
-                onlineState = if (it.playMode.isOnline) {
-                    it.onlineState.copy(
-                        status = if (it.onlineState.isSignedIn) OnlineConnectionStatus.IDLE else OnlineConnectionStatus.SIGNED_OUT,
-                        activeRoomCode = null,
-                        activeRoom = null,
-                        statusNote = "You can rejoin your active match anytime below."
-                    )
-                } else it.onlineState
+                }
             )
         }
         refreshSavedSlots()
@@ -1190,8 +1161,12 @@ class GameViewModel : ViewModel() {
         aiTableTradeDeferred = null
         goldPickDeferred?.cancel()
         pillageDeferred?.cancel()
+        barbarianDeckPickDeferred?.cancel()
+        barbarianDeckPickDeferred = null
         progressDiscardDeferred?.cancel()
         progressDiscardDeferred = null
+        opponentCardAlertDeferred?.cancel()
+        opponentCardAlertDeferred = null
         multiHumanWaitDeferred?.cancel()
         undoStack.clear()
         val s = _state.value
@@ -1216,8 +1191,6 @@ class GameViewModel : ViewModel() {
                 PlayMode.PASS_AND_PLAY -> seat.isHuman
                 PlayMode.LAN_HOST -> i == 0 || (seat.isHuman && seat.peerId != null)
                 PlayMode.LAN_CLIENT -> seat.isHuman
-                PlayMode.ONLINE_HOST -> i == 0 || (seat.isHuman && !seat.peerId.isNullOrBlank())
-                PlayMode.ONLINE_CLIENT -> seat.isHuman
             }
             val finalName = when {
                 s.playMode == PlayMode.SOLO && i == 0 -> "You"
@@ -1268,8 +1241,6 @@ class GameViewModel : ViewModel() {
             PlayMode.SOLO -> 0
             PlayMode.LAN_HOST -> 0
             PlayMode.LAN_CLIENT -> s.lanState.localSeatId
-            PlayMode.ONLINE_HOST -> 0
-            PlayMode.ONLINE_CLIENT -> s.onlineState.localSeatId
             PlayMode.PASS_AND_PLAY -> if (firstIsHuman) firstPlayer else (players.firstOrNull { it.isHuman }?.id ?: 0)
         }
         val initialHandoff = if (s.playMode == PlayMode.PASS_AND_PLAY && firstIsHuman) {
@@ -1297,6 +1268,7 @@ class GameViewModel : ViewModel() {
                 pendingHumanDiscards = emptyMap(),
                 pendingHumanGoldPicks = emptyMap(),
                 pendingHumanPillage = emptyMap(),
+                pendingBarbarianDeckPicks = emptyMap(),
                 pendingProgressCardDiscards = emptyMap(),
                 activeHumanTradeOffer = null,
                 turnNumber = 1,
@@ -1307,7 +1279,7 @@ class GameViewModel : ViewModel() {
                 uiMode = if (firstIsHuman) UiMode.SETUP_SETTLEMENT else UiMode.IDLE,
                 roads = emptyMap(),
                 buildings = emptyMap(),
-                robberHex = matchBoard.desertHexId,
+                robberHex = if (matchBoard.expansionMode.hasCitiesAndKnights) -1 else matchBoard.desertHexId,
                 robberInFlight = false,
                 devDeck = if (matchBoard.expansionMode.hasCitiesAndKnights) emptyList() else CatanRulesEngine.createDevDeck(),
                 longestRoadOwner = null,
@@ -1333,6 +1305,7 @@ class GameViewModel : ViewModel() {
                 undoCount = 0,
                 lastUndoLabel = null,
                 progressCardReveal = null,
+                opponentCardAlert = null,
                 recentRolls = emptyList(),
                 rollCounts = emptyMap(),
                 rivalTradeStatus = RivalTradeStatus.Idle,
@@ -1347,6 +1320,7 @@ class GameViewModel : ViewModel() {
                 shipMovedThisTurn = false,
                 selectedMoveShipEdge = null,
                 barbarianPosition = 0,
+                firstBarbarianAttackResolved = !matchBoard.expansionMode.hasCitiesAndKnights,
                 lastEventDie = null,
                 lastRedDie = null,
                 knights = emptyMap(),
@@ -1369,7 +1343,7 @@ class GameViewModel : ViewModel() {
                 engineerFreeWallActive = false
             )
         }
-        if (!s.playMode.isLan && !s.playMode.isOnline) {
+        if (!s.playMode.isLan) {
             autoSaveNow()
         } else {
             broadcastLanMatchStateNow()
@@ -1571,6 +1545,111 @@ class GameViewModel : ViewModel() {
         SoundSynthesizer.sfxStoneButtonClick()
         emitHaptic(TactilePulse.STONE_TAP)
         _state.update { it.copy(progressCardReveal = null, activeModal = ActiveModal.ProgressCards) }
+    }
+
+    fun dismissOpponentCardAlert() {
+        SoundSynthesizer.sfxStoneButtonClick()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { it.copy(opponentCardAlert = null, robberVignetteActive = false) }
+        val deferred = opponentCardAlertDeferred
+        opponentCardAlertDeferred = null
+        deferred?.complete(Unit)
+    }
+
+    private suspend fun awaitOpponentCardAlert(
+        actorId: Int,
+        cardTitle: String,
+        cardGlyph: AncientGlyph,
+        cardDescription: String,
+        progressDeck: ProgressCardDeck? = null,
+        impactSummary: String,
+        lostResources: Map<ResourceType, Int> = emptyMap(),
+        lostCommodities: Map<CommodityType, Int> = emptyMap(),
+        gainedResources: Map<ResourceType, Int> = emptyMap(),
+        stolenProgressCard: ProgressCardType? = null,
+        boardImpactLabel: String? = null,
+        playImpactSound: Boolean = true
+    ) {
+        val s = _state.value
+        if (!s.isInGame || s.playMode.isRemoteClient) return
+        val actor = s.players.getOrNull(actorId) ?: return
+        if (actor.isHuman || isLocalHudPlayer(actorId, s)) return
+
+        pulseHudPlayer(actorId)
+        if (playImpactSound) {
+            SoundSynthesizer.sfxStolenBad()
+        }
+        emitHaptic(TactilePulse.REJECT)
+
+        val categoryLabel = progressDeck?.let { "${it.displayName.uppercase()} PROGRESS CARD" }
+            ?: "DEVELOPMENT CARD"
+        val alert = OpponentCardAlertState(
+            id = animIdCounter++,
+            actorId = actorId,
+            actorName = actor.name,
+            actorTokenColor = actor.tokenColor,
+            cardTitle = cardTitle,
+            cardCategoryLabel = categoryLabel,
+            cardGlyph = cardGlyph,
+            cardDescription = cardDescription,
+            progressDeck = progressDeck,
+            impactSummary = impactSummary,
+            lostResources = lostResources,
+            lostCommodities = lostCommodities,
+            gainedResources = gainedResources,
+            stolenProgressCard = stolenProgressCard,
+            boardImpactLabel = boardImpactLabel
+        )
+        opponentCardAlertDeferred?.cancel()
+        val deferred = CompletableDeferred<Unit>()
+        opponentCardAlertDeferred = deferred
+        _state.update {
+            it.copy(
+                opponentCardAlert = alert,
+                rollHarvestBanner = null,
+                robberVignetteActive = true
+            )
+        }
+        try {
+            deferred.await()
+        } finally {
+            if (opponentCardAlertDeferred === deferred) {
+                opponentCardAlertDeferred = null
+            }
+            _state.update { st ->
+                if (st.opponentCardAlert?.id == alert.id) {
+                    st.copy(opponentCardAlert = null, robberVignetteActive = false)
+                } else {
+                    st.copy(robberVignetteActive = false)
+                }
+            }
+        }
+    }
+
+    private fun diffLostResources(
+        before: Map<ResourceType, Int>,
+        after: Map<ResourceType, Int>
+    ): Map<ResourceType, Int> = buildMap {
+        ResourceType.entries.forEach { res ->
+            val diff = (before[res] ?: 0) - (after[res] ?: 0)
+            if (diff > 0) put(res, diff)
+        }
+    }
+
+    private fun diffLostCommodities(
+        before: Map<CommodityType, Int>,
+        after: Map<CommodityType, Int>
+    ): Map<CommodityType, Int> = buildMap {
+        CommodityType.entries.forEach { comm ->
+            val diff = (before[comm] ?: 0) - (after[comm] ?: 0)
+            if (diff > 0) put(comm, diff)
+        }
+    }
+
+    private fun knightTierName(strength: Int): String = when (strength) {
+        3 -> "Mighty"
+        2 -> "Strong"
+        else -> "Basic"
     }
 
     private fun spawnHudVpDelta(pid: Int, deltaVp: Int, label: String, glyph: AncientGlyph? = null) {
@@ -2133,7 +2212,7 @@ class GameViewModel : ViewModel() {
             if (firstIsHuman) {
                 val who = actorLabel(firstPlayPlayer)
                 addLog("Island settled! $who to roll — Roll Dice to begin.")
-                if (!s.playMode.isLan && !s.playMode.isOnline) autoSaveNow()
+                if (!s.playMode.isLan) autoSaveNow()
                 triggerPassAndPlayHandoffIfNeeded(
                     targetPid = firstPlayPlayer,
                     reason = "Match Begins: ${s.players[firstPlayPlayer].name}'s Turn",
@@ -2141,7 +2220,7 @@ class GameViewModel : ViewModel() {
                 )
             } else {
                 addLog("Island settled! ${s.players[firstPlayPlayer].name} rolls first.")
-                if (!s.playMode.isLan && !s.playMode.isOnline) autoSaveNow()
+                if (!s.playMode.isLan) autoSaveNow()
                 runAITurn()
             }
             return
@@ -2157,7 +2236,7 @@ class GameViewModel : ViewModel() {
                 uiMode = if (nextIsHuman) UiMode.SETUP_SETTLEMENT else UiMode.IDLE
             )
         }
-        if (!s.playMode.isLan && !s.playMode.isOnline) autoSaveNow()
+        if (!s.playMode.isLan) autoSaveNow()
         if (nextIsHuman) {
             val roundNum = if (nextIdx < s.players.size) 1 else 2
             val pieceWord = if (roundNum == 2 && s.board.expansionMode.hasCitiesAndKnights) "City" else "Settlement"
@@ -2283,22 +2362,53 @@ class GameViewModel : ViewModel() {
             UiMode.MOVE_KNIGHT_DEST -> {
                 val fromVid = s.selectedKnightVertex ?: return
                 val knight = s.knights[fromVid] ?: return
-                val valid = ExpansionRulesEngine.getValidKnightMoveVertices(fromVid, pid, knight.strength, s.board, s.buildings, s.roads, s.knights)
+                if (!knight.canPerformAction(s.turnNumber)) return
+                val valid = ExpansionRulesEngine.getValidKnightMoveVertices(
+                    fromVid = fromVid,
+                    pid = pid,
+                    strength = knight.strength,
+                    board = s.board,
+                    buildings = s.buildings,
+                    roads = s.roads,
+                    knights = s.knights,
+                    ships = s.ships
+                )
                 if (!valid.contains(vid)) return
                 recordUndoAction(s = s, actionLabel = "Move Knight", restoreUiMode = UiMode.IDLE)
                 val displaced = s.knights[vid]
+                var retreatedTo: Int? = null
                 _state.update { st ->
                     val mutableKnights = st.knights.toMutableMap()
                     mutableKnights.remove(fromVid)
                     mutableKnights[vid] = knight.copy(isActive = false, actedTurn = st.turnNumber)
+                    if (displaced != null) {
+                        val retreatSpots = ExpansionRulesEngine.getValidKnightRetreatVertices(
+                            fromVid = vid,
+                            ownerId = displaced.owner,
+                            board = st.board,
+                            buildings = st.buildings,
+                            roads = st.roads,
+                            ships = st.ships,
+                            knights = mutableKnights
+                        )
+                        val spot = retreatSpots.firstOrNull()
+                        if (spot != null) {
+                            retreatedTo = spot
+                            mutableKnights[spot] = displaced
+                        }
+                    }
                     st.copy(knights = mutableKnights, selectedKnightVertex = null, uiMode = UiMode.IDLE)
                 }
                 spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_DROP, vertexId = vid, ownerId = pid, durationMs = 290)
+                retreatedTo?.let { rVid ->
+                    spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_DROP, vertexId = rVid, ownerId = displaced!!.owner, durationMs = 290)
+                }
                 SoundSynthesizer.sfxKnightAction()
                 if (isLocal) emitHaptic(TactilePulse.BRONZE_CONFIRM)
                 if (displaced != null) {
                     val oppName = s.players[displaced.owner].name
-                    addLog("$who's ${knight.tierName} Knight displaced $oppName's ${displaced.tierName} Knight!", AncientGlyph.HELMET)
+                    val suffix = if (retreatedTo != null) " (forced to retreat)" else " (removed to supply)"
+                    addLog("$who's ${knight.tierName} Knight displaced $oppName's ${displaced.tierName} Knight$suffix!", AncientGlyph.HELMET)
                 } else {
                     addLog("$who marched a ${knight.tierName} Knight along roads.", AncientGlyph.HELMET)
                 }
@@ -2336,12 +2446,29 @@ class GameViewModel : ViewModel() {
                 if (!valid.contains(vid)) return
                 val target = s.knights[vid] ?: return
                 recordUndoAction(s = s, actionLabel = "Intrigue", restoreUiMode = UiMode.INTRIGUE_REMOVE_KNIGHT)
+                var retreatedTo: Int? = null
                 _state.update { st ->
-                    st.copy(knights = st.knights - vid, uiMode = UiMode.IDLE)
+                    val updated = (st.knights - vid).toMutableMap()
+                    val retreatSpots = ExpansionRulesEngine.getValidKnightRetreatVertices(
+                        fromVid = vid,
+                        ownerId = target.owner,
+                        board = st.board,
+                        buildings = st.buildings,
+                        roads = st.roads,
+                        ships = st.ships,
+                        knights = updated
+                    )
+                    val spot = retreatSpots.firstOrNull()
+                    if (spot != null) {
+                        retreatedTo = spot
+                        updated[spot] = target
+                    }
+                    st.copy(knights = updated, uiMode = UiMode.IDLE)
                 }
                 SoundSynthesizer.sfxKnightAction()
                 if (isLocal) emitHaptic(TactilePulse.BRONZE_CONFIRM)
-                addLog("Intrigue displaced ${s.players[target.owner].name}'s ${target.tierName} Knight!", AncientGlyph.SWORD)
+                val suffix = if (retreatedTo != null) " (forced to retreat)" else " (removed to supply)"
+                addLog("Intrigue displaced ${s.players[target.owner].name}'s ${target.tierName} Knight$suffix!", AncientGlyph.SWORD)
                 updateAwardsAndCheckState()
             }
             UiMode.DESERTER_PICK_KNIGHT -> {
@@ -2351,16 +2478,23 @@ class GameViewModel : ViewModel() {
                 recordUndoAction(s = s, actionLabel = "Deserter", restoreUiMode = UiMode.DESERTER_PICK_KNIGHT)
                 val oppName = s.players[target.owner].name
                 val afterRemove = s.knights - vid
-                val spawnSpot = ExpansionRulesEngine.getValidKnightPlacementVertices(pid, s.board, s.buildings, s.roads, s.ships, afterRemove)
-                    .firstOrNull()
+                val availableTier = ExpansionRulesEngine.pickAvailableKnightTier(pid, target.strength, afterRemove)
+                val spawnSpot = if (availableTier != null) {
+                    ExpansionRulesEngine.getOpenConnectedKnightVertices(
+                        pid, s.board, s.buildings, s.roads, s.ships, afterRemove
+                    ).firstOrNull()
+                } else null
                 _state.update { st ->
                     val updated = afterRemove.toMutableMap()
-                    if (spawnSpot != null) {
+                    if (spawnSpot != null && availableTier != null) {
                         updated[spawnSpot] = KnightPiece(
                             owner = pid,
-                            strength = target.strength,
+                            strength = availableTier,
                             isActive = target.isActive,
-                            builtTurn = st.turnNumber
+                            builtTurn = st.turnNumber,
+                            actedTurn = -1,
+                            activatedTurn = -1,
+                            promotedTurn = -1
                         )
                     }
                     st.copy(knights = updated, uiMode = UiMode.IDLE)
@@ -2787,12 +2921,13 @@ class GameViewModel : ViewModel() {
             delay(stepDelay)
         }
 
+        val curState = _state.value
         val eventSuffix = if (eventDie != null) " • RED $d2 • ${eventDie.displayName.uppercase()}" else ""
         val resultLabel = when {
+            sum == 7 && curState.isRobberLockedOut -> "7 — DISCARD ONLY (ROBBER LOCKED)$eventSuffix"
             sum == 7 -> "7 — ROBBER STRIKES$eventSuffix"
             else -> "ROLLED $sum$eventSuffix"
         }
-        val curState = _state.value
         val localPlayer = curState.players.getOrNull(curState.localSeatId)
         val cityGateMatchNote = if (eventDie?.track != null && localPlayer != null) {
             val track = eventDie.track
@@ -3152,7 +3287,7 @@ class GameViewModel : ViewModel() {
             SoundSynthesizer.sfxTurnEnd()
             if (isLocal) emitHaptic(TactilePulse.STONE_TAP)
             advanceToNextTurn()
-        } else if (!s.playMode.isLan && !s.playMode.isOnline) {
+        } else if (!s.playMode.isLan) {
             autoSaveNow()
         }
     }
@@ -3175,6 +3310,7 @@ class GameViewModel : ViewModel() {
             val raidVpReveals = mutableListOf<Triple<Int, String, ProgressCardType>>()
             val raidOffTurnOverflows = linkedMapOf<Int, ProgressCardType>()
             val activePlayerId = _state.value.currentPlayer
+            var localHumanRewardCard: ProgressCardType? = null
 
             val reportSummary = if (topPlayers.size == 1) {
                 val heroId = topPlayers.first()
@@ -3193,15 +3329,69 @@ class GameViewModel : ViewModel() {
                 "Knights ($knightStrength) repelled the Barbarians ($barbStrength)! $heroName earns +1 Defender of Catan VP."
             } else if (topPlayers.size > 1) {
                 val names = topPlayers.map { s.players[it].name }.joinToString(" & ")
-                _state.update { st ->
-                    val decks = st.progressDecks.toMutableMap()
-                    val updated = st.players.toMutableList()
-                    for (tid in topPlayers) {
-                        val deckChoice = decks.entries.firstOrNull { it.value.isNotEmpty() }
-                        if (deckChoice != null) {
-                            val list = deckChoice.value.toMutableList()
+                val rollerAtStart = _state.value.currentPlayer
+                val drawNotes = mutableListOf<String>()
+                var anyDeckEmptyBlock = false
+
+                for (tid in topPlayers) {
+                    val currentSt = _state.value
+                    val availableDecks = ProgressCardDeck.entries.filter { (currentSt.progressDecks[it]?.isNotEmpty() == true) }
+                    if (availableDecks.isEmpty()) {
+                        anyDeckEmptyBlock = true
+                        continue
+                    }
+                    val defender = currentSt.players[tid]
+                    val chosenDeck = if (defender.isHuman) {
+                        val deferred = CompletableDeferred<ProgressCardDeck>()
+                        barbarianDeckPickDeferred = deferred
+                        val pickerModal = ActiveModal.BarbarianRewardDeckPicker(
+                            knightStrength = knightStrength,
+                            barbarianStrength = barbStrength,
+                            tiedDefenderNames = names
+                        )
+                        if (currentSt.playMode == PlayMode.PASS_AND_PLAY) {
+                            triggerPassAndPlayHandoffIfNeeded(
+                                targetPid = tid,
+                                reason = "Barbarian Defense Reward: ${defender.name}",
+                                subtitle = "Tied top defender — choose a Progress Card deck"
+                            )
+                        }
+                        _state.update { st ->
+                            val showModalNow = isLocalHudPlayer(tid, st)
+                            st.copy(
+                                pendingBarbarianDeckPicks = st.pendingBarbarianDeckPicks + (tid to pickerModal),
+                                activeModal = if (showModalNow) pickerModal else st.activeModal
+                            )
+                        }
+                        deferred.await()
+                    } else {
+                        // AI picks its highest-improved track deck if non-empty, otherwise largest deck
+                        availableDecks.maxByOrNull { deck ->
+                            val track = when (deck) {
+                                ProgressCardDeck.TRADE -> CityImprovementTrack.TRADE
+                                ProgressCardDeck.POLITICS -> CityImprovementTrack.POLITICS
+                                ProgressCardDeck.SCIENCE -> CityImprovementTrack.SCIENCE
+                            }
+                            (defender.cityImprovements[track] ?: 0) * 100 + (currentSt.progressDecks[deck]?.size ?: 0)
+                        } ?: availableDecks.first()
+                    }
+
+                    var drawnCard: ProgressCardType? = null
+                    _state.update { st ->
+                        val decks = st.progressDecks.toMutableMap()
+                        val effectiveDeck = if ((decks[chosenDeck]?.isNotEmpty() == true)) {
+                            chosenDeck
+                        } else {
+                            ProgressCardDeck.entries.firstOrNull { decks[it]?.isNotEmpty() == true }
+                        }
+                        if (effectiveDeck == null) {
+                            st
+                        } else {
+                            val list = decks[effectiveDeck].orEmpty().toMutableList()
                             val card = list.removeAt(list.lastIndex)
-                            decks[deckChoice.key] = list
+                            drawnCard = card
+                            decks[effectiveDeck] = list
+                            val updated = st.players.toMutableList()
                             val targetP = updated[tid]
                             if (card.isVictoryPoint) {
                                 raidVpReveals.add(Triple(tid, targetP.name, card))
@@ -3213,11 +3403,42 @@ class GameViewModel : ViewModel() {
                                 }
                                 updated[tid] = targetP.copy(progressCards = nextHand)
                             }
+                            st.copy(players = updated, progressDecks = decks)
                         }
                     }
-                    st.copy(players = updated, progressDecks = decks)
+
+                    val card = drawnCard
+                    if (card != null) {
+                        val isLocalDef = isLocalHudPlayer(tid, _state.value)
+                        SoundSynthesizer.sfxDevCard(hushed = !isLocalDef)
+                        if (isLocalDef && !card.isVictoryPoint && tid !in raidOffTurnOverflows) {
+                            localHumanRewardCard = card
+                        }
+                        val note = when {
+                            card.isVictoryPoint -> "${defender.name}: ${card.displayName} (+1 VP)"
+                            isLocalDef -> "${defender.name}: ${card.displayName} (${card.deck.displayName})"
+                            else -> "${defender.name}: 1 ${card.deck.displayName} card"
+                        }
+                        drawNotes.add(note)
+                    }
                 }
-                "Knights ($knightStrength) repelled the Barbarians ($barbStrength)! Tied top defenders ($names) each draw a Progress Card."
+
+                if (_state.value.playMode == PlayMode.PASS_AND_PLAY && _state.value.players.getOrNull(rollerAtStart)?.isHuman == true) {
+                    triggerPassAndPlayHandoffIfNeeded(
+                        targetPid = rollerAtStart,
+                        reason = "Return to ${_state.value.players[rollerAtStart].name}",
+                        subtitle = "Continue your turn"
+                    )
+                }
+
+                when {
+                    drawNotes.isNotEmpty() ->
+                        "Knights ($knightStrength) repelled the Barbarians ($barbStrength)! Tied top defenders ($names) drew: ${drawNotes.joinToString("; ")}."
+                    anyDeckEmptyBlock ->
+                        "Knights ($knightStrength) repelled the Barbarians ($barbStrength)! Tied top defenders ($names) could not draw because all Progress Decks were empty."
+                    else ->
+                        "Knights ($knightStrength) repelled the Barbarians ($barbStrength)! Tied top defenders ($names) each draw a Progress Card."
+                }
             } else {
                 "Barbarians arrived with no cities to raid."
             }
@@ -3231,8 +3452,27 @@ class GameViewModel : ViewModel() {
             if (raidOffTurnOverflows.isNotEmpty()) {
                 resolveOffTurnProgressCardOverflows(raidOffTurnOverflows)
             }
-            _state.update {
-                it.copy(
+            _state.update { st ->
+                val revealState = localHumanRewardCard?.let { card ->
+                    val eventFace = when (card.deck) {
+                        ProgressCardDeck.TRADE -> EventDieFace.TRADE_GATE
+                        ProgressCardDeck.POLITICS -> EventDieFace.POLITICS_GATE
+                        ProgressCardDeck.SCIENCE -> EventDieFace.SCIENCE_GATE
+                    }
+                    ProgressCardRevealState(
+                        id = animIdCounter++,
+                        card = card,
+                        eventDie = eventFace,
+                        redDie = 0,
+                        playerTrackLevel = 0,
+                        rollerName = st.players.getOrNull(st.currentPlayer)?.name ?: "",
+                        rolledByLocal = st.currentPlayer == st.localSeatId,
+                        customHeaderLabel = "BARBARIAN DEFENSE REWARD",
+                        customTriggerLabel = "Tied Top Defender — ${card.deck.displayName} Deck"
+                    )
+                } ?: st.progressCardReveal
+                st.copy(
+                    progressCardReveal = revealState,
                     activeModal = ActiveModal.BarbarianReport(
                         title = "Barbarians Repelled!",
                         summary = reportSummary,
@@ -3335,9 +3575,20 @@ class GameViewModel : ViewModel() {
     }
 
     private fun deactivateAllKnightsAndResetBarbarians() {
+        var unlockedRobber = false
         _state.update { st ->
             val deactivated = st.knights.mapValues { (_, k) -> k.copy(isActive = false) }
-            st.copy(knights = deactivated, barbarianPosition = 0)
+            val unlockingNow = st.board.expansionMode.hasCitiesAndKnights && !st.firstBarbarianAttackResolved
+            if (unlockingNow) unlockedRobber = true
+            st.copy(
+                knights = deactivated,
+                barbarianPosition = 0,
+                firstBarbarianAttackResolved = true,
+                robberHex = if (unlockingNow) st.board.desertHexId else st.robberHex
+            )
+        }
+        if (unlockedRobber) {
+            addLog("First Barbarian attack resolved — the Robber enters the Desert and is now active!", AncientGlyph.ROBBER)
         }
     }
 
@@ -3368,7 +3619,81 @@ class GameViewModel : ViewModel() {
             downgradePillagedCity(actorPid, cityVertexId)
             deactivateAllKnightsAndResetBarbarians()
             addLog("Barbarians pillaged ${actorLabel(actorPid)}'s City.", AncientGlyph.BARBARIAN)
-            if (!s.playMode.isLan && !s.playMode.isOnline) autoSaveNow()
+            if (!s.playMode.isLan) autoSaveNow()
+        }
+    }
+
+    fun confirmBarbarianRewardDeck(deck: ProgressCardDeck) {
+        val s = _state.value
+        if (s.playMode.isRemoteClient) {
+            sendRemoteClientAction("PICK_BARBARIAN_DECK", mapOf("deck" to deck.name))
+            return
+        }
+        val actorPid = currentActorSeat(s)
+        val hasPending = s.pendingBarbarianDeckPicks.containsKey(actorPid) ||
+            s.activeModal is ActiveModal.BarbarianRewardDeckPicker
+        if (!hasPending) return
+        if (s.progressDecks[deck].isNullOrEmpty()) return
+
+        SoundSynthesizer.sfxBronzeLatch()
+        if (isLocalHudPlayer(actorPid, s)) emitHaptic(TactilePulse.BRONZE_CONFIRM)
+        _state.update { st ->
+            st.copy(
+                pendingBarbarianDeckPicks = st.pendingBarbarianDeckPicks - actorPid,
+                activeModal = if (isLocalHudPlayer(actorPid, st)) null else st.activeModal
+            )
+        }
+        val deferred = barbarianDeckPickDeferred
+        barbarianDeckPickDeferred = null
+        if (deferred != null) {
+            deferred.complete(deck)
+        } else {
+            // Resumed from local save where coroutine deferred was lost — draw directly
+            var drawnCard: ProgressCardType? = null
+            _state.update { st ->
+                val decks = st.progressDecks.toMutableMap()
+                val list = decks[deck].orEmpty().toMutableList()
+                if (list.isEmpty()) return@update st
+                val card = list.removeAt(list.lastIndex)
+                drawnCard = card
+                decks[deck] = list
+                val updated = st.players.toMutableList()
+                val targetP = updated[actorPid]
+                if (card.isVictoryPoint) {
+                    updated[actorPid] = targetP.copy(revealedVpProgressCards = targetP.revealedVpProgressCards + card)
+                } else {
+                    updated[actorPid] = targetP.copy(progressCards = targetP.progressCards + card)
+                }
+                val reveal = if (isLocalHudPlayer(actorPid, st) && !card.isVictoryPoint) {
+                    val eventFace = when (card.deck) {
+                        ProgressCardDeck.TRADE -> EventDieFace.TRADE_GATE
+                        ProgressCardDeck.POLITICS -> EventDieFace.POLITICS_GATE
+                        ProgressCardDeck.SCIENCE -> EventDieFace.SCIENCE_GATE
+                    }
+                    ProgressCardRevealState(
+                        id = animIdCounter++,
+                        card = card,
+                        eventDie = eventFace,
+                        redDie = 0,
+                        playerTrackLevel = 0,
+                        rollerName = st.players.getOrNull(st.currentPlayer)?.name ?: "",
+                        rolledByLocal = st.currentPlayer == st.localSeatId,
+                        customHeaderLabel = "BARBARIAN DEFENSE REWARD",
+                        customTriggerLabel = "Tied Top Defender — ${card.deck.displayName} Deck"
+                    )
+                } else st.progressCardReveal
+                st.copy(players = updated, progressDecks = decks, progressCardReveal = reveal)
+            }
+            drawnCard?.let { card ->
+                SoundSynthesizer.sfxDevCard(hushed = !isLocalHudPlayer(actorPid, _state.value))
+                if (card.isVictoryPoint) {
+                    spawnHudVpDelta(actorPid, +1, "+1 VP", card.glyph)
+                    addLog("${actorLabel(actorPid)} drew ${card.displayName} (+1 VP) for defending Catan!", card.glyph)
+                } else {
+                    addLog("${actorLabel(actorPid)} drew a ${card.deck.displayName} Progress Card for defending Catan.", card.glyph)
+                }
+            }
+            if (!s.playMode.isLan) autoSaveNow()
         }
     }
 
@@ -3401,7 +3726,7 @@ class GameViewModel : ViewModel() {
         val playersWhoProduced = mutableSetOf<Int>()
 
         matching.forEach { h ->
-            if (h.id == s.robberHex) {
+            if (s.robberHex >= 0 && h.id == s.robberHex) {
                 blockedIds.add(h.id)
                 return@forEach
             }
@@ -3779,7 +4104,7 @@ class GameViewModel : ViewModel() {
             val deferred = goldPickDeferred
             goldPickDeferred = null
             deferred?.complete(Unit)
-            if (!s.playMode.isLan && !s.playMode.isOnline) autoSaveNow()
+            if (!s.playMode.isLan) autoSaveNow()
         }
     }
 
@@ -3874,6 +4199,13 @@ class GameViewModel : ViewModel() {
         }
 
         val sNow = _state.value
+        if (sNow.isRobberLockedOut) {
+            addLog(
+                "A 7 was rolled before the first Barbarian attack — hand-limit discards resolved, and the Robber stays off the island!",
+                AncientGlyph.BARBARIAN
+            )
+            return
+        }
         val moveMode = if (sNow.board.expansionMode.hasSeafarers) UiMode.MOVE_ROBBER_OR_PIRATE else UiMode.MOVE_ROBBER
         val rollerIsHuman = sNow.players.getOrNull(rollerId)?.isHuman == true
         if (rollerIsHuman) {
@@ -3978,7 +4310,15 @@ class GameViewModel : ViewModel() {
                 deferred.complete(Unit)
             } else {
                 val curr = _state.value
-                if (curr.players.getOrNull(curr.currentPlayer)?.isHuman == true) {
+                if (curr.isRobberLockedOut) {
+                    addLog(
+                        "Hand-limit discards resolved. The Robber remains off the island until after the first Barbarian attack.",
+                        AncientGlyph.BARBARIAN
+                    )
+                    if (curr.players.getOrNull(curr.currentPlayer)?.isHuman != true) {
+                        runAITurn()
+                    }
+                } else if (curr.players.getOrNull(curr.currentPlayer)?.isHuman == true) {
                     val moveMode = if (curr.board.expansionMode.hasSeafarers) UiMode.MOVE_ROBBER_OR_PIRATE else UiMode.MOVE_ROBBER
                     _state.update { it.copy(uiMode = moveMode) }
                     addLog("${actorLabel(curr.currentPlayer)} rolled a 7! Tap a hex to move the Robber.")
@@ -3986,7 +4326,7 @@ class GameViewModel : ViewModel() {
                     runAITurn()
                 }
             }
-            if (!s.playMode.isLan && !s.playMode.isOnline) autoSaveNow()
+            if (!s.playMode.isLan) autoSaveNow()
         }
     }
 
@@ -4150,7 +4490,7 @@ class GameViewModel : ViewModel() {
                 viewModelScope.launch {
                     performSteal(actorPid, victimId)
                     _state.update { it.copy(uiMode = UiMode.IDLE) }
-                    if (!s.playMode.isLan && !s.playMode.isOnline) autoSaveNow()
+                    if (!s.playMode.isLan) autoSaveNow()
                 }
             } catch (_: IllegalStateException) {
                 _state.update { it.copy(uiMode = UiMode.IDLE) }
@@ -4160,8 +4500,8 @@ class GameViewModel : ViewModel() {
 
     private suspend fun animateRobberMove(fromHexId: Int, toHexId: Int) {
         val s = _state.value
-        val fromH = s.board.hexes[fromHexId]
-        val toH = s.board.hexes[toHexId]
+        val toH = s.board.hexes.getOrNull(toHexId) ?: return
+        val fromH = s.board.hexes.getOrNull(fromHexId) ?: s.board.hexes.getOrNull(s.board.desertHexId) ?: toH
         val fx = if (fromH.number != null) fromH.cx + 22f else fromH.cx
         val fy = if (fromH.number != null) fromH.cy - 18f else fromH.cy - 2f
         val tx = if (toH.number != null) toH.cx + 22f else toH.cx
@@ -4320,13 +4660,15 @@ class GameViewModel : ViewModel() {
     // =========================================================================
     fun negotiateTableTradeWithAi(
         giveMap: Map<ResourceType, Int>,
-        getMap: Map<ResourceType, Int>
+        getMap: Map<ResourceType, Int>,
+        giveCommMap: Map<CommodityType, Int> = emptyMap(),
+        getCommMap: Map<CommodityType, Int> = emptyMap()
     ) {
         val s = _state.value
         val pid = currentActorSeat(s)
         val human = s.players.getOrNull(pid) ?: return
         if (human.totalCards == 0) {
-            _state.update { it.copy(tradeFeedbackMsg = "You hold no resource cards to offer the table.") }
+            _state.update { it.copy(tradeFeedbackMsg = "You hold no resource or commodity cards to offer the table.") }
             return
         }
 
@@ -4348,7 +4690,10 @@ class GameViewModel : ViewModel() {
             metropolises = s.metropolises,
             merchant = s.merchant,
             barbarianPosition = s.barbarianPosition,
-            devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty()
+            devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty(),
+            playerGivesComm = giveCommMap,
+            playerRequestsComm = getCommMap,
+            proposerId = pid
         )
         _state.update {
             it.copy(
@@ -4366,14 +4711,20 @@ class GameViewModel : ViewModel() {
 
     fun acceptRivalTradeProposal(proposal: RivalTradeProposal) {
         val s = _state.value
+        val activeGives = proposal.playerGives.filterValues { it > 0 }
+        val activeGets = proposal.playerReceives.filterValues { it > 0 }
+        val activeGivesComm = proposal.playerGivesComm.filterValues { it > 0 }
+        val activeGetsComm = proposal.playerReceivesComm.filterValues { it > 0 }
         if (s.playMode.isRemoteClient) {
             if (!s.isLocalPlayersTurn) return
             sendRemoteClientAction(
                 "AI_DIRECT_TRADE",
                 mapOf(
                     "rivalId" to proposal.rivalId,
-                    "give" to proposal.playerGives.entries.associate { it.key.name to it.value },
-                    "get" to proposal.playerReceives.entries.associate { it.key.name to it.value }
+                    "give" to activeGives.entries.associate { it.key.name to it.value },
+                    "get" to activeGets.entries.associate { it.key.name to it.value },
+                    "giveComm" to activeGivesComm.entries.associate { it.key.name to it.value },
+                    "getComm" to activeGetsComm.entries.associate { it.key.name to it.value }
                 )
             )
             _state.update { it.copy(activeModal = null, rivalTradeStatus = RivalTradeStatus.Idle) }
@@ -4383,11 +4734,11 @@ class GameViewModel : ViewModel() {
         val pid = s.currentPlayer
         val human = s.players.getOrNull(pid) ?: return
         val rival = s.players.getOrNull(proposal.rivalId) ?: return
-        val activeGives = proposal.playerGives.filterValues { it > 0 }
-        val activeGets = proposal.playerReceives.filterValues { it > 0 }
-        if (activeGives.isEmpty() || activeGets.isEmpty()) return
-        if (!CatanRulesEngine.canAfford(human, activeGives)) return
-        if (!CatanRulesEngine.canAfford(rival, activeGets)) return
+        if ((activeGives.isEmpty() && activeGivesComm.isEmpty()) ||
+            (activeGets.isEmpty() && activeGetsComm.isEmpty())
+        ) return
+        if (!CatanRulesEngine.canAffordBundle(human, activeGives, activeGivesComm)) return
+        if (!CatanRulesEngine.canAffordBundle(rival, activeGets, activeGetsComm)) return
 
         recordUndoAction(s = s, actionLabel = "Trade", restoreUiMode = UiMode.IDLE)
         val isLocal = isLocalHudPlayer(pid, s)
@@ -4396,6 +4747,8 @@ class GameViewModel : ViewModel() {
             val ai = st.players[rival.id]
             val hRes = h.res.toMutableMap()
             val aiRes = ai.res.toMutableMap()
+            val hComm = h.commodities.toMutableMap()
+            val aiComm = ai.commodities.toMutableMap()
 
             activeGives.forEach { (r, qty) ->
                 hRes[r] = ((hRes[r] ?: 0) - qty).coerceAtLeast(0)
@@ -4405,10 +4758,18 @@ class GameViewModel : ViewModel() {
                 hRes[r] = (hRes[r] ?: 0) + qty
                 aiRes[r] = ((aiRes[r] ?: 0) - qty).coerceAtLeast(0)
             }
+            activeGivesComm.forEach { (c, qty) ->
+                hComm[c] = ((hComm[c] ?: 0) - qty).coerceAtLeast(0)
+                aiComm[c] = (aiComm[c] ?: 0) + qty
+            }
+            activeGetsComm.forEach { (c, qty) ->
+                hComm[c] = (hComm[c] ?: 0) + qty
+                aiComm[c] = ((aiComm[c] ?: 0) - qty).coerceAtLeast(0)
+            }
 
             val newPlayers = st.players.toMutableList().apply {
-                set(pid, h.copy(res = hRes))
-                set(rival.id, ai.copy(res = aiRes))
+                set(pid, h.copy(res = hRes, commodities = hComm))
+                set(rival.id, ai.copy(res = aiRes, commodities = aiComm))
             }
             st.copy(
                 players = newPlayers,
@@ -4422,9 +4783,11 @@ class GameViewModel : ViewModel() {
             emitHaptic(TactilePulse.BRONZE_CONFIRM)
             activeGives.forEach { (r, qty) -> spawnCardDelta(r, -qty) }
             activeGets.forEach { (r, qty) -> spawnCardDelta(r, qty) }
+            activeGivesComm.forEach { (c, qty) -> spawnCommodityDelta(c, -qty) }
+            activeGetsComm.forEach { (c, qty) -> spawnCommodityDelta(c, qty) }
         }
-        val giveSummary = CatanRulesEngine.formatResourceBundle(activeGives)
-        val getSummary = CatanRulesEngine.formatResourceBundle(activeGets)
+        val giveSummary = CatanRulesEngine.formatTradeBundle(activeGives, activeGivesComm)
+        val getSummary = CatanRulesEngine.formatTradeBundle(activeGets, activeGetsComm)
         addLog("Table trade sealed with ${rival.name}: ${actorLabel(pid)} gave $giveSummary <-> received $getSummary!", AncientGlyph.PLAYER_TRADE)
         pulseHudPlayer(rival.id)
     }
@@ -4436,8 +4799,10 @@ class GameViewModel : ViewModel() {
         val proposer = s.players.getOrNull(broadcast.proposerId) ?: return
         val humanGives = broadcast.proposerRequests.filterValues { it > 0 }
         val humanReceives = broadcast.proposerOffers.filterValues { it > 0 }
-        if (!CatanRulesEngine.canAfford(human, humanGives)) return
-        if (!CatanRulesEngine.canAfford(proposer, humanReceives)) return
+        val humanGivesComm = broadcast.proposerRequestsComm.filterValues { it > 0 }
+        val humanReceivesComm = broadcast.proposerOffersComm.filterValues { it > 0 }
+        if (!CatanRulesEngine.canAffordBundle(human, humanGives, humanGivesComm)) return
+        if (!CatanRulesEngine.canAffordBundle(proposer, humanReceives, humanReceivesComm)) return
 
         clearUndoHistory()
         _state.update { st ->
@@ -4445,6 +4810,8 @@ class GameViewModel : ViewModel() {
             val ai = st.players[proposer.id]
             val hRes = h.res.toMutableMap()
             val aiRes = ai.res.toMutableMap()
+            val hComm = h.commodities.toMutableMap()
+            val aiComm = ai.commodities.toMutableMap()
 
             humanGives.forEach { (r, qty) ->
                 hRes[r] = ((hRes[r] ?: 0) - qty).coerceAtLeast(0)
@@ -4454,10 +4821,18 @@ class GameViewModel : ViewModel() {
                 hRes[r] = (hRes[r] ?: 0) + qty
                 aiRes[r] = ((aiRes[r] ?: 0) - qty).coerceAtLeast(0)
             }
+            humanGivesComm.forEach { (c, qty) ->
+                hComm[c] = ((hComm[c] ?: 0) - qty).coerceAtLeast(0)
+                aiComm[c] = (aiComm[c] ?: 0) + qty
+            }
+            humanReceivesComm.forEach { (c, qty) ->
+                hComm[c] = (hComm[c] ?: 0) + qty
+                aiComm[c] = ((aiComm[c] ?: 0) - qty).coerceAtLeast(0)
+            }
 
             val newPlayers = st.players.toMutableList().apply {
-                set(pid, h.copy(res = hRes))
-                set(proposer.id, ai.copy(res = aiRes))
+                set(pid, h.copy(res = hRes, commodities = hComm))
+                set(proposer.id, ai.copy(res = aiRes, commodities = aiComm))
             }
             st.copy(
                 players = newPlayers,
@@ -4469,11 +4844,13 @@ class GameViewModel : ViewModel() {
         }
         SoundSynthesizer.sfxTradeComplete()
         emitHaptic(TactilePulse.BRONZE_CONFIRM)
-        val giveSummary = CatanRulesEngine.formatResourceBundle(humanGives)
-        val getSummary = CatanRulesEngine.formatResourceBundle(humanReceives)
+        val giveSummary = CatanRulesEngine.formatTradeBundle(humanGives, humanGivesComm)
+        val getSummary = CatanRulesEngine.formatTradeBundle(humanReceives, humanReceivesComm)
         addLog("${actorLabel(pid)} accepted ${proposer.name}'s table offer ($giveSummary <-> $getSummary)!", AncientGlyph.PLAYER_TRADE)
         humanGives.forEach { (r, qty) -> spawnCardDelta(r, -qty) }
         humanReceives.forEach { (r, qty) -> spawnCardDelta(r, qty) }
+        humanGivesComm.forEach { (c, qty) -> spawnCommodityDelta(c, -qty) }
+        humanReceivesComm.forEach { (c, qty) -> spawnCommodityDelta(c, qty) }
         pulseHudPlayer(proposer.id)
 
         aiTableTradeDeferred?.complete(HumanTableTradeDecision.AcceptExact)
@@ -4483,7 +4860,9 @@ class GameViewModel : ViewModel() {
     fun sendCounterOfferToRival(
         rivalId: Int,
         giveMap: Map<ResourceType, Int>,
-        getMap: Map<ResourceType, Int>
+        getMap: Map<ResourceType, Int>,
+        giveCommMap: Map<CommodityType, Int> = emptyMap(),
+        getCommMap: Map<CommodityType, Int> = emptyMap()
     ) {
         val s = _state.value
         val pid = currentActorSeat(s)
@@ -4491,10 +4870,15 @@ class GameViewModel : ViewModel() {
         val rival = s.players.getOrNull(rivalId) ?: return
         val activeGives = giveMap.filterValues { it > 0 }
         val activeGets = getMap.filterValues { it > 0 }
+        val activeGivesComm = if (s.board.expansionMode.hasCitiesAndKnights) giveCommMap.filterValues { it > 0 } else emptyMap()
+        val activeGetsComm = if (s.board.expansionMode.hasCitiesAndKnights) getCommMap.filterValues { it > 0 } else emptyMap()
 
-        if (activeGives.isEmpty() || activeGets.isEmpty()) return
+        if ((activeGives.isEmpty() && activeGivesComm.isEmpty()) ||
+            (activeGets.isEmpty() && activeGetsComm.isEmpty())
+        ) return
         if (activeGives.keys.intersect(activeGets.keys).isNotEmpty()) return
-        if (!CatanRulesEngine.canAfford(human, activeGives)) {
+        if (activeGivesComm.keys.intersect(activeGetsComm.keys).isNotEmpty()) return
+        if (!CatanRulesEngine.canAffordBundle(human, activeGives, activeGivesComm)) {
             _state.update { it.copy(tradeFeedbackMsg = "You do not hold those cards to offer.") }
             return
         }
@@ -4518,11 +4902,14 @@ class GameViewModel : ViewModel() {
             metropolises = s.metropolises,
             merchant = s.merchant,
             barbarianPosition = s.barbarianPosition,
-            devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty()
+            devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty(),
+            playerGivesComm = activeGivesComm,
+            playerRequestsComm = activeGetsComm,
+            proposerId = pid
         )
 
         if (proposal.decision == RivalTradeDecision.ACCEPT &&
-            CatanRulesEngine.canAfford(rival, activeGets)
+            CatanRulesEngine.canAffordBundle(rival, activeGets, activeGetsComm)
         ) {
             acceptRivalTradeProposal(
                 RivalTradeProposal(
@@ -4533,7 +4920,9 @@ class GameViewModel : ViewModel() {
                     dialogue = proposal.dialogue,
                     moodTag = proposal.moodTag,
                     playerGives = activeGives,
-                    playerReceives = activeGets
+                    playerReceives = activeGets,
+                    playerGivesComm = activeGivesComm,
+                    playerReceivesComm = activeGetsComm
                 )
             )
         } else {
@@ -4549,7 +4938,9 @@ class GameViewModel : ViewModel() {
                         TableTradeRoundResult(
                             proposedGives = activeGives,
                             proposedReceives = activeGets,
-                            responses = updatedResponses
+                            responses = updatedResponses,
+                            proposedGivesComm = activeGivesComm,
+                            proposedReceivesComm = activeGetsComm
                         )
                     ),
                     tradeFeedbackMsg = "${rival.name}: ${proposal.dialogue}"
@@ -4566,7 +4957,9 @@ class GameViewModel : ViewModel() {
     fun submitCounterToAiBroadcast(
         broadcast: AiTableTradeBroadcast,
         humanGives: Map<ResourceType, Int>,
-        humanRequests: Map<ResourceType, Int>
+        humanRequests: Map<ResourceType, Int>,
+        humanGivesComm: Map<CommodityType, Int> = emptyMap(),
+        humanRequestsComm: Map<CommodityType, Int> = emptyMap()
     ) {
         val s = _state.value
         val pid = currentActorSeat(s)
@@ -4574,10 +4967,15 @@ class GameViewModel : ViewModel() {
         val proposer = s.players.getOrNull(broadcast.proposerId) ?: return
         val activeGives = humanGives.filterValues { it > 0 }
         val activeGets = humanRequests.filterValues { it > 0 }
+        val activeGivesComm = if (s.board.expansionMode.hasCitiesAndKnights) humanGivesComm.filterValues { it > 0 } else emptyMap()
+        val activeGetsComm = if (s.board.expansionMode.hasCitiesAndKnights) humanRequestsComm.filterValues { it > 0 } else emptyMap()
 
-        if (activeGives.isEmpty() || activeGets.isEmpty()) return
+        if ((activeGives.isEmpty() && activeGivesComm.isEmpty()) ||
+            (activeGets.isEmpty() && activeGetsComm.isEmpty())
+        ) return
         if (activeGives.keys.intersect(activeGets.keys).isNotEmpty()) return
-        if (!CatanRulesEngine.canAfford(human, activeGives)) {
+        if (activeGivesComm.keys.intersect(activeGetsComm.keys).isNotEmpty()) return
+        if (!CatanRulesEngine.canAffordBundle(human, activeGives, activeGivesComm)) {
             _state.update { it.copy(tradeFeedbackMsg = "You do not hold those cards to offer.") }
             return
         }
@@ -4602,11 +5000,14 @@ class GameViewModel : ViewModel() {
             metropolises = s.metropolises,
             merchant = s.merchant,
             barbarianPosition = s.barbarianPosition,
-            devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty()
+            devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty(),
+            playerGivesComm = activeGivesComm,
+            playerRequestsComm = activeGetsComm,
+            proposerId = pid
         )
 
         if (evaluation.decision == RivalTradeDecision.ACCEPT &&
-            CatanRulesEngine.canAfford(proposer, activeGets)
+            CatanRulesEngine.canAffordBundle(proposer, activeGets, activeGetsComm)
         ) {
             clearUndoHistory()
             _state.update { st ->
@@ -4614,6 +5015,8 @@ class GameViewModel : ViewModel() {
                 val ai = st.players[proposer.id]
                 val hRes = h.res.toMutableMap()
                 val aiRes = ai.res.toMutableMap()
+                val hComm = h.commodities.toMutableMap()
+                val aiComm = ai.commodities.toMutableMap()
 
                 activeGives.forEach { (r, qty) ->
                     hRes[r] = ((hRes[r] ?: 0) - qty).coerceAtLeast(0)
@@ -4623,10 +5026,18 @@ class GameViewModel : ViewModel() {
                     hRes[r] = (hRes[r] ?: 0) + qty
                     aiRes[r] = ((aiRes[r] ?: 0) - qty).coerceAtLeast(0)
                 }
+                activeGivesComm.forEach { (c, qty) ->
+                    hComm[c] = ((hComm[c] ?: 0) - qty).coerceAtLeast(0)
+                    aiComm[c] = (aiComm[c] ?: 0) + qty
+                }
+                activeGetsComm.forEach { (c, qty) ->
+                    hComm[c] = (hComm[c] ?: 0) + qty
+                    aiComm[c] = ((aiComm[c] ?: 0) - qty).coerceAtLeast(0)
+                }
 
                 val newPlayers = st.players.toMutableList().apply {
-                    set(pid, h.copy(res = hRes))
-                    set(proposer.id, ai.copy(res = aiRes))
+                    set(pid, h.copy(res = hRes, commodities = hComm))
+                    set(proposer.id, ai.copy(res = aiRes, commodities = aiComm))
                 }
                 st.copy(
                     players = newPlayers,
@@ -4638,11 +5049,13 @@ class GameViewModel : ViewModel() {
             }
             SoundSynthesizer.sfxTradeComplete()
             emitHaptic(TactilePulse.BRONZE_CONFIRM)
-            val giveSummary = CatanRulesEngine.formatResourceBundle(activeGives)
-            val getSummary = CatanRulesEngine.formatResourceBundle(activeGets)
+            val giveSummary = CatanRulesEngine.formatTradeBundle(activeGives, activeGivesComm)
+            val getSummary = CatanRulesEngine.formatTradeBundle(activeGets, activeGetsComm)
             addLog("${proposer.name} accepted ${actorLabel(pid)}'s counter-offer ($giveSummary <-> $getSummary)!", AncientGlyph.PLAYER_TRADE)
             activeGives.forEach { (r, qty) -> spawnCardDelta(r, -qty) }
             activeGets.forEach { (r, qty) -> spawnCardDelta(r, qty) }
+            activeGivesComm.forEach { (c, qty) -> spawnCommodityDelta(c, -qty) }
+            activeGetsComm.forEach { (c, qty) -> spawnCommodityDelta(c, qty) }
             pulseHudPlayer(proposer.id)
 
             aiTableTradeDeferred?.complete(HumanTableTradeDecision.AcceptExact)
@@ -4721,13 +5134,20 @@ class GameViewModel : ViewModel() {
     fun proposeHumanTrade(
         giveMap: Map<ResourceType, Int>,
         wantMap: Map<ResourceType, Int>,
-        targetPlayerIds: List<Int>
+        targetPlayerIds: List<Int>,
+        giveCommMap: Map<CommodityType, Int> = emptyMap(),
+        wantCommMap: Map<CommodityType, Int> = emptyMap()
     ) {
         val s = _state.value
         val activeGives = giveMap.filterValues { it > 0 }
         val activeWants = wantMap.filterValues { it > 0 }
-        if (activeGives.isEmpty() || activeWants.isEmpty()) return
+        val activeGivesComm = if (s.board.expansionMode.hasCitiesAndKnights) giveCommMap.filterValues { it > 0 } else emptyMap()
+        val activeWantsComm = if (s.board.expansionMode.hasCitiesAndKnights) wantCommMap.filterValues { it > 0 } else emptyMap()
+        if ((activeGives.isEmpty() && activeGivesComm.isEmpty()) ||
+            (activeWants.isEmpty() && activeWantsComm.isEmpty())
+        ) return
         if (activeGives.keys.intersect(activeWants.keys).isNotEmpty()) return
+        if (activeGivesComm.keys.intersect(activeWantsComm.keys).isNotEmpty()) return
 
         if (s.playMode.isRemoteClient) {
             if (!s.isLocalPlayersTurn || !s.hasRolled) return
@@ -4736,6 +5156,8 @@ class GameViewModel : ViewModel() {
                 mapOf(
                     "give" to activeGives.entries.associate { it.key.name to it.value },
                     "want" to activeWants.entries.associate { it.key.name to it.value },
+                    "giveComm" to activeGivesComm.entries.associate { it.key.name to it.value },
+                    "wantComm" to activeWantsComm.entries.associate { it.key.name to it.value },
                     "targets" to targetPlayerIds
                 )
             )
@@ -4746,7 +5168,7 @@ class GameViewModel : ViewModel() {
         if (!canActOnCurrentTurn(s) || !s.hasRolled) return
         val pid = s.currentPlayer
         val proposer = s.players.getOrNull(pid) ?: return
-        if (!CatanRulesEngine.canAfford(proposer, activeGives)) {
+        if (!CatanRulesEngine.canAffordBundle(proposer, activeGives, activeGivesComm)) {
             _state.update { it.copy(tradeFeedbackMsg = "You do not hold those cards to offer.") }
             return
         }
@@ -4760,6 +5182,8 @@ class GameViewModel : ViewModel() {
             proposerId = pid,
             give = activeGives,
             want = activeWants,
+            giveComm = activeGivesComm,
+            wantComm = activeWantsComm,
             targetPlayerIds = validTargets,
             responses = validTargets.associateWith { HumanTradeDecision.PENDING }
         )
@@ -4767,8 +5191,8 @@ class GameViewModel : ViewModel() {
         SoundSynthesizer.sfxIncomingTradeKnock()
         if (isLocalHudPlayer(pid, s)) emitHaptic(TactilePulse.BRONZE_CONFIRM)
 
-        val giveSummary = CatanRulesEngine.formatResourceBundle(activeGives)
-        val wantSummary = CatanRulesEngine.formatResourceBundle(activeWants)
+        val giveSummary = CatanRulesEngine.formatTradeBundle(activeGives, activeGivesComm)
+        val wantSummary = CatanRulesEngine.formatTradeBundle(activeWants, activeWantsComm)
         addLog("${proposer.name} offered a table trade: $giveSummary <-> $wantSummary.", AncientGlyph.PLAYER_TRADE)
 
         if (s.playMode == PlayMode.PASS_AND_PLAY) {
@@ -4816,8 +5240,8 @@ class GameViewModel : ViewModel() {
         val responder = s.players.getOrNull(responderId) ?: return
 
         if (accept) {
-            if (!CatanRulesEngine.canAfford(proposer, offer.give) ||
-                !CatanRulesEngine.canAfford(responder, offer.want)
+            if (!CatanRulesEngine.canAffordBundle(proposer, offer.give, offer.giveComm) ||
+                !CatanRulesEngine.canAffordBundle(responder, offer.want, offer.wantComm)
             ) {
                 return
             }
@@ -4827,6 +5251,8 @@ class GameViewModel : ViewModel() {
                 val r = st.players[responderId]
                 val pRes = p.res.toMutableMap()
                 val rRes = r.res.toMutableMap()
+                val pComm = p.commodities.toMutableMap()
+                val rComm = r.commodities.toMutableMap()
                 offer.give.forEach { (res, qty) ->
                     pRes[res] = ((pRes[res] ?: 0) - qty).coerceAtLeast(0)
                     rRes[res] = (rRes[res] ?: 0) + qty
@@ -4835,9 +5261,17 @@ class GameViewModel : ViewModel() {
                     pRes[res] = (pRes[res] ?: 0) + qty
                     rRes[res] = ((rRes[res] ?: 0) - qty).coerceAtLeast(0)
                 }
+                offer.giveComm.forEach { (comm, qty) ->
+                    pComm[comm] = ((pComm[comm] ?: 0) - qty).coerceAtLeast(0)
+                    rComm[comm] = (rComm[comm] ?: 0) + qty
+                }
+                offer.wantComm.forEach { (comm, qty) ->
+                    pComm[comm] = (pComm[comm] ?: 0) + qty
+                    rComm[comm] = ((rComm[comm] ?: 0) - qty).coerceAtLeast(0)
+                }
                 val updated = st.players.toMutableList().apply {
-                    set(offer.proposerId, p.copy(res = pRes))
-                    set(responderId, r.copy(res = rRes))
+                    set(offer.proposerId, p.copy(res = pRes, commodities = pComm))
+                    set(responderId, r.copy(res = rRes, commodities = rComm))
                 }
                 st.copy(
                     players = updated,
@@ -4848,9 +5282,15 @@ class GameViewModel : ViewModel() {
             }
             SoundSynthesizer.sfxTradeComplete()
             emitHaptic(TactilePulse.BRONZE_CONFIRM)
-            val giveSummary = CatanRulesEngine.formatResourceBundle(offer.give)
-            val wantSummary = CatanRulesEngine.formatResourceBundle(offer.want)
+            val giveSummary = CatanRulesEngine.formatTradeBundle(offer.give, offer.giveComm)
+            val wantSummary = CatanRulesEngine.formatTradeBundle(offer.want, offer.wantComm)
             addLog("Trade completed: ${proposer.name} ($giveSummary) <-> ${responder.name} ($wantSummary)!", AncientGlyph.PLAYER_TRADE)
+            if (isLocalHudPlayer(responderId, s)) {
+                offer.give.forEach { (r, qty) -> spawnCardDelta(r, qty) }
+                offer.want.forEach { (r, qty) -> spawnCardDelta(r, -qty) }
+                offer.giveComm.forEach { (c, qty) -> spawnCommodityDelta(c, qty) }
+                offer.wantComm.forEach { (c, qty) -> spawnCommodityDelta(c, -qty) }
+            }
             if (s.playMode == PlayMode.PASS_AND_PLAY) {
                 triggerPassAndPlayHandoffIfNeeded(
                     targetPid = offer.proposerId,
@@ -4858,6 +5298,7 @@ class GameViewModel : ViewModel() {
                     subtitle = "Pass the device back to ${proposer.name}"
                 )
             }
+            if (!s.playMode.isLan) autoSaveNow()
         } else {
             val nextResponses = offer.responses + (responderId to HumanTradeDecision.DECLINED)
             val nextPending = nextResponses.entries.firstOrNull { it.value == HumanTradeDecision.PENDING }?.key
@@ -4933,99 +5374,117 @@ class GameViewModel : ViewModel() {
     // =========================================================================
     // TRADING & DEVELOPMENT CARDS
     // =========================================================================
-    fun executeBankTrade(giveRes: ResourceType, getRes: ResourceType, batches: Int = 1) {
+    fun executeMaritimeBankTrade(
+        giveRes: ResourceType? = null,
+        giveComm: CommodityType? = null,
+        getRes: ResourceType? = null,
+        getComm: CommodityType? = null,
+        batches: Int = 1
+    ) {
         val s = _state.value
-        if (giveRes == getRes || batches < 1) return
+        if (batches < 1) return
+        // Require exactly one Give type and one Get type, never identical
+        if ((giveRes == null) == (giveComm == null)) return
+        if ((getRes == null) == (getComm == null)) return
+        if (giveRes != null && giveRes == getRes) return
+        if (giveComm != null && giveComm == getComm) return
+        if ((giveComm != null || getComm != null) && !s.board.expansionMode.hasCitiesAndKnights) return
+
         if (s.playMode.isRemoteClient) {
             if (!s.isLocalPlayersTurn || !s.hasRolled) return
-            sendRemoteClientAction(
-                "BANK_TRADE",
-                mapOf("give" to giveRes.name, "get" to getRes.name, "batches" to batches)
-            )
+            val payload = mutableMapOf<String, Any?>("batches" to batches)
+            giveRes?.let { payload["give"] = it.name }
+            giveComm?.let { payload["giveComm"] = it.name }
+            getRes?.let { payload["get"] = it.name }
+            getComm?.let { payload["getComm"] = it.name }
+            sendRemoteClientAction("BANK_TRADE", payload)
             return
         }
+
         if (!canActOnCurrentTurn(s) || !s.hasRolled) return
         val pid = s.currentPlayer
         val p = s.players[pid]
-        val rate = ExpansionRulesEngine.getEffectiveResourceTradeRate(pid, giveRes, s.board, s.buildings, s.merchant)
-        val totalGive = rate * batches
-        if ((p.res[giveRes] ?: 0) < totalGive) return
 
+        val rate = if (giveRes != null) {
+            ExpansionRulesEngine.getEffectiveResourceTradeRate(pid, giveRes, s.board, s.buildings, s.merchant)
+        } else {
+            ExpansionRulesEngine.getCommodityTradeRate(pid, p, s.board, s.buildings)
+        }
+        val totalGive = rate * batches
+        val available = if (giveRes != null) (p.res[giveRes] ?: 0) else (p.commodities[giveComm!!] ?: 0)
+        if (available < totalGive) return
+
+        val giveLabel = giveRes?.displayName ?: giveComm!!.displayName
+        val getLabel = getRes?.displayName ?: getComm!!.displayName
         recordUndoAction(s = s, actionLabel = "Bank Trade", restoreUiMode = UiMode.IDLE)
         val isLocal = isLocalHudPlayer(pid, s)
         _state.update { st ->
             val h = st.players[pid]
-            val newRes = h.res.toMutableMap().apply {
-                put(giveRes, ((get(giveRes) ?: 0) - totalGive).coerceAtLeast(0))
-                put(getRes, (get(getRes) ?: 0) + batches)
+            val newRes = h.res.toMutableMap()
+            val newComm = h.commodities.toMutableMap()
+            if (giveRes != null) {
+                newRes[giveRes] = ((newRes[giveRes] ?: 0) - totalGive).coerceAtLeast(0)
+            } else if (giveComm != null) {
+                newComm[giveComm] = ((newComm[giveComm] ?: 0) - totalGive).coerceAtLeast(0)
             }
-            val newPlayers = st.players.toMutableList().apply { set(pid, h.copy(res = newRes)) }
+            if (getRes != null) {
+                newRes[getRes] = (newRes[getRes] ?: 0) + batches
+            } else if (getComm != null) {
+                newComm[getComm] = (newComm[getComm] ?: 0) + batches
+            }
+            val newPlayers = st.players.toMutableList().apply {
+                set(pid, h.copy(res = newRes, commodities = newComm))
+            }
             st.copy(
                 players = newPlayers,
-                tradeFeedbackMsg = "Traded $totalGive ${giveRes.displayName} -> $batches ${getRes.displayName}!"
+                tradeFeedbackMsg = "Traded $totalGive $giveLabel -> $batches $getLabel!"
             )
         }
         SoundSynthesizer.sfxTradeComplete()
         if (isLocal) {
             emitHaptic(TactilePulse.BRONZE_CONFIRM)
-            spawnCardDelta(giveRes, -totalGive)
-            spawnCardDelta(getRes, batches)
+            giveRes?.let { spawnCardDelta(it, -totalGive) }
+            giveComm?.let { spawnCommodityDelta(it, -totalGive) }
+            getRes?.let { spawnCardDelta(it, batches) }
+            getComm?.let { spawnCommodityDelta(it, batches) }
         }
-        addLog("${actorLabel(pid)} traded $totalGive ${giveRes.displayName} for $batches ${getRes.displayName}.")
+        val glyph = if (giveComm != null || getComm != null) AncientGlyph.TRADE_SHIP else AncientGlyph.BALANCE_SCALES
+        addLog("${actorLabel(pid)} traded $totalGive $giveLabel for $batches $getLabel.", glyph)
     }
 
-    fun executeCommodityBankTrade(giveComm: CommodityType, getRes: ResourceType) {
-        val s = _state.value
-        if (!s.board.expansionMode.hasCitiesAndKnights) return
-        if (s.playMode.isRemoteClient) {
-            if (!s.isLocalPlayersTurn || !s.hasRolled) return
-            sendRemoteClientAction(
-                "COMMODITY_BANK_TRADE",
-                mapOf("give" to giveComm.name, "get" to getRes.name)
-            )
-            return
-        }
-        if (!canActOnCurrentTurn(s) || !s.hasRolled) return
-        val pid = s.currentPlayer
-        val p = s.players[pid]
-        val rate = ExpansionRulesEngine.getCommodityTradeRate(pid, p, s.board, s.buildings)
-        if ((p.commodities[giveComm] ?: 0) < rate) return
+    fun executeBankTrade(giveRes: ResourceType, getRes: ResourceType, batches: Int = 1) {
+        executeMaritimeBankTrade(giveRes = giveRes, getRes = getRes, batches = batches)
+    }
 
-        recordUndoAction(s = s, actionLabel = "Commodity Trade", restoreUiMode = UiMode.IDLE)
-        val isLocal = isLocalHudPlayer(pid, s)
-        _state.update { st ->
-            val h = st.players[pid]
-            val newComm = h.commodities + (giveComm to ((h.commodities[giveComm] ?: 0) - rate).coerceAtLeast(0))
-            val newRes = h.res + (getRes to ((h.res[getRes] ?: 0) + 1))
-            val newPlayers = st.players.toMutableList().apply { set(pid, h.copy(res = newRes, commodities = newComm)) }
-            st.copy(
-                players = newPlayers,
-                tradeFeedbackMsg = "Traded $rate ${giveComm.displayName} -> 1 ${getRes.displayName}!"
-            )
-        }
-        SoundSynthesizer.sfxTradeComplete()
-        if (isLocal) {
-            emitHaptic(TactilePulse.BRONZE_CONFIRM)
-            spawnCardDelta(getRes, 1)
-        }
-        addLog("${actorLabel(pid)} traded $rate ${giveComm.displayName} for 1 ${getRes.displayName}.", AncientGlyph.TRADE_SHIP)
+    fun executeCommodityBankTrade(giveComm: CommodityType, getRes: ResourceType, batches: Int = 1) {
+        executeMaritimeBankTrade(giveComm = giveComm, getRes = getRes, batches = batches)
     }
 
     fun executeAiTrade(
         giveMap: Map<ResourceType, Int>,
-        getMap: Map<ResourceType, Int>
+        getMap: Map<ResourceType, Int>,
+        giveCommMap: Map<CommodityType, Int> = emptyMap(),
+        getCommMap: Map<CommodityType, Int> = emptyMap()
     ) {
         val s = _state.value
         val activeGives = giveMap.filterValues { it > 0 }
         val activeGets = getMap.filterValues { it > 0 }
-        if (activeGives.isEmpty() || activeGets.isEmpty()) return
+        val activeGivesComm = if (s.board.expansionMode.hasCitiesAndKnights) giveCommMap.filterValues { it > 0 } else emptyMap()
+        val activeGetsComm = if (s.board.expansionMode.hasCitiesAndKnights) getCommMap.filterValues { it > 0 } else emptyMap()
+        if ((activeGives.isEmpty() && activeGivesComm.isEmpty()) ||
+            (activeGets.isEmpty() && activeGetsComm.isEmpty())
+        ) return
+        if (activeGives.keys.intersect(activeGets.keys).isNotEmpty()) return
+        if (activeGivesComm.keys.intersect(activeGetsComm.keys).isNotEmpty()) return
         if (s.playMode.isRemoteClient) {
             if (!s.isLocalPlayersTurn || !s.hasRolled) return
             sendRemoteClientAction(
                 "AI_TABLE_TRADE",
                 mapOf(
                     "give" to activeGives.entries.associate { it.key.name to it.value },
-                    "get" to activeGets.entries.associate { it.key.name to it.value }
+                    "get" to activeGets.entries.associate { it.key.name to it.value },
+                    "giveComm" to activeGivesComm.entries.associate { it.key.name to it.value },
+                    "getComm" to activeGetsComm.entries.associate { it.key.name to it.value }
                 )
             )
             return
@@ -5033,7 +5492,7 @@ class GameViewModel : ViewModel() {
         if (!canActOnCurrentTurn(s) || !s.hasRolled) return
         val pid = s.currentPlayer
         val p = s.players[pid]
-        if (!CatanRulesEngine.canAfford(p, activeGives)) return
+        if (!CatanRulesEngine.canAffordBundle(p, activeGives, activeGivesComm)) return
 
         val aiCandidates = s.players.filter { !it.isHuman && it.id != pid }
         if (aiCandidates.isEmpty()) {
@@ -5045,7 +5504,9 @@ class GameViewModel : ViewModel() {
             giveMap = activeGives,
             getMap = activeGets,
             candidates = aiCandidates,
-            difficulty = s.activeAiDifficulty
+            difficulty = s.activeAiDifficulty,
+            giveCommMap = activeGivesComm,
+            getCommMap = activeGetsComm
         )
 
         if (partner != null) {
@@ -5056,6 +5517,8 @@ class GameViewModel : ViewModel() {
                 val ai = st.players[partner.id]
                 val hRes = h.res.toMutableMap()
                 val aiRes = ai.res.toMutableMap()
+                val hComm = h.commodities.toMutableMap()
+                val aiComm = ai.commodities.toMutableMap()
 
                 activeGives.forEach { (r, qty) ->
                     hRes[r] = ((hRes[r] ?: 0) - qty).coerceAtLeast(0)
@@ -5065,10 +5528,18 @@ class GameViewModel : ViewModel() {
                     hRes[r] = (hRes[r] ?: 0) + qty
                     aiRes[r] = ((aiRes[r] ?: 0) - qty).coerceAtLeast(0)
                 }
+                activeGivesComm.forEach { (c, qty) ->
+                    hComm[c] = ((hComm[c] ?: 0) - qty).coerceAtLeast(0)
+                    aiComm[c] = (aiComm[c] ?: 0) + qty
+                }
+                activeGetsComm.forEach { (c, qty) ->
+                    hComm[c] = (hComm[c] ?: 0) + qty
+                    aiComm[c] = ((aiComm[c] ?: 0) - qty).coerceAtLeast(0)
+                }
 
                 val newPlayers = st.players.toMutableList().apply {
-                    set(pid, h.copy(res = hRes))
-                    set(partner.id, ai.copy(res = aiRes))
+                    set(pid, h.copy(res = hRes, commodities = hComm))
+                    set(partner.id, ai.copy(res = aiRes, commodities = aiComm))
                 }
                 st.copy(players = newPlayers, activeModal = if (isLocal) null else st.activeModal, tradeFeedbackMsg = "")
             }
@@ -5077,15 +5548,19 @@ class GameViewModel : ViewModel() {
                 emitHaptic(TactilePulse.BRONZE_CONFIRM)
                 activeGives.forEach { (r, qty) -> spawnCardDelta(r, -qty) }
                 activeGets.forEach { (r, qty) -> spawnCardDelta(r, qty) }
+                activeGivesComm.forEach { (c, qty) -> spawnCommodityDelta(c, -qty) }
+                activeGetsComm.forEach { (c, qty) -> spawnCommodityDelta(c, qty) }
             }
-            val giveSummary = CatanRulesEngine.formatResourceBundle(activeGives)
-            val getSummary = CatanRulesEngine.formatResourceBundle(activeGets)
+            val giveSummary = CatanRulesEngine.formatTradeBundle(activeGives, activeGivesComm)
+            val getSummary = CatanRulesEngine.formatTradeBundle(activeGets, activeGetsComm)
             addLog("Table trade: ${partner.name} accepted ${actorLabel(pid)}'s offer ($giveSummary <-> $getSummary)!", AncientGlyph.PLAYER_TRADE)
             pulseHudPlayer(partner.id)
         } else {
             negotiateTableTradeWithAi(
                 giveMap = activeGives,
-                getMap = activeGets
+                getMap = activeGets,
+                giveCommMap = activeGivesComm,
+                getCommMap = activeGetsComm
             )
         }
     }
@@ -5351,7 +5826,7 @@ class GameViewModel : ViewModel() {
             val newPlayers = st.players.toMutableList().apply { set(pid, h.copy(res = newRes)) }
             st.copy(
                 players = newPlayers,
-                knights = st.knights + (vertexId to knight.copy(isActive = true)),
+                knights = st.knights + (vertexId to knight.copy(isActive = true, activatedTurn = st.turnNumber)),
                 highlightedKnightVertex = if (st.activeModal is ActiveModal.KnightActions) vertexId else null,
                 activeModal = if (st.activeModal is ActiveModal.KnightActions) st.activeModal else null
             )
@@ -5381,11 +5856,14 @@ class GameViewModel : ViewModel() {
         val pid = s.currentPlayer
         val knight = s.knights[vertexId] ?: return
         val freeSmith = s.smithUpgradesLeft > 0
-        if (!ExpansionRulesEngine.canPromoteKnight(vertexId, pid, s.players[pid], s.knights, s.turnNumber, ignoreTurnLimit = freeSmith)) return
+        if (!ExpansionRulesEngine.canPromoteKnight(vertexId, pid, s.players[pid], s.knights, s.turnNumber)) return
         if (!freeSmith && !CatanRulesEngine.canAfford(s.players[pid], BUILD_COST_KNIGHT)) return
         recordUndoAction(s = s, actionLabel = "Promote Knight", restoreUiMode = UiMode.IDLE)
         val isLocal = isLocalHudPlayer(pid, s)
-        val promoted = knight.copy(strength = knight.strength + 1, actedTurn = if (freeSmith) knight.actedTurn else s.turnNumber)
+        val promoted = knight.copy(
+            strength = knight.strength + 1,
+            promotedTurn = s.turnNumber
+        )
         _state.update { st ->
             val h = st.players[pid]
             val newRes = if (freeSmith) h.res else CatanRulesEngine.spendResources(h.res, BUILD_COST_KNIGHT)
@@ -5415,8 +5893,17 @@ class GameViewModel : ViewModel() {
         if (!canActOnCurrentTurn(s)) return
         val pid = s.currentPlayer
         val knight = s.knights[vertexId] ?: return
-        if (knight.owner != pid || !knight.isActive || knight.actedTurn == s.turnNumber) return
-        val dests = ExpansionRulesEngine.getValidKnightMoveVertices(vertexId, pid, knight.strength, s.board, s.buildings, s.roads, s.knights)
+        if (knight.owner != pid || !knight.canPerformAction(s.turnNumber)) return
+        val dests = ExpansionRulesEngine.getValidKnightMoveVertices(
+            fromVid = vertexId,
+            pid = pid,
+            strength = knight.strength,
+            board = s.board,
+            buildings = s.buildings,
+            roads = s.roads,
+            knights = s.knights,
+            ships = s.ships
+        )
         if (dests.isEmpty()) return
         SoundSynthesizer.sfxBronzeLatch()
         if (isLocalHudPlayer(pid, s)) emitHaptic(TactilePulse.STONE_TAP)
@@ -5438,10 +5925,19 @@ class GameViewModel : ViewModel() {
             return
         }
         if (!canActOnCurrentTurn(s)) return
+        if (s.isRobberLockedOut) return
         val pid = s.currentPlayer
         val knight = s.knights[vertexId] ?: return
         if (knight.owner != pid) return
-        if (!ExpansionRulesEngine.canKnightChaseRobber(vertexId, s.robberHex, s.board, s.knights, s.turnNumber)) return
+        if (!ExpansionRulesEngine.canKnightChaseRobber(
+                knightVid = vertexId,
+                robberHex = s.robberHex,
+                board = s.board,
+                knights = s.knights,
+                turnNumber = s.turnNumber,
+                robberUnlocked = !s.isRobberLockedOut
+            )
+        ) return
         recordUndoAction(s = s, actionLabel = "Chase Robber", restoreUiMode = UiMode.IDLE)
         _state.update { st ->
             val moveMode = if (st.board.expansionMode.hasSeafarers) UiMode.MOVE_ROBBER_OR_PIRATE else UiMode.MOVE_ROBBER
@@ -5467,7 +5963,7 @@ class GameViewModel : ViewModel() {
         if (!canActOnCurrentTurn(s) || !s.hasRolled || !s.board.expansionMode.hasCitiesAndKnights) return
         val pid = s.currentPlayer
         val p = s.players[pid]
-        if (!ExpansionRulesEngine.canUpgradeCityImprovement(pid, track, p, s.buildings, s.craneDiscountActive)) return
+        if (!ExpansionRulesEngine.canUpgradeCityImprovement(pid, track, p, s.buildings, s.craneDiscountActive, s.metropolises)) return
         val curLv = p.cityImprovements[track] ?: 0
         val newLv = curLv + 1
         val cost = ExpansionRulesEngine.getImprovementCost(curLv, s.craneDiscountActive)
@@ -5510,7 +6006,12 @@ class GameViewModel : ViewModel() {
             addLog("Unlocked ${track.lv3PowerName}: ${track.lv3PowerDesc}", track.glyph)
         }
         if (newMetro != null) {
-            addLog("$who founded the ${track.displayName} Metropolis (+2 VP)!", AncientGlyph.METROPOLIS)
+            if (prevHolder != null && prevHolder != pid) {
+                val prevName = s.players.getOrNull(prevHolder)?.name ?: "rival"
+                addLog("$who stole the ${track.displayName} Metropolis from $prevName (+2 VP)!", AncientGlyph.METROPOLIS)
+            } else {
+                addLog("$who founded the ${track.displayName} Metropolis (+2 VP)!", AncientGlyph.METROPOLIS)
+            }
             triggerAwardClaimAnimation(
                 awardType = AwardType.METROPOLIS,
                 winnerId = pid,
@@ -5535,10 +6036,11 @@ class GameViewModel : ViewModel() {
         if (indexInHand !in h.progressCards.indices) return
         val card = h.progressCards[indexInHand]
         if (card.isVictoryPoint) return
-        if (card == ProgressCardType.ALCHEMIST && s.hasRolled) return
+        if (card == ProgressCardType.ALCHEMIST && (s.hasRolled || s.alchemistOverride != null)) return
         if (card != ProgressCardType.ALCHEMIST && !s.hasRolled) return
 
         // Validate cards requiring interactive targets before consuming
+        if (card == ProgressCardType.BISHOP && s.isRobberLockedOut) return
         if (card == ProgressCardType.MERCHANT && ExpansionRulesEngine.getValidMerchantHexes(pid, s.board, s.buildings).isEmpty()) return
         if (card == ProgressCardType.ENGINEER && ExpansionRulesEngine.getValidCityWallVertices(pid, s.buildings, s.cityWalls).isEmpty()) return
         if (card == ProgressCardType.DIPLOMAT && ExpansionRulesEngine.getRemovableDiplomatRoads(s.board, s.buildings, s.roads).isEmpty()) return
@@ -5567,7 +6069,12 @@ class GameViewModel : ViewModel() {
         val remainingCards = h.progressCards.toMutableList().apply { removeAt(indexInHand) }
         _state.update { st ->
             val newPlayers = st.players.toMutableList().apply { set(pid, st.players[pid].copy(progressCards = remainingCards)) }
-            st.copy(players = newPlayers, activeModal = null)
+            val nextDecks = if (card.isVictoryPoint) {
+                st.progressDecks
+            } else {
+                ExpansionRulesEngine.returnProgressCardToDeckBottom(st.progressDecks, card)
+            }
+            st.copy(players = newPlayers, progressDecks = nextDecks, activeModal = null)
         }
 
         when (card) {
@@ -5648,7 +6155,9 @@ class GameViewModel : ViewModel() {
             ProgressCardType.WARLORD -> {
                 _state.update { st ->
                     val activated = st.knights.mapValues { (_, k) ->
-                        if (k.owner == pid) k.copy(isActive = true) else k
+                        if (k.owner == pid && !k.isActive) {
+                            k.copy(isActive = true, activatedTurn = st.turnNumber)
+                        } else k
                     }
                     st.copy(knights = activated)
                 }
@@ -5991,7 +6500,7 @@ class GameViewModel : ViewModel() {
             )
         }
         addLog("--- ${_state.value.players[nextPlayer].name}'s Turn (T$nextTurnNum) ---")
-        if (!s.playMode.isLan && !s.playMode.isOnline) autoSaveNow()
+        if (!s.playMode.isLan) autoSaveNow()
         val nextP = _state.value.players[nextPlayer]
         if (nextP.isHuman) {
             if (isLocalHudPlayer(nextPlayer)) {
@@ -6213,6 +6722,12 @@ class GameViewModel : ViewModel() {
                             updateAwardsAndCheckState()
                             addLog("$aiName played a Knight!", AncientGlyph.SWORD)
                             val sAfterKnight = _state.value
+                            val localSeat = sAfterKnight.localSeatId
+                            val localBefore = sAfterKnight.players.getOrNull(localSeat)
+                            val beforeRes = localBefore?.res ?: emptyMap()
+                            val beforeComm = localBefore?.commodities ?: emptyMap()
+                            var movedPirate = false
+                            val chosenTargetHex: Int
                             if (isSeafarers) {
                                 val (movePirate, targetHex) = ExpansionAiEngine.chooseRobberOrPirateTarget(
                                     aiId = pid,
@@ -6229,6 +6744,8 @@ class GameViewModel : ViewModel() {
                                     metropolises = sAfterKnight.metropolises,
                                     merchant = sAfterKnight.merchant
                                 )
+                                movedPirate = movePirate
+                                chosenTargetHex = targetHex
                                 if (movePirate) executePirateArrival(pid, targetHex)
                                 else executeRobberArrival(pid, targetHex)
                             } else {
@@ -6245,7 +6762,44 @@ class GameViewModel : ViewModel() {
                                     metropolises = sAfterKnight.metropolises,
                                     merchant = sAfterKnight.merchant
                                 )
+                                chosenTargetHex = targetHex
                                 executeRobberArrival(pid, targetHex)
+                            }
+                            val sPostKnight = _state.value
+                            val localAfter = sPostKnight.players.getOrNull(localSeat)
+                            val lostRes = diffLostResources(beforeRes, localAfter?.res ?: emptyMap())
+                            val lostComm = diffLostCommodities(beforeComm, localAfter?.commodities ?: emptyMap())
+                            val hexTile = sPostKnight.board.hexes.getOrNull(chosenTargetHex)
+                            val touchedLocal = if (movedPirate) {
+                                hexTile != null && sPostKnight.board.edges.any { e ->
+                                    chosenTargetHex in e.hexes && sPostKnight.ships[e.id]?.owner == localSeat
+                                }
+                            } else {
+                                hexTile != null && hexTile.vertices.any { sPostKnight.buildings[it]?.owner == localSeat }
+                            }
+                            if (lostRes.isNotEmpty() || lostComm.isNotEmpty() || touchedLocal) {
+                                val stolenAny = lostRes.isNotEmpty() || lostComm.isNotEmpty()
+                                val hexDesc = hexTile?.let { h ->
+                                    if (h.number != null) "${h.terrain.displayName} (${h.number})" else h.terrain.displayName
+                                } ?: "your tile"
+                                val impactSummary = when {
+                                    movedPirate && stolenAny -> "Sailed the Pirate onto your shipping lane and stole a card from you!"
+                                    movedPirate -> "Sailed the Pirate onto your shipping lane, blocking your ships!"
+                                    stolenAny -> "Moved the Robber onto your $hexDesc and stole a card from you!"
+                                    else -> "Moved the Robber onto your $hexDesc, blocking its production!"
+                                }
+                                awaitOpponentCardAlert(
+                                    actorId = pid,
+                                    cardTitle = DevCardType.KNIGHT.displayName,
+                                    cardGlyph = DevCardType.KNIGHT.glyph,
+                                    cardDescription = DevCardType.KNIGHT.description,
+                                    progressDeck = null,
+                                    impactSummary = impactSummary,
+                                    lostResources = lostRes,
+                                    lostCommodities = lostComm,
+                                    boardImpactLabel = if (movedPirate) "Pirate on Your Sea Lane" else "Robber on $hexDesc",
+                                    playImpactSound = !stolenAny
+                                )
                             }
                             if (checkVictory()) return@launch
                         }
@@ -6278,7 +6832,11 @@ class GameViewModel : ViewModel() {
                                     val p = st.players[pid]
                                     val hand = p.progressCards.toMutableList().apply { removeAt(alchIdx) }
                                     val updated = st.players.toMutableList().apply { set(pid, p.copy(progressCards = hand)) }
-                                    st.copy(players = updated)
+                                    val nextDecks = ExpansionRulesEngine.returnProgressCardToDeckBottom(
+                                        st.progressDecks,
+                                        ProgressCardType.ALCHEMIST
+                                    )
+                                    st.copy(players = updated, progressDecks = nextDecks)
                                 }
                                 SoundSynthesizer.sfxDevCard(hushed = true)
                                 addLog(
@@ -6428,9 +6986,20 @@ class GameViewModel : ViewModel() {
                                     st.copy(players = updatedPlayers, devPlayedThisTurn = true)
                                 }
                                 if (humanLoss > 0) {
-                                    spawnCardDelta(chosenMono, -humanLoss, "-$humanLoss MONO")
+                                    spawnCardDelta(chosenMono, -humanLoss, "-$humanLoss MONO", isRobbed = true)
                                 }
                                 addLog("$aiName played Monopoly on ${chosenMono.displayName} (+$gained)!", AncientGlyph.CROWN)
+                                if (humanLoss > 0) {
+                                    awaitOpponentCardAlert(
+                                        actorId = pid,
+                                        cardTitle = DevCardType.MONOPOLY.displayName,
+                                        cardGlyph = DevCardType.MONOPOLY.glyph,
+                                        cardDescription = DevCardType.MONOPOLY.description,
+                                        progressDeck = null,
+                                        impactSummary = "Claimed all $humanLoss of your ${chosenMono.displayName}!",
+                                        lostResources = mapOf(chosenMono to humanLoss)
+                                    )
+                                }
                             }
                         } else if (chosenDevCode == "PLAY_ROAD_BUILDING" && canRb) {
                             val newDev = aiDev.dev.toMutableList().apply { removeAt(rbIdx) }
@@ -6674,25 +7243,44 @@ class GameViewModel : ViewModel() {
                         longestRoadOwner = sKnightMove.longestRoadOwner,
                         largestArmyOwner = sKnightMove.largestArmyOwner,
                         metropolises = sKnightMove.metropolises,
-                        merchant = sKnightMove.merchant
+                        merchant = sKnightMove.merchant,
+                        ships = sKnightMove.ships
                     )
                     if (knightMove != null) {
                         val (fromVid, toVid) = knightMove
                         val mover = sKnightMove.knights[fromVid]
                         val displaced = sKnightMove.knights[toVid]
-                        if (mover != null) {
+                        if (mover != null && mover.canPerformAction(sKnightMove.turnNumber)) {
+                            var retreatedTo: Int? = null
                             _state.update { st ->
                                 val mutableKnights = st.knights.toMutableMap()
                                 mutableKnights.remove(fromVid)
                                 mutableKnights[toVid] = mover.copy(isActive = false, actedTurn = st.turnNumber)
+                                if (displaced != null) {
+                                    val retreatSpots = ExpansionRulesEngine.getValidKnightRetreatVertices(
+                                        fromVid = toVid,
+                                        ownerId = displaced.owner,
+                                        board = st.board,
+                                        buildings = st.buildings,
+                                        roads = st.roads,
+                                        ships = st.ships,
+                                        knights = mutableKnights
+                                    )
+                                    val spot = retreatSpots.firstOrNull()
+                                    if (spot != null) {
+                                        retreatedTo = spot
+                                        mutableKnights[spot] = displaced
+                                    }
+                                }
                                 st.copy(knights = mutableKnights)
                             }
                             spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_DROP, vertexId = toVid, ownerId = pid, durationMs = 290)
                             SoundSynthesizer.sfxKnightAction(hushed = true)
                             if (displaced != null) {
                                 val oppName = sKnightMove.players[displaced.owner].name
+                                val suffix = if (retreatedTo != null) " (forced to retreat)" else " (removed to supply)"
                                 addLog(
-                                    "$aiName's ${mover.tierName} Knight displaced $oppName's ${displaced.tierName} Knight!",
+                                    "$aiName's ${mover.tierName} Knight displaced $oppName's ${displaced.tierName} Knight$suffix!",
                                     AncientGlyph.HELMET
                                 )
                             } else {
@@ -6942,7 +7530,12 @@ class GameViewModel : ViewModel() {
                             SoundSynthesizer.sfxCityImprovement(hushed = true)
                             addLog("$aiName upgraded ${track.displayName} City Improvement to Lv $newLv!", track.glyph)
                             if (newMetro != null) {
-                                addLog("$aiName founded the ${track.displayName} Metropolis (+2 VP)!", AncientGlyph.METROPOLIS)
+                                if (prevHolder != null && prevHolder != pid) {
+                                    val prevName = stLoop.players.getOrNull(prevHolder)?.name ?: "rival"
+                                    addLog("$aiName stole the ${track.displayName} Metropolis from $prevName (+2 VP)!", AncientGlyph.METROPOLIS)
+                                } else {
+                                    addLog("$aiName founded the ${track.displayName} Metropolis (+2 VP)!", AncientGlyph.METROPOLIS)
+                                }
                                 triggerAwardClaimAnimation(AwardType.METROPOLIS, pid, prevHolder, newLv)
                             }
                             acted = true
@@ -6957,7 +7550,12 @@ class GameViewModel : ViewModel() {
                                     }
                                     st.copy(
                                         players = newPlayers,
-                                        knights = st.knights + (inactiveOwnNow.key to inactiveOwnNow.value.copy(isActive = true))
+                                        knights = st.knights + (
+                                            inactiveOwnNow.key to inactiveOwnNow.value.copy(
+                                                isActive = true,
+                                                activatedTurn = st.turnNumber
+                                            )
+                                            )
                                     )
                                 }
                                 spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_FLIP, vertexId = inactiveOwnNow.key, ownerId = pid, durationMs = 280)
@@ -6980,7 +7578,7 @@ class GameViewModel : ViewModel() {
                                     }
                                     st.copy(
                                         players = newPlayers,
-                                        knights = st.knights + (kv to KnightPiece(owner = pid, strength = 1, isActive = false, actedTurn = st.turnNumber))
+                                        knights = st.knights + (kv to KnightPiece(owner = pid, strength = 1, isActive = false, builtTurn = st.turnNumber))
                                     )
                                 }
                                 spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_DROP, vertexId = kv, ownerId = pid, durationMs = 290)
@@ -6990,7 +7588,7 @@ class GameViewModel : ViewModel() {
                             } else if (canPromoteKnight && promotableOwnNow != null) {
                                 val promoted = promotableOwnNow.value.copy(
                                     strength = promotableOwnNow.value.strength + 1,
-                                    actedTurn = stLoop.turnNumber
+                                    promotedTurn = stLoop.turnNumber
                                 )
                                 _state.update { st ->
                                     val p = st.players[pid]
@@ -7167,7 +7765,12 @@ class GameViewModel : ViewModel() {
         _state.update { st ->
             val p = st.players[pid]
             val updated = st.players.toMutableList().apply { set(pid, p.copy(progressCards = newHand)) }
-            st.copy(players = updated)
+            val nextDecks = if (card.isVictoryPoint) {
+                st.progressDecks
+            } else {
+                ExpansionRulesEngine.returnProgressCardToDeckBottom(st.progressDecks, card)
+            }
+            st.copy(players = updated, progressDecks = nextDecks)
         }
         SoundSynthesizer.sfxDevCard(hushed = true)
         addLog("${ai.name} played ${card.displayName} (${card.deck.displayName})!", card.glyph)
@@ -7204,7 +7807,9 @@ class GameViewModel : ViewModel() {
             ProgressCardType.WARLORD -> {
                 _state.update { st ->
                     val activated = st.knights.mapValues { (_, k) ->
-                        if (k.owner == pid) k.copy(isActive = true) else k
+                        if (k.owner == pid && !k.isActive) {
+                            k.copy(isActive = true, activatedTurn = st.turnNumber)
+                        } else k
                     }
                     st.copy(knights = activated)
                 }
@@ -7220,20 +7825,40 @@ class GameViewModel : ViewModel() {
                 _state.update { it.copy(medicineDiscountActive = true) }
             }
             ProgressCardType.MERCHANT -> {
+                val prevMerchantOwner = s.merchant?.ownerId
                 val bestHex = ExpansionAiEngine.chooseMerchantHex(pid, s.board, s.buildings, s.players[pid])
                 if (bestHex != null) {
                     _state.update { it.copy(merchant = MerchantPiece(ownerId = pid, hexId = bestHex)) }
+                    if (prevMerchantOwner != null && isLocalHudPlayer(prevMerchantOwner)) {
+                        val hexTerrain = s.board.hexes.getOrNull(bestHex)?.terrain?.displayName ?: "a hex"
+                        awaitOpponentCardAlert(
+                            actorId = pid,
+                            cardTitle = card.displayName,
+                            cardGlyph = card.glyph,
+                            cardDescription = card.description,
+                            progressDeck = card.deck,
+                            impactSummary = "Claimed the Merchant token away from you (-1 VP) and moved it to $hexTerrain.",
+                            boardImpactLabel = "-1 VP Merchant Claimed"
+                        )
+                    }
                 }
             }
             ProgressCardType.SMITH -> {
                 repeat(2) {
                     val cur = _state.value
                     val promotable = cur.knights.entries.firstOrNull {
-                        ExpansionRulesEngine.canPromoteKnight(it.key, pid, cur.players[pid], cur.knights, cur.turnNumber, ignoreTurnLimit = true)
+                        ExpansionRulesEngine.canPromoteKnight(it.key, pid, cur.players[pid], cur.knights, cur.turnNumber)
                     }
                     if (promotable != null) {
                         _state.update { st ->
-                            st.copy(knights = st.knights + (promotable.key to promotable.value.copy(strength = promotable.value.strength + 1)))
+                            st.copy(
+                                knights = st.knights + (
+                                    promotable.key to promotable.value.copy(
+                                        strength = promotable.value.strength + 1,
+                                        promotedTurn = st.turnNumber
+                                    )
+                                    )
+                            )
                         }
                     }
                 }
@@ -7255,6 +7880,8 @@ class GameViewModel : ViewModel() {
             }
             ProgressCardType.RESOURCE_MONOPOLY -> {
                 val targetRes = ExpansionAiEngine.chooseBestResourceMonopoly(pid, s.players)
+                val localSeat = s.localSeatId
+                val humanLoss = minOf(2, s.players.getOrNull(localSeat)?.res?.get(targetRes) ?: 0)
                 var gained = 0
                 _state.update { st ->
                     val updated = st.players.map { p ->
@@ -7268,9 +7895,23 @@ class GameViewModel : ViewModel() {
                     updated[pid] = self.copy(res = self.res + (targetRes to ((self.res[targetRes] ?: 0) + gained)))
                     st.copy(players = updated)
                 }
+                if (humanLoss > 0) {
+                    spawnCardDelta(targetRes, -humanLoss, "-$humanLoss MONO", isRobbed = true)
+                    awaitOpponentCardAlert(
+                        actorId = pid,
+                        cardTitle = card.displayName,
+                        cardGlyph = card.glyph,
+                        cardDescription = card.description,
+                        progressDeck = card.deck,
+                        impactSummary = "Forced you to hand over $humanLoss ${targetRes.displayName}!",
+                        lostResources = mapOf(targetRes to humanLoss)
+                    )
+                }
             }
             ProgressCardType.TRADE_MONOPOLY -> {
                 val targetComm = ExpansionAiEngine.chooseBestCommodityMonopoly(pid, s.players)
+                val localSeat = s.localSeatId
+                val humanLoss = minOf(1, s.players.getOrNull(localSeat)?.commodities?.get(targetComm) ?: 0)
                 var gained = 0
                 _state.update { st ->
                     val updated = st.players.map { p ->
@@ -7284,9 +7925,25 @@ class GameViewModel : ViewModel() {
                     updated[pid] = self.copy(commodities = self.commodities + (targetComm to ((self.commodities[targetComm] ?: 0) + gained)))
                     st.copy(players = updated)
                 }
+                if (humanLoss > 0) {
+                    spawnCommodityDelta(targetComm, -humanLoss, customLabel = "-$humanLoss MONO", isRobbed = true)
+                    awaitOpponentCardAlert(
+                        actorId = pid,
+                        cardTitle = card.displayName,
+                        cardGlyph = card.glyph,
+                        cardDescription = card.description,
+                        progressDeck = card.deck,
+                        impactSummary = "Forced you to hand over $humanLoss ${targetComm.displayName}!",
+                        lostCommodities = mapOf(targetComm to humanLoss)
+                    )
+                }
             }
             ProgressCardType.BISHOP -> {
                 val cur = _state.value
+                if (cur.isRobberLockedOut) return
+                val localSeat = cur.localSeatId
+                val beforeRes = cur.players.getOrNull(localSeat)?.res ?: emptyMap()
+                val beforeComm = cur.players.getOrNull(localSeat)?.commodities ?: emptyMap()
                 val targetHex = AiStrategyEngine.chooseRobberHex(
                     aiId = pid,
                     robberHex = cur.robberHex,
@@ -7301,9 +7958,41 @@ class GameViewModel : ViewModel() {
                     merchant = cur.merchant
                 )
                 executeRobberArrival(pid, targetHex, stealFromAll = true)
+                val post = _state.value
+                val afterLocal = post.players.getOrNull(localSeat)
+                val lostRes = diffLostResources(beforeRes, afterLocal?.res ?: emptyMap())
+                val lostComm = diffLostCommodities(beforeComm, afterLocal?.commodities ?: emptyMap())
+                val hexTile = post.board.hexes.getOrNull(targetHex)
+                val touchedLocal = hexTile != null && hexTile.vertices.any { post.buildings[it]?.owner == localSeat }
+                if (lostRes.isNotEmpty() || lostComm.isNotEmpty() || touchedLocal) {
+                    val stolenAny = lostRes.isNotEmpty() || lostComm.isNotEmpty()
+                    val hexDesc = hexTile?.let { h ->
+                        if (h.number != null) "${h.terrain.displayName} (${h.number})" else h.terrain.displayName
+                    } ?: "your hex"
+                    val summary = if (stolenAny) {
+                        "Moved the Robber onto your $hexDesc and stole a card from you!"
+                    } else {
+                        "Moved the Robber onto your $hexDesc, blocking its production!"
+                    }
+                    awaitOpponentCardAlert(
+                        actorId = pid,
+                        cardTitle = card.displayName,
+                        cardGlyph = card.glyph,
+                        cardDescription = card.description,
+                        progressDeck = card.deck,
+                        impactSummary = summary,
+                        lostResources = lostRes,
+                        lostCommodities = lostComm,
+                        boardImpactLabel = "Robber on $hexDesc",
+                        playImpactSound = !stolenAny
+                    )
+                }
             }
             ProgressCardType.SABOTEUR -> {
                 val cur = _state.value
+                val localSeat = cur.localSeatId
+                val beforeRes = cur.players.getOrNull(localSeat)?.res ?: emptyMap()
+                val beforeComm = cur.players.getOrNull(localSeat)?.commodities ?: emptyMap()
                 val selfVp = ExpansionRulesEngine.calcTotalVP(
                     pid = pid,
                     includeSecret = false,
@@ -7346,6 +8035,30 @@ class GameViewModel : ViewModel() {
                     }
                     st.copy(players = updated)
                 }
+                val afterLocal = _state.value.players.getOrNull(localSeat)
+                val lostRes = diffLostResources(beforeRes, afterLocal?.res ?: emptyMap())
+                val lostComm = diffLostCommodities(beforeComm, afterLocal?.commodities ?: emptyMap())
+                val totalLost = lostRes.values.sum() + lostComm.values.sum()
+                if (totalLost > 0) {
+                    lostRes.forEach { (res, amt) ->
+                        spawnCardDelta(res, -amt, "-$amt SABOTAGE", isRobbed = true)
+                    }
+                    lostComm.forEach { (comm, amt) ->
+                        spawnCommodityDelta(comm, -amt, customLabel = "-$amt SABOTAGE", isRobbed = true)
+                    }
+                    SoundSynthesizer.sfxDiscardFan()
+                    awaitOpponentCardAlert(
+                        actorId = pid,
+                        cardTitle = card.displayName,
+                        cardGlyph = card.glyph,
+                        cardDescription = card.description,
+                        progressDeck = card.deck,
+                        impactSummary = "Forced you to discard $totalLost card${if (totalLost == 1) "" else "s"} (half your hand)!",
+                        lostResources = lostRes,
+                        lostCommodities = lostComm,
+                        playImpactSound = false
+                    )
+                }
             }
             ProgressCardType.DIPLOMAT -> {
                 val cur = _state.value
@@ -7358,7 +8071,8 @@ class GameViewModel : ViewModel() {
                     longestRoadOwner = cur.longestRoadOwner,
                     largestArmyOwner = cur.largestArmyOwner,
                     metropolises = cur.metropolises,
-                    merchant = cur.merchant
+                    merchant = cur.merchant,
+                    knights = cur.knights
                 )
                 if (oppRoad != null) {
                     val owner = cur.roads[oppRoad]!!
@@ -7368,6 +8082,19 @@ class GameViewModel : ViewModel() {
                         st.copy(roads = st.roads - oppRoad, players = updated)
                     }
                     updateAwardsAndCheckState()
+                    if (isLocalHudPlayer(owner)) {
+                        SoundSynthesizer.sfxBoardStoneGrind()
+                        awaitOpponentCardAlert(
+                            actorId = pid,
+                            cardTitle = card.displayName,
+                            cardGlyph = card.glyph,
+                            cardDescription = card.description,
+                            progressDeck = card.deck,
+                            impactSummary = "Removed 1 of your open Roads from the island and returned it to your supply!",
+                            boardImpactLabel = "1 Open Road Removed",
+                            playImpactSound = false
+                        )
+                    }
                 }
             }
             ProgressCardType.INTRIGUE -> {
@@ -7375,8 +8102,48 @@ class GameViewModel : ViewModel() {
                 val targets = ExpansionRulesEngine.getIntrigueTargetKnights(pid, cur.board, cur.roads, cur.knights)
                 val targetV = targets.maxByOrNull { cur.knights[it]?.strength ?: 0 }
                 if (targetV != null) {
-                    _state.update { st -> st.copy(knights = st.knights - targetV) }
+                    val victimK = cur.knights[targetV]
+                    var retreatedTo: Int? = null
+                    _state.update { st ->
+                        val updated = (st.knights - targetV).toMutableMap()
+                        if (victimK != null) {
+                            val retreatSpots = ExpansionRulesEngine.getValidKnightRetreatVertices(
+                                fromVid = targetV,
+                                ownerId = victimK.owner,
+                                board = st.board,
+                                buildings = st.buildings,
+                                roads = st.roads,
+                                ships = st.ships,
+                                knights = updated
+                            )
+                            val spot = retreatSpots.firstOrNull()
+                            if (spot != null) {
+                                retreatedTo = spot
+                                updated[spot] = victimK
+                            }
+                        }
+                        st.copy(knights = updated)
+                    }
                     updateAwardsAndCheckState()
+                    if (victimK != null && isLocalHudPlayer(victimK.owner)) {
+                        SoundSynthesizer.sfxKnightFlip()
+                        val tier = knightTierName(victimK.strength)
+                        val impactDetail = if (retreatedTo != null) {
+                            "Forced your $tier Knight (Strength ${victimK.strength}) to retreat along your road network!"
+                        } else {
+                            "Displaced your $tier Knight (Strength ${victimK.strength}) from the island!"
+                        }
+                        awaitOpponentCardAlert(
+                            actorId = pid,
+                            cardTitle = card.displayName,
+                            cardGlyph = card.glyph,
+                            cardDescription = card.description,
+                            progressDeck = card.deck,
+                            impactSummary = impactDetail,
+                            boardImpactLabel = "$tier Knight Displaced",
+                            playImpactSound = false
+                        )
+                    }
                 }
             }
             ProgressCardType.DESERTER -> {
@@ -7386,10 +8153,14 @@ class GameViewModel : ViewModel() {
                 if (targetV != null) {
                     val victimK = cur.knights[targetV]!!
                     _state.update { st -> st.copy(knights = st.knights - targetV) }
-                    val placeSpots = ExpansionRulesEngine.getValidKnightPlacementVertices(
-                        pid, cur.board, cur.buildings, cur.roads, cur.ships, _state.value.knights
-                    )
-                    if (placeSpots.isNotEmpty()) {
+                    val afterRemove = _state.value.knights
+                    val availableTier = ExpansionRulesEngine.pickAvailableKnightTier(pid, victimK.strength, afterRemove)
+                    val placeSpots = if (availableTier != null) {
+                        ExpansionRulesEngine.getOpenConnectedKnightVertices(
+                            pid, cur.board, cur.buildings, cur.roads, cur.ships, afterRemove
+                        )
+                    } else emptyList()
+                    if (placeSpots.isNotEmpty() && availableTier != null) {
                         val dest = ExpansionAiEngine.chooseKnightPlacementVertex(
                             aiId = pid,
                             validVertices = placeSpots,
@@ -7399,10 +8170,36 @@ class GameViewModel : ViewModel() {
                             roads = cur.roads
                         )
                         _state.update { st ->
-                            st.copy(knights = st.knights + (dest to victimK.copy(owner = pid, actedTurn = st.turnNumber)))
+                            st.copy(
+                                knights = st.knights + (
+                                    dest to KnightPiece(
+                                        owner = pid,
+                                        strength = availableTier,
+                                        isActive = victimK.isActive,
+                                        builtTurn = st.turnNumber,
+                                        actedTurn = -1,
+                                        activatedTurn = -1,
+                                        promotedTurn = -1
+                                    )
+                                    )
+                            )
                         }
                     }
                     updateAwardsAndCheckState()
+                    if (isLocalHudPlayer(victimK.owner)) {
+                        SoundSynthesizer.sfxKnightFlip()
+                        val tier = knightTierName(victimK.strength)
+                        awaitOpponentCardAlert(
+                            actorId = pid,
+                            cardTitle = card.displayName,
+                            cardGlyph = card.glyph,
+                            cardDescription = card.description,
+                            progressDeck = card.deck,
+                            impactSummary = "Forced your $tier Knight (Strength ${victimK.strength}) to desert and join ${ai.name}!",
+                            boardImpactLabel = "$tier Knight Deserted",
+                            playImpactSound = false
+                        )
+                    }
                 }
             }
             ProgressCardType.SPY -> {
@@ -7432,6 +8229,17 @@ class GameViewModel : ViewModel() {
                             st.copy(players = updated)
                         }
                         addLog("${ai.name} used Spy to steal a Progress Card from ${victim.name}!", AncientGlyph.SCROLL)
+                        if (isLocalHudPlayer(victimId)) {
+                            awaitOpponentCardAlert(
+                                actorId = pid,
+                                cardTitle = card.displayName,
+                                cardGlyph = card.glyph,
+                                cardDescription = card.description,
+                                progressDeck = card.deck,
+                                impactSummary = "Infiltrated your hand and stole your ${stolen.displayName} Progress Card!",
+                                stolenProgressCard = stolen
+                            )
+                        }
                     }
                 }
             }
@@ -7448,6 +8256,8 @@ class GameViewModel : ViewModel() {
                 )
                 if (victimId != null) {
                     val victimName = cur.players[victimId].name
+                    val beforeRes = cur.players[victimId].res
+                    val beforeComm = cur.players[victimId].commodities
                     val snapshot = AiTacticalContext.buildSnapshot(
                         aiId = pid,
                         vpTarget = cur.vpTarget,
@@ -7505,8 +8315,30 @@ class GameViewModel : ViewModel() {
                         st.copy(players = updated)
                     }
                     if (stolenCount > 0) {
-                        SoundSynthesizer.sfxCollect(hushed = true)
                         addLog("${ai.name} used Master Merchant to claim $stolenCount cards from $victimName!", AncientGlyph.BALANCE_SCALES)
+                        if (isLocalHudPlayer(victimId)) {
+                            val afterVictim = _state.value.players[victimId]
+                            val lostRes = diffLostResources(beforeRes, afterVictim.res)
+                            val lostComm = diffLostCommodities(beforeComm, afterVictim.commodities)
+                            lostRes.forEach { (res, amt) ->
+                                spawnCardDelta(res, -amt, "-$amt STOLEN", isRobbed = true)
+                            }
+                            lostComm.forEach { (comm, amt) ->
+                                spawnCommodityDelta(comm, -amt, customLabel = "-$amt STOLEN", isRobbed = true)
+                            }
+                            awaitOpponentCardAlert(
+                                actorId = pid,
+                                cardTitle = card.displayName,
+                                cardGlyph = card.glyph,
+                                cardDescription = card.description,
+                                progressDeck = card.deck,
+                                impactSummary = "Hand-picked $stolenCount card${if (stolenCount == 1) "" else "s"} straight from your hand!",
+                                lostResources = lostRes,
+                                lostCommodities = lostComm
+                            )
+                        } else {
+                            SoundSynthesizer.sfxCollect(hushed = true)
+                        }
                     }
                 }
             }
@@ -7525,6 +8357,7 @@ class GameViewModel : ViewModel() {
                 if (action != null) {
                     val (victimId, giveRes, takeComm) = action
                     val victimName = cur.players[victimId].name
+                    val beforeComm = cur.players[victimId].commodities[takeComm] ?: 0
                     _state.update { st ->
                         val p0 = st.players[pid]
                         val pv = st.players[victimId]
@@ -7547,11 +8380,29 @@ class GameViewModel : ViewModel() {
                         }
                         st.copy(players = updated)
                     }
-                    SoundSynthesizer.sfxTradeComplete(hushed = true)
-                    addLog(
-                        "Commercial Harbor: ${ai.name} gave 1 ${giveRes.displayName} to $victimName for 1 ${takeComm.displayName}!",
-                        AncientGlyph.HARBOR_PORT
-                    )
+                    val afterComm = _state.value.players[victimId].commodities[takeComm] ?: 0
+                    if (afterComm < beforeComm) {
+                        SoundSynthesizer.sfxTradeComplete(hushed = !isLocalHudPlayer(victimId))
+                        addLog(
+                            "Commercial Harbor: ${ai.name} gave 1 ${giveRes.displayName} to $victimName for 1 ${takeComm.displayName}!",
+                            AncientGlyph.HARBOR_PORT
+                        )
+                        if (isLocalHudPlayer(victimId)) {
+                            spawnCommodityDelta(takeComm, -1, customLabel = "-1 HARBOR", isRobbed = true)
+                            spawnCardDelta(giveRes, 1, "+1 HARBOR")
+                            awaitOpponentCardAlert(
+                                actorId = pid,
+                                cardTitle = card.displayName,
+                                cardGlyph = card.glyph,
+                                cardDescription = card.description,
+                                progressDeck = card.deck,
+                                impactSummary = "Forced a harbor trade: took 1 ${takeComm.displayName} from you and gave you 1 ${giveRes.displayName}.",
+                                lostCommodities = mapOf(takeComm to 1),
+                                gainedResources = mapOf(giveRes to 1),
+                                playImpactSound = false
+                            )
+                        }
+                    }
                 }
             }
             ProgressCardType.INVENTOR -> {
@@ -7572,8 +8423,10 @@ class GameViewModel : ViewModel() {
                 )
                 if (swap != null) {
                     val (firstId, secondId) = swap
-                    val n1 = cur.board.hexes[firstId].number
-                    val n2 = cur.board.hexes[secondId].number
+                    val h1 = cur.board.hexes[firstId]
+                    val h2 = cur.board.hexes[secondId]
+                    val n1 = h1.number
+                    val n2 = h2.number
                     _state.update { st ->
                         val swappedHexes = st.board.hexes.map { h ->
                             when (h.id) {
@@ -7586,6 +8439,26 @@ class GameViewModel : ViewModel() {
                     }
                     SoundSynthesizer.sfxBoardStoneGrind()
                     addLog("${ai.name} played Inventor and swapped number tokens $n1 and $n2!", AncientGlyph.TOKEN_NUMBER)
+                    val localSeat = cur.localSeatId
+                    val hitsFirst = h1.vertices.any { cur.buildings[it]?.owner == localSeat }
+                    val hitsSecond = h2.vertices.any { cur.buildings[it]?.owner == localSeat }
+                    if ((hitsFirst || hitsSecond) && n1 != null && n2 != null) {
+                        val summary = when {
+                            hitsFirst && hitsSecond -> "Swapped two of your hexes: ${h1.terrain.displayName} ($n1 → $n2) and ${h2.terrain.displayName} ($n2 → $n1)."
+                            hitsFirst -> "Changed your ${h1.terrain.displayName} hex token from $n1 to $n2 (swapped with ${h2.terrain.displayName})."
+                            else -> "Changed your ${h2.terrain.displayName} hex token from $n2 to $n1 (swapped with ${h1.terrain.displayName})."
+                        }
+                        awaitOpponentCardAlert(
+                            actorId = pid,
+                            cardTitle = card.displayName,
+                            cardGlyph = card.glyph,
+                            cardDescription = card.description,
+                            progressDeck = card.deck,
+                            impactSummary = summary,
+                            boardImpactLabel = "Tokens Swapped: $n1 ↔ $n2",
+                            playImpactSound = false
+                        )
+                    }
                 }
             }
             else -> {
@@ -7848,8 +8721,6 @@ class GameViewModel : ViewModel() {
         val s = _state.value
         if (s.playMode == PlayMode.LAN_HOST && s.lanState.status == LanStatus.HOSTING && !s.isInGame) {
             lanSessionManager.broadcastLobby(buildHostLobbySnapshot(s))
-        } else if (s.playMode == PlayMode.ONLINE_HOST && s.onlineState.status == OnlineConnectionStatus.IN_LOBBY && !s.isInGame) {
-            scheduleOnlineLobbySync()
         }
     }
 
@@ -8136,6 +9007,7 @@ class GameViewModel : ViewModel() {
                 pirateHex = payload.pirateHex,
                 shipMovedThisTurn = payload.shipMovedThisTurn,
                 barbarianPosition = payload.barbarianPosition,
+                firstBarbarianAttackResolved = payload.firstBarbarianAttackResolved,
                 lastEventDie = payload.lastEventDie,
                 lastRedDie = payload.lastRedDie,
                 knights = payload.knights,
@@ -8149,6 +9021,7 @@ class GameViewModel : ViewModel() {
                 pendingHumanDiscards = payload.pendingHumanDiscards,
                 pendingHumanGoldPicks = payload.pendingHumanGoldPicks,
                 pendingHumanPillage = payload.pendingHumanPillage,
+                pendingBarbarianDeckPicks = payload.pendingBarbarianDeckPicks,
                 pendingProgressCardDiscards = payload.pendingProgressCardDiscards,
                 activeHumanTradeOffer = payload.activeHumanTradeOffer,
                 activeModal = syncedModal,
@@ -8212,30 +9085,48 @@ class GameViewModel : ViewModel() {
                     runCatching { ResourceType.valueOf(it) }.getOrNull()?.let { r -> pickGoldResource(r) }
                 }
                 "PILLAGE_CITY" -> (payload["vid"] as? Number)?.toInt()?.let { confirmBarbarianPillage(it) }
+                "PICK_BARBARIAN_DECK" -> (payload["deck"] as? String)?.let {
+                    runCatching { ProgressCardDeck.valueOf(it) }.getOrNull()?.let { d -> confirmBarbarianRewardDeck(d) }
+                }
                 "SELECT_STEAL" -> (payload["victimId"] as? Number)?.toInt()?.let { selectStealTarget(it) }
                 "BANK_TRADE" -> {
-                    val give = (payload["give"] as? String)?.let { runCatching { ResourceType.valueOf(it) }.getOrNull() }
-                    val get = (payload["get"] as? String)?.let { runCatching { ResourceType.valueOf(it) }.getOrNull() }
+                    val giveRes = (payload["give"] as? String)?.let { runCatching { ResourceType.valueOf(it) }.getOrNull() }
+                    val giveComm = (payload["giveComm"] as? String)?.let { runCatching { CommodityType.valueOf(it) }.getOrNull() }
+                    val getRes = (payload["get"] as? String)?.let { runCatching { ResourceType.valueOf(it) }.getOrNull() }
+                    val getComm = (payload["getComm"] as? String)?.let { runCatching { CommodityType.valueOf(it) }.getOrNull() }
                     val batches = ((payload["batches"] as? Number)?.toInt() ?: 1).coerceIn(1, 10)
-                    if (give != null && get != null) executeBankTrade(give, get, batches)
+                    executeMaritimeBankTrade(giveRes, giveComm, getRes, getComm, batches)
                 }
                 "COMMODITY_BANK_TRADE" -> {
                     val give = (payload["give"] as? String)?.let { runCatching { CommodityType.valueOf(it) }.getOrNull() }
-                    val get = (payload["get"] as? String)?.let { runCatching { ResourceType.valueOf(it) }.getOrNull() }
-                    if (give != null && get != null) executeCommodityBankTrade(give, get)
+                    val getRes = (payload["get"] as? String)?.let { runCatching { ResourceType.valueOf(it) }.getOrNull() }
+                    val getComm = (payload["getComm"] as? String)?.let { runCatching { CommodityType.valueOf(it) }.getOrNull() }
+                    val batches = ((payload["batches"] as? Number)?.toInt() ?: 1).coerceIn(1, 10)
+                    if (give != null && (getRes != null || getComm != null)) {
+                        executeMaritimeBankTrade(giveComm = give, getRes = getRes, getComm = getComm, batches = batches)
+                    }
                 }
-                "AI_TABLE_TRADE" -> executeAiTrade(parseResMap(payload["give"]), parseResMap(payload["get"]))
+                "AI_TABLE_TRADE" -> executeAiTrade(
+                    giveMap = parseResMap(payload["give"]),
+                    getMap = parseResMap(payload["get"]),
+                    giveCommMap = parseCommMap(payload["giveComm"]),
+                    getCommMap = parseCommMap(payload["getComm"])
+                )
                 "AI_DIRECT_TRADE" -> {
                     val rivalId = (payload["rivalId"] as? Number)?.toInt() ?: return
                     val give = parseResMap(payload["give"])
                     val get = parseResMap(payload["get"])
-                    sendCounterOfferToRival(rivalId, give, get)
+                    val giveComm = parseCommMap(payload["giveComm"])
+                    val getComm = parseCommMap(payload["getComm"])
+                    sendCounterOfferToRival(rivalId, give, get, giveComm, getComm)
                 }
                 "PROPOSE_HUMAN_TRADE" -> {
                     val give = parseResMap(payload["give"])
                     val want = parseResMap(payload["want"])
+                    val giveComm = parseCommMap(payload["giveComm"])
+                    val wantComm = parseCommMap(payload["wantComm"])
                     val targets = (payload["targets"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
-                    proposeHumanTrade(give, want, targets)
+                    proposeHumanTrade(give, want, targets, giveComm, wantComm)
                 }
                 "RESPOND_HUMAN_TRADE" -> {
                     val accept = payload["accept"] as? Boolean ?: false
@@ -8285,1107 +9176,10 @@ class GameViewModel : ViewModel() {
         }
     }
 
-    // =========================================================================
-    // ONLINE CROSS-INTERNET MULTIPLAYER (FIREBASE FIRESTORE + GOOGLE SIGN-IN)
-    // =========================================================================
-
     private fun sendRemoteClientAction(action: String, payload: Map<String, Any?> = emptyMap()) {
         val s = _state.value
-        when (s.playMode) {
-            PlayMode.LAN_CLIENT -> lanSessionManager.sendClientAction(action, payload)
-            PlayMode.ONLINE_CLIENT -> {
-                val repo = onlineRepo ?: return
-                val room = s.onlineState.activeRoom ?: return
-                val seatIdx = s.onlineState.localSeatId
-                viewModelScope.launch {
-                    repo.submitAction(
-                        roomCode = room.roomCode,
-                        hostUid = room.hostUid,
-                        seatIndex = seatIdx,
-                        actionType = action,
-                        payload = payload
-                    ).onFailure { err ->
-                        _state.update {
-                            it.copy(
-                                onlineState = it.onlineState.copy(
-                                    errorMessage = friendlyFirestoreErrorMessage(err)
-                                )
-                            )
-                        }
-                    }
-                }
-            }
-            else -> Unit
-        }
-    }
-
-    fun attachOnlineContext(context: Context) {
-        if (onlineRepo != null) return
-        onlineRepo = OnlineMatchRepository(context.applicationContext)
-        val uid = _state.value.onlineState.authUid
-        if (!uid.isNullOrBlank()) {
-            startOnlineBrowserListeners(uid)
-        }
-    }
-
-    fun setOnlineSigningIn(signingIn: Boolean, error: String? = null) {
-        _state.update { s ->
-            s.copy(
-                onlineState = s.onlineState.copy(
-                    isSigningIn = signingIn,
-                    authError = error
-                )
-            )
-        }
-    }
-
-    fun detachOnlineListenersForSignOut() {
-        stopAllOnlineListeners()
-    }
-
-    fun onOnlineAuthStateChanged(uid: String?, displayName: String?) {
-        if (uid.isNullOrBlank()) {
-            stopAllOnlineListeners()
-            val wasInOnlineGame = _state.value.isInGame && _state.value.playMode.isOnline
-            _state.update { s ->
-                s.copy(
-                    isInGame = if (wasInOnlineGame) false else s.isInGame,
-                    playMode = if (s.playMode == PlayMode.ONLINE_CLIENT) PlayMode.ONLINE_HOST else s.playMode,
-                    onlineState = s.onlineState.copy(
-                        authUid = null,
-                        authDisplayName = null,
-                        isSigningIn = false,
-                        status = OnlineConnectionStatus.SIGNED_OUT,
-                        activeRoomCode = null,
-                        activeRoom = null,
-                        publicLobbies = emptyList(),
-                        myActiveMatches = emptyList(),
-                        isLoadingBrowser = false,
-                        errorMessage = null,
-                        statusNote = ""
-                    )
-                )
-            }
-            return
-        }
-
-        val cleanDisplay = displayName?.trim()?.take(18).orEmpty()
-        _state.update { s ->
-            val curName = s.onlineState.localPlayerName
-            val resolvedName = if (curName.isBlank() || curName == "Player") {
-                cleanDisplay.ifBlank { "Player" }
-            } else {
-                curName
-            }
-            val nextStatus = if (s.onlineState.status == OnlineConnectionStatus.SIGNED_OUT) {
-                OnlineConnectionStatus.IDLE
-            } else {
-                s.onlineState.status
-            }
-            s.copy(
-                onlineState = s.onlineState.copy(
-                    authUid = uid,
-                    authDisplayName = cleanDisplay.ifBlank { null },
-                    localPlayerName = resolvedName,
-                    isSigningIn = false,
-                    authError = null,
-                    status = nextStatus
-                )
-            )
-        }
-        startOnlineBrowserListeners(uid)
-    }
-
-    private fun startOnlineBrowserListeners(uid: String) {
-        val repo = onlineRepo ?: return
-        if (uid.isBlank()) return
-        onlinePublicBrowserJob?.cancel()
-        onlineMyMatchesJob?.cancel()
-        _state.update { it.copy(onlineState = it.onlineState.copy(isLoadingBrowser = true)) }
-
-        onlinePublicBrowserJob = viewModelScope.launch {
-            try {
-                repo.observePublicLobbies().collect { lobbies ->
-                    _state.update { s ->
-                        s.copy(
-                            onlineState = s.onlineState.copy(
-                                publicLobbies = lobbies,
-                                isLoadingBrowser = false
-                            )
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { s ->
-                    s.copy(
-                        onlineState = s.onlineState.copy(
-                            isLoadingBrowser = false,
-                            errorMessage = friendlyFirestoreErrorMessage(e)
-                        )
-                    )
-                }
-            }
-        }
-
-        onlineMyMatchesJob = viewModelScope.launch {
-            try {
-                repo.observeMyActiveMatches(uid).collect { matches ->
-                    _state.update { s ->
-                        s.copy(onlineState = s.onlineState.copy(myActiveMatches = matches))
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { s ->
-                    s.copy(
-                        onlineState = s.onlineState.copy(
-                            errorMessage = friendlyFirestoreErrorMessage(e)
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    private fun stopOnlineMatchSessionOnly() {
-        onlineRoomJob?.cancel()
-        onlineRoomJob = null
-        onlineSeatViewJob?.cancel()
-        onlineSeatViewJob = null
-        onlineActionsJob?.cancel()
-        onlineActionsJob = null
-        onlinePublishJob?.cancel()
-        onlinePublishJob = null
-        onlineLobbySyncJob?.cancel()
-        onlineLobbySyncJob = null
-        processedOnlineActionIds.clear()
-    }
-
-    private fun stopAllOnlineListeners() {
-        stopOnlineMatchSessionOnly()
-        onlinePublicBrowserJob?.cancel()
-        onlinePublicBrowserJob = null
-        onlineMyMatchesJob?.cancel()
-        onlineMyMatchesJob = null
-    }
-
-    fun setOnlineVisibility(visibility: OnlineRoomVisibility) {
-        SoundSynthesizer.sfxStoneButtonClick()
-        emitHaptic(TactilePulse.STONE_TAP)
-        _state.update { s ->
-            val updatedRoom = s.onlineState.activeRoom?.copy(visibility = visibility)
-            s.copy(
-                onlineState = s.onlineState.copy(
-                    preferredVisibility = visibility,
-                    activeRoom = updatedRoom
-                )
-            )
-        }
-        scheduleOnlineLobbySync()
-    }
-
-    fun setOnlineJoinCodeInput(raw: String) {
-        val cleaned = OnlineMatchRepository.normalizeRoomCode(raw)
-        _state.update { s ->
-            s.copy(
-                onlineState = s.onlineState.copy(
-                    joinCodeInput = cleaned,
-                    errorMessage = null
-                )
-            )
-        }
-    }
-
-    fun updateOnlineLocalName(name: String) {
-        val cleaned = LanProtocol.sanitizeName(name, "Player")
-        _state.update { s ->
-            val room = s.onlineState.activeRoom
-            val updatedRoom = if (room != null && s.playMode == PlayMode.ONLINE_HOST && room.status == OnlineRoomStatus.LOBBY) {
-                room.copy(
-                    hostName = cleaned,
-                    seats = room.seats.map { seat ->
-                        if (seat.seatIndex == 0) seat.copy(name = cleaned) else seat
-                    }
-                )
-            } else room
-            s.copy(
-                onlineState = s.onlineState.copy(
-                    localPlayerName = cleaned,
-                    activeRoom = updatedRoom
-                )
-            )
-        }
-        val st = _state.value
-        val roomCode = st.onlineState.activeRoomCode ?: return
-        if (st.playMode == PlayMode.ONLINE_HOST && st.onlineState.status == OnlineConnectionStatus.IN_LOBBY) {
-            scheduleOnlineLobbySync()
-        } else if (st.playMode == PlayMode.ONLINE_CLIENT && st.onlineState.status == OnlineConnectionStatus.IN_LOBBY) {
-            viewModelScope.launch {
-                onlineRepo?.updateGuestSeat(roomCode = roomCode, newName = cleaned)
-            }
-        }
-    }
-
-    fun selectOnlineLocalColor(color: TokenColor) {
-        SoundSynthesizer.sfxStoneButtonClick()
-        emitHaptic(TactilePulse.STONE_TAP)
-        val st = _state.value
-        val room = st.onlineState.activeRoom
-        if (room != null && st.onlineState.status == OnlineConnectionStatus.IN_LOBBY) {
-            if (st.playMode == PlayMode.ONLINE_HOST) {
-                val hostSeat = room.seats.firstOrNull { it.seatIndex == 0 } ?: return
-                if (hostSeat.tokenColor == color) return
-                val updatedSeats = room.seats.toMutableList()
-                val conflictIdx = updatedSeats.indexOfFirst { it.seatIndex != 0 && it.tokenColor == color }
-                if (conflictIdx >= 0) {
-                    val conflict = updatedSeats[conflictIdx]
-                    if (conflict.slotMode == OnlineSeatSlotMode.HUMAN) {
-                        // Don't steal another human's selected color
-                        return
-                    }
-                    updatedSeats[conflictIdx] = conflict.copy(tokenColor = hostSeat.tokenColor)
-                }
-                updatedSeats[0] = hostSeat.copy(tokenColor = color)
-                _state.update { s ->
-                    s.copy(
-                        onlineState = s.onlineState.copy(
-                            localPreferredColor = color,
-                            activeRoom = room.copy(seats = updatedSeats)
-                        )
-                    )
-                }
-                scheduleOnlineLobbySync()
-                return
-            } else if (st.playMode == PlayMode.ONLINE_CLIENT) {
-                _state.update { s ->
-                    s.copy(onlineState = s.onlineState.copy(localPreferredColor = color))
-                }
-                viewModelScope.launch {
-                    onlineRepo?.updateGuestSeat(roomCode = room.roomCode, newColor = color)
-                }
-                return
-            }
-        }
-        _state.update { s ->
-            s.copy(onlineState = s.onlineState.copy(localPreferredColor = color))
-        }
-    }
-
-    fun createOnlineRoom() {
-        val repo = onlineRepo ?: return
-        val s = _state.value
-        val uid = s.onlineState.authUid
-        if (uid.isNullOrBlank()) {
-            _state.update {
-                it.copy(onlineState = it.onlineState.copy(errorMessage = "Please sign in with Google first."))
-            }
-            return
-        }
-        SoundSynthesizer.sfxBronzeLatch()
-        emitHaptic(TactilePulse.BRONZE_CONFIRM)
-        stopOnlineMatchSessionOnly()
-        _state.update {
-            it.copy(
-                playMode = PlayMode.ONLINE_HOST,
-                onlineState = it.onlineState.copy(
-                    status = OnlineConnectionStatus.CREATING,
-                    errorMessage = null,
-                    statusNote = "Creating online table..."
-                )
-            )
-        }
-        viewModelScope.launch {
-            val res = repo.createRoom(
-                hostName = s.onlineState.localPlayerName.ifBlank { s.onlineState.authDisplayName ?: "Host" },
-                hostColor = s.onlineState.localPreferredColor,
-                visibility = s.onlineState.preferredVisibility,
-                expansionMode = s.expansionMode,
-                seafarersScenario = s.seafarersScenario,
-                playerCount = s.playerCount,
-                vpTarget = s.vpTarget,
-                aiDifficulty = s.aiDifficulty,
-                aiSpeed = s.aiSpeed,
-                randomizerConfig = s.randomizerConfig,
-                previewBoard = s.previewBoard
-            )
-            res.onSuccess { summary ->
-                _state.update { st ->
-                    st.copy(
-                        playMode = PlayMode.ONLINE_HOST,
-                        onlineState = st.onlineState.copy(
-                            status = OnlineConnectionStatus.IN_LOBBY,
-                            activeRoomCode = summary.roomCode,
-                            activeRoom = summary,
-                            localSeatId = 0,
-                            errorMessage = null,
-                            statusNote = "Share code ${summary.roomCode} or wait for players to join."
-                        )
-                    )
-                }
-                observeOnlineRoom(summary.roomCode)
-                observeOnlineHostActions(summary.roomCode, uid)
-            }.onFailure { err ->
-                _state.update { st ->
-                    st.copy(
-                        onlineState = st.onlineState.copy(
-                            status = OnlineConnectionStatus.ERROR,
-                            errorMessage = friendlyFirestoreErrorMessage(err),
-                            statusNote = ""
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    fun joinOnlineRoom(rawCode: String) {
-        val repo = onlineRepo ?: return
-        val s = _state.value
-        val uid = s.onlineState.authUid
-        if (uid.isNullOrBlank()) {
-            _state.update {
-                it.copy(onlineState = it.onlineState.copy(errorMessage = "Please sign in with Google first."))
-            }
-            return
-        }
-        val code = OnlineMatchRepository.normalizeRoomCode(rawCode)
-        if (!OnlineMatchRepository.isValidRoomCode(code)) {
-            _state.update {
-                it.copy(onlineState = it.onlineState.copy(errorMessage = "Enter a valid 6-character room code."))
-            }
-            return
-        }
-        SoundSynthesizer.sfxBronzeLatch()
-        emitHaptic(TactilePulse.STONE_TAP)
-        stopOnlineMatchSessionOnly()
-        _state.update {
-            it.copy(
-                onlineState = it.onlineState.copy(
-                    status = OnlineConnectionStatus.JOINING,
-                    errorMessage = null,
-                    statusNote = "Joining room #$code..."
-                )
-            )
-        }
-        viewModelScope.launch {
-            val res = repo.joinRoom(
-                rawRoomCode = code,
-                playerName = s.onlineState.localPlayerName.ifBlank { s.onlineState.authDisplayName ?: "Player" },
-                preferredColor = s.onlineState.localPreferredColor
-            )
-            res.onSuccess { (room, seatIndex) ->
-                if (room.hostUid == uid) {
-                    if (room.status == OnlineRoomStatus.ACTIVE) {
-                        rejoinOnlineMatch(room)
-                    } else {
-                        _state.update { st ->
-                            st.copy(
-                                playMode = PlayMode.ONLINE_HOST,
-                                expansionMode = room.expansionMode,
-                                seafarersScenario = room.seafarersScenario,
-                                playerCount = room.playerCount,
-                                vpTarget = room.vpTarget,
-                                aiDifficulty = room.aiDifficulty,
-                                aiSpeed = room.aiSpeed,
-                                randomizerConfig = room.randomizerConfig,
-                                previewBoard = room.previewBoard ?: st.previewBoard,
-                                onlineState = st.onlineState.copy(
-                                    status = OnlineConnectionStatus.IN_LOBBY,
-                                    activeRoomCode = room.roomCode,
-                                    activeRoom = room,
-                                    localSeatId = 0,
-                                    preferredVisibility = room.visibility,
-                                    errorMessage = null,
-                                    statusNote = "Reconnected to your lobby #${room.roomCode}."
-                                )
-                            )
-                        }
-                        observeOnlineRoom(room.roomCode)
-                        observeOnlineHostActions(room.roomCode, uid)
-                    }
-                } else {
-                    val mySeat = room.seats.firstOrNull { it.seatIndex == seatIndex }
-                    val activePlayerIdx = room.activeSeats.indexOfFirst { it.uid == uid }.takeIf { it >= 0 } ?: seatIndex
-                    _state.update { st ->
-                        st.copy(
-                            playMode = PlayMode.ONLINE_CLIENT,
-                            expansionMode = room.expansionMode,
-                            seafarersScenario = room.seafarersScenario,
-                            playerCount = room.playerCount,
-                            vpTarget = room.vpTarget,
-                            aiDifficulty = room.aiDifficulty,
-                            aiSpeed = room.aiSpeed,
-                            randomizerConfig = room.randomizerConfig,
-                            previewBoard = room.previewBoard ?: st.previewBoard,
-                            onlineState = st.onlineState.copy(
-                                status = if (room.status == OnlineRoomStatus.ACTIVE) OnlineConnectionStatus.IN_MATCH else OnlineConnectionStatus.IN_LOBBY,
-                                activeRoomCode = room.roomCode,
-                                activeRoom = room,
-                                localSeatId = activePlayerIdx,
-                                localPreferredColor = mySeat?.tokenColor ?: st.onlineState.localPreferredColor,
-                                errorMessage = null,
-                                statusNote = if (room.status == OnlineRoomStatus.ACTIVE) {
-                                    "Rejoining match #${room.roomCode}..."
-                                } else {
-                                    "Joined room #${room.roomCode}. Tap Ready when set."
-                                }
-                            )
-                        )
-                    }
-                    observeOnlineRoom(room.roomCode)
-                    observeOnlineClientSeatView(room.roomCode, uid)
-                }
-            }.onFailure { err ->
-                _state.update { st ->
-                    st.copy(
-                        onlineState = st.onlineState.copy(
-                            status = OnlineConnectionStatus.ERROR,
-                            errorMessage = friendlyFirestoreErrorMessage(err),
-                            statusNote = ""
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    fun rejoinOnlineMatch(room: OnlineRoomSummary) {
-        val repo = onlineRepo ?: return
-        val uid = _state.value.onlineState.authUid ?: return
-        if (room.status == OnlineRoomStatus.LOBBY) {
-            joinOnlineRoom(room.roomCode)
-            return
-        }
-        SoundSynthesizer.sfxStartMatch()
-        emitHaptic(TactilePulse.BRONZE_CONFIRM)
-        stopOnlineMatchSessionOnly()
-
-        if (room.hostUid == uid) {
-            _state.update { st ->
-                st.copy(
-                    playMode = PlayMode.ONLINE_HOST,
-                    onlineState = st.onlineState.copy(
-                        status = OnlineConnectionStatus.JOINING,
-                        activeRoomCode = room.roomCode,
-                        activeRoom = room,
-                        localSeatId = 0,
-                        errorMessage = null,
-                        statusNote = "Restoring authoritative match #${room.roomCode}..."
-                    )
-                )
-            }
-            viewModelScope.launch {
-                val res = repo.loadHostAuthoritativeState(room.roomCode)
-                res.onSuccess { pair ->
-                    if (pair == null) {
-                        _state.update { st ->
-                            st.copy(
-                                onlineState = st.onlineState.copy(
-                                    status = OnlineConnectionStatus.ERROR,
-                                    errorMessage = "Saved cloud state for #${room.roomCode} could not be found."
-                                )
-                            )
-                        }
-                        return@onSuccess
-                    }
-                    val (payload, savedVersion) = pair
-                    onlineStateVersion = savedVersion.coerceAtLeast(room.stateVersion)
-                    restoreHostOnlineMatchState(room, payload)
-                    observeOnlineRoom(room.roomCode)
-                    observeOnlineHostActions(room.roomCode, uid)
-                }.onFailure { err ->
-                    _state.update { st ->
-                        st.copy(
-                            onlineState = st.onlineState.copy(
-                                status = OnlineConnectionStatus.ERROR,
-                                errorMessage = friendlyFirestoreErrorMessage(err)
-                            )
-                        )
-                    }
-                }
-            }
-        } else {
-            val activePlayerIdx = room.activeSeats.indexOfFirst { it.uid == uid }.takeIf { it >= 0 } ?: 1
-            _state.update { st ->
-                st.copy(
-                    playMode = PlayMode.ONLINE_CLIENT,
-                    onlineState = st.onlineState.copy(
-                        status = OnlineConnectionStatus.IN_MATCH,
-                        activeRoomCode = room.roomCode,
-                        activeRoom = room,
-                        localSeatId = activePlayerIdx,
-                        errorMessage = null,
-                        statusNote = "Loading match #${room.roomCode}..."
-                    )
-                )
-            }
-            observeOnlineRoom(room.roomCode)
-            observeOnlineClientSeatView(room.roomCode, uid)
-        }
-    }
-
-    private fun restoreHostOnlineMatchState(
-        room: OnlineRoomSummary,
-        payload: com.example.data.SavedMatchPayload
-    ) {
-        activeTurnJob?.cancel()
-        activeTurnJob = null
-        discardDeferred?.cancel()
-        discardDeferred = null
-        stealDeferred?.cancel()
-        stealDeferred = null
-        aiTableTradeDeferred?.cancel()
-        aiTableTradeDeferred = null
-        goldPickDeferred?.cancel()
-        goldPickDeferred = null
-        pillageDeferred?.cancel()
-        pillageDeferred = null
-        progressDiscardDeferred?.cancel()
-        progressDiscardDeferred = null
-        multiHumanWaitDeferred?.cancel()
-        multiHumanWaitDeferred = null
-        undoStack.clear()
-
-        val activePlayerIsHuman = payload.players.getOrNull(payload.currentPlayer)?.isHuman == true
-        val restoredUiMode = when {
-            payload.phase == GamePhase.GAMEOVER -> UiMode.IDLE
-            payload.phase == GamePhase.SETUP -> {
-                if (activePlayerIsHuman) {
-                    if (payload.setupLastSettlement != null) UiMode.SETUP_ROAD else UiMode.SETUP_SETTLEMENT
-                } else UiMode.IDLE
-            }
-            !activePlayerIsHuman -> UiMode.IDLE
-            payload.freeRoadsLeft > 0 -> UiMode.FREE_ROAD
-            payload.uiMode == UiMode.MOVE_ROBBER -> UiMode.MOVE_ROBBER
-            payload.uiMode == UiMode.MOVE_ROBBER_OR_PIRATE -> UiMode.MOVE_ROBBER_OR_PIRATE
-            else -> UiMode.IDLE
-        }
-
-        val resumedLog = LogEntry(
-            turn = if (payload.phase == GamePhase.SETUP) "Setup" else "T${payload.turnNumber}",
-            msg = "Host rejoined Online match #${room.roomCode}.",
-            glyph = AncientGlyph.HARBOR_PORT
-        )
-
-        _state.update { st ->
-            st.copy(
-                isInGame = true,
-                playMode = PlayMode.ONLINE_HOST,
-                viewingPlayerId = 0,
-                playerCount = payload.playerCount,
-                aiSpeed = payload.aiSpeed,
-                aiDifficulty = payload.aiDifficulty,
-                activeAiDifficulty = payload.activeAiDifficulty,
-                vpTarget = payload.vpTarget,
-                expansionMode = payload.expansionMode,
-                seafarersScenario = payload.seafarersScenario,
-                randomizerConfig = payload.randomizerConfig,
-                previewBoard = payload.board,
-                board = payload.board,
-                players = payload.players,
-                phase = payload.phase,
-                turnOrder = payload.turnOrder,
-                setupOrder = payload.setupOrder,
-                setupIdx = payload.setupIdx,
-                setupLastSettlement = payload.setupLastSettlement,
-                currentPlayer = payload.currentPlayer,
-                turnNumber = payload.turnNumber,
-                hasRolled = payload.hasRolled,
-                devPlayedThisTurn = payload.devPlayedThisTurn,
-                freeRoadsLeft = payload.freeRoadsLeft,
-                uiMode = restoredUiMode,
-                roads = payload.roads,
-                buildings = payload.buildings,
-                robberHex = payload.robberHex,
-                robberInFlight = false,
-                devDeck = payload.devDeck,
-                longestRoadOwner = payload.longestRoadOwner,
-                largestArmyOwner = payload.largestArmyOwner,
-                lastRoll = payload.lastRoll,
-                busy = false,
-                log = (listOf(resumedLog) + payload.log).take(80),
-                eventTicker = resumedLog.msg,
-                eventTickerGlyph = resumedLog.glyph,
-                activeModal = payload.pendingModal,
-                recentRolls = payload.recentRolls,
-                rollCounts = payload.rollCounts,
-                ships = payload.ships,
-                pirateHex = payload.pirateHex,
-                shipMovedThisTurn = payload.shipMovedThisTurn,
-                barbarianPosition = payload.barbarianPosition,
-                lastEventDie = payload.lastEventDie,
-                lastRedDie = payload.lastRedDie,
-                knights = payload.knights,
-                cityWalls = payload.cityWalls,
-                metropolises = payload.metropolises,
-                merchant = payload.merchant,
-                progressDecks = payload.progressDecks,
-                craneDiscountActive = payload.craneDiscountActive,
-                medicineDiscountActive = payload.medicineDiscountActive,
-                smithUpgradesLeft = payload.smithUpgradesLeft,
-                alchemistOverride = payload.alchemistOverride,
-                pendingHumanDiscards = payload.pendingHumanDiscards,
-                pendingHumanGoldPicks = payload.pendingHumanGoldPicks,
-                pendingHumanPillage = payload.pendingHumanPillage,
-                pendingProgressCardDiscards = payload.pendingProgressCardDiscards,
-                activeHumanTradeOffer = payload.activeHumanTradeOffer,
-                handoffCurtain = null,
-                onlineState = st.onlineState.copy(
-                    status = OnlineConnectionStatus.IN_MATCH,
-                    activeRoomCode = room.roomCode,
-                    activeRoom = room,
-                    localSeatId = 0,
-                    errorMessage = null,
-                    statusNote = "Hosting Online #${room.roomCode}"
-                )
-            )
-        }
-        lastOnlineBroadcastFingerprint = computeLanSyncFingerprint(_state.value)
-
-        val activePlayer = payload.players.getOrNull(payload.currentPlayer)
-        val hasPendingHumanChoices = payload.pendingHumanDiscards.isNotEmpty() ||
-            payload.pendingHumanGoldPicks.isNotEmpty() ||
-            payload.pendingHumanPillage.isNotEmpty() ||
-            payload.pendingProgressCardDiscards.isNotEmpty()
-        if (payload.phase != GamePhase.GAMEOVER &&
-            activePlayer != null &&
-            !activePlayer.isHuman &&
-            !hasPendingHumanChoices
-        ) {
-            runAITurn()
-        }
-    }
-
-    fun cycleOnlineHostSeatSlot(seatIndex: Int) {
-        val s = _state.value
-        if (s.isInGame || s.playMode != PlayMode.ONLINE_HOST) return
-        val room = s.onlineState.activeRoom ?: return
-        if (room.status != OnlineRoomStatus.LOBBY) return
-        if (seatIndex !in 1..3 || seatIndex !in room.seats.indices) return
-
-        SoundSynthesizer.sfxStoneButtonClick()
-        emitHaptic(TactilePulse.STONE_TAP)
-
-        val currentSeat = room.seats[seatIndex]
-        val activeCount = room.seats.count { it.slotMode != OnlineSeatSlotMode.CLOSED }
-        val aiFallbackName = DEFAULT_AI_NAMES.getOrElse(seatIndex) { "Rival ${seatIndex + 1}" }
-
-        val nextSeat = when (currentSeat.slotMode) {
-            OnlineSeatSlotMode.OPEN -> currentSeat.copy(
-                slotMode = OnlineSeatSlotMode.AI,
-                uid = "",
-                name = aiFallbackName,
-                ready = true
-            )
-            OnlineSeatSlotMode.AI -> if (activeCount > 3) {
-                currentSeat.copy(
-                    slotMode = OnlineSeatSlotMode.CLOSED,
-                    uid = "",
-                    name = "Closed",
-                    ready = true
-                )
-            } else {
-                currentSeat.copy(
-                    slotMode = OnlineSeatSlotMode.OPEN,
-                    uid = "",
-                    name = "Open Seat",
-                    ready = false
-                )
-            }
-            OnlineSeatSlotMode.CLOSED -> currentSeat.copy(
-                slotMode = OnlineSeatSlotMode.OPEN,
-                uid = "",
-                name = "Open Seat",
-                ready = false
-            )
-            OnlineSeatSlotMode.HUMAN -> currentSeat.copy(
-                slotMode = OnlineSeatSlotMode.OPEN,
-                uid = "",
-                name = "Open Seat",
-                ready = false
-            )
-        }
-
-        val updatedSeats = room.seats.toMutableList().apply { set(seatIndex, nextSeat) }
-        val nextPlayerCount = updatedSeats.count { it.slotMode != OnlineSeatSlotMode.CLOSED }.coerceIn(3, 4)
-        val updatedMembers = (listOf(room.hostUid) + updatedSeats
-            .filter { it.slotMode == OnlineSeatSlotMode.HUMAN && it.uid.isNotBlank() }
-            .map { it.uid }).distinct()
-
-        _state.update { st ->
-            st.copy(
-                playerCount = nextPlayerCount,
-                onlineState = st.onlineState.copy(
-                    activeRoom = room.copy(
-                        seats = updatedSeats,
-                        playerCount = nextPlayerCount,
-                        memberUids = updatedMembers
-                    )
-                )
-            )
-        }
-        scheduleOnlineLobbySync()
-    }
-
-    fun toggleOnlineClientReady() {
-        val s = _state.value
-        if (s.isInGame || s.playMode != PlayMode.ONLINE_CLIENT) return
-        val room = s.onlineState.activeRoom ?: return
-        val myUid = s.onlineState.authUid ?: return
-        val mySeat = room.seats.firstOrNull { it.slotMode == OnlineSeatSlotMode.HUMAN && it.uid == myUid } ?: return
-        SoundSynthesizer.sfxBronzeLatch()
-        emitHaptic(TactilePulse.STONE_TAP)
-        viewModelScope.launch {
-            onlineRepo?.updateGuestSeat(roomCode = room.roomCode, newReady = !mySeat.ready)
-                ?.onFailure { err ->
-                    _state.update { st ->
-                        st.copy(onlineState = st.onlineState.copy(errorMessage = friendlyFirestoreErrorMessage(err)))
-                    }
-                }
-        }
-    }
-
-    fun leaveOnlineRoom() {
-        val s = _state.value
-        val room = s.onlineState.activeRoom
-        val roomCode = s.onlineState.activeRoomCode
-        stopOnlineMatchSessionOnly()
-        if (roomCode != null && room?.status == OnlineRoomStatus.LOBBY) {
-            viewModelScope.launch {
-                onlineRepo?.leaveRoomLobby(roomCode)
-            }
-        }
-        _state.update { st ->
-            st.copy(
-                playMode = if (st.playMode == PlayMode.ONLINE_CLIENT) PlayMode.ONLINE_HOST else st.playMode,
-                onlineState = st.onlineState.copy(
-                    status = if (st.onlineState.isSignedIn) OnlineConnectionStatus.IDLE else OnlineConnectionStatus.SIGNED_OUT,
-                    activeRoomCode = null,
-                    activeRoom = null,
-                    errorMessage = null,
-                    statusNote = ""
-                )
-            )
-        }
-    }
-
-    fun startOnlineMatch() {
-        val s = _state.value
-        if (s.isInGame || s.playMode != PlayMode.ONLINE_HOST) return
-        val room = s.onlineState.activeRoom ?: return
-        if (!room.canHostStartMatch) {
-            _state.update { st ->
-                st.copy(
-                    onlineState = st.onlineState.copy(
-                        errorMessage = "Switch all Open seats to AI or Closed (3-4 total seats), and ensure joined players are Ready."
-                    )
-                )
-            }
-            return
-        }
-        val activeSeats = room.activeSeats
-        val builtSeatConfigs = activeSeats.mapIndexed { idx, seat ->
-            SeatConfig(
-                seatIndex = idx,
-                name = seat.name.ifBlank { if (seat.slotMode == OnlineSeatSlotMode.HUMAN) "Player ${idx + 1}" else DEFAULT_AI_NAMES.getOrElse(idx) { "Rival ${idx + 1}" } },
-                isHuman = seat.slotMode == OnlineSeatSlotMode.HUMAN,
-                tokenColor = seat.tokenColor,
-                peerId = seat.uid.takeIf { it.isNotBlank() },
-                isReady = true,
-                isConnected = true
-            )
-        }
-        onlineStateVersion = 0
-        processedOnlineActionIds.clear()
-        _state.update { st ->
-            st.copy(
-                playMode = PlayMode.ONLINE_HOST,
-                playerCount = builtSeatConfigs.size,
-                seatConfigs = builtSeatConfigs,
-                onlineState = st.onlineState.copy(
-                    status = OnlineConnectionStatus.IN_MATCH,
-                    localSeatId = 0,
-                    errorMessage = null,
-                    statusNote = "Online match #${room.roomCode} started!"
-                )
-            )
-        }
-        startNewMatch(usePreviewBoard = true)
-    }
-
-    private fun observeOnlineRoom(roomCode: String) {
-        val repo = onlineRepo ?: return
-        onlineRoomJob?.cancel()
-        onlineRoomJob = viewModelScope.launch {
-            try {
-                repo.observeRoom(roomCode).collect { room ->
-                    if (room == null) {
-                        stopOnlineMatchSessionOnly()
-                        _state.update { st ->
-                            st.copy(
-                                isInGame = if (st.playMode.isOnline) false else st.isInGame,
-                                playMode = if (st.playMode == PlayMode.ONLINE_CLIENT) PlayMode.ONLINE_HOST else st.playMode,
-                                onlineState = st.onlineState.copy(
-                                    status = OnlineConnectionStatus.IDLE,
-                                    activeRoomCode = null,
-                                    activeRoom = null,
-                                    statusNote = "The online lobby was closed by the host."
-                                )
-                            )
-                        }
-                        return@collect
-                    }
-                    val myUid = _state.value.onlineState.authUid
-                    _state.update { st ->
-                        if (st.playMode == PlayMode.ONLINE_CLIENT && !st.isInGame) {
-                            val mySeat = room.seats.firstOrNull { it.slotMode == OnlineSeatSlotMode.HUMAN && it.uid == myUid }
-                            val activePlayerIdx = room.activeSeats.indexOfFirst { it.uid == myUid }.takeIf { it >= 0 }
-                                ?: st.onlineState.localSeatId
-                            st.copy(
-                                expansionMode = room.expansionMode,
-                                seafarersScenario = room.seafarersScenario,
-                                playerCount = room.playerCount,
-                                vpTarget = room.vpTarget,
-                                aiDifficulty = room.aiDifficulty,
-                                aiSpeed = room.aiSpeed,
-                                randomizerConfig = room.randomizerConfig,
-                                previewBoard = room.previewBoard ?: st.previewBoard,
-                                onlineState = st.onlineState.copy(
-                                    activeRoom = room,
-                                    localSeatId = activePlayerIdx,
-                                    localPreferredColor = mySeat?.tokenColor ?: st.onlineState.localPreferredColor,
-                                    status = if (room.status == OnlineRoomStatus.ACTIVE) OnlineConnectionStatus.IN_MATCH else OnlineConnectionStatus.IN_LOBBY
-                                )
-                            )
-                        } else {
-                            st.copy(
-                                onlineState = st.onlineState.copy(activeRoom = room)
-                            )
-                        }
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { st ->
-                    st.copy(onlineState = st.onlineState.copy(errorMessage = friendlyFirestoreErrorMessage(e)))
-                }
-            }
-        }
-    }
-
-    private fun observeOnlineClientSeatView(roomCode: String, seatUid: String) {
-        val repo = onlineRepo ?: return
-        onlineSeatViewJob?.cancel()
-        onlineSeatViewJob = viewModelScope.launch {
-            try {
-                repo.observeSeatView(roomCode, seatUid).collect { update ->
-                    if (update != null) {
-                        applyOnlineClientSeatView(update)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { st ->
-                    st.copy(onlineState = st.onlineState.copy(errorMessage = friendlyFirestoreErrorMessage(e)))
-                }
-            }
-        }
-    }
-
-    private fun applyOnlineClientSeatView(update: OnlineMatchRepository.SeatViewUpdate) {
-        val payload = update.payload
-        val winnerId = update.winnerId.takeIf { it >= 0 }
-        _state.update { st ->
-            val mySeatId = update.seatIndex
-            val wasMyTurn = st.isInGame && st.currentPlayer == mySeatId
-            val isNowMyTurn = payload.currentPlayer == mySeatId && payload.phase != GamePhase.GAMEOVER
-            if (!wasMyTurn && isNowMyTurn) {
-                SoundSynthesizer.sfxYourTurnCue()
-            }
-            val syncedModal = when {
-                payload.phase == GamePhase.GAMEOVER && winnerId != null -> ActiveModal.Victory(winnerId)
-                payload.pendingModal != null -> payload.pendingModal
-                st.activeModal is ActiveModal.Trade ||
-                    st.activeModal is ActiveModal.DevCards ||
-                    st.activeModal is ActiveModal.CityImprovements ||
-                    st.activeModal is ActiveModal.ProgressCards ||
-                    st.activeModal is ActiveModal.KnightActions ||
-                    st.activeModal is ActiveModal.Log ||
-                    st.activeModal is ActiveModal.VictoryPoints ||
-                    st.activeModal is ActiveModal.Rules ||
-                    st.activeModal is ActiveModal.Details ||
-                    st.activeModal is ActiveModal.Menu -> st.activeModal
-                else -> null
-            }
-            st.copy(
-                isInGame = true,
-                playMode = PlayMode.ONLINE_CLIENT,
-                viewingPlayerId = mySeatId,
-                playerCount = payload.playerCount,
-                activeAiDifficulty = payload.activeAiDifficulty,
-                vpTarget = payload.vpTarget,
-                expansionMode = payload.expansionMode,
-                seafarersScenario = payload.seafarersScenario,
-                board = payload.board,
-                players = payload.players,
-                phase = payload.phase,
-                turnOrder = payload.turnOrder,
-                setupOrder = payload.setupOrder,
-                setupIdx = payload.setupIdx,
-                setupLastSettlement = payload.setupLastSettlement,
-                currentPlayer = payload.currentPlayer,
-                turnNumber = payload.turnNumber,
-                hasRolled = payload.hasRolled,
-                devPlayedThisTurn = payload.devPlayedThisTurn,
-                freeRoadsLeft = payload.freeRoadsLeft,
-                uiMode = payload.uiMode,
-                roads = payload.roads,
-                buildings = payload.buildings,
-                robberHex = payload.robberHex,
-                longestRoadOwner = payload.longestRoadOwner,
-                largestArmyOwner = payload.largestArmyOwner,
-                lastRoll = payload.lastRoll,
-                log = payload.log,
-                eventTicker = payload.log.firstOrNull()?.msg ?: st.eventTicker,
-                eventTickerGlyph = payload.log.firstOrNull()?.glyph,
-                recentRolls = payload.recentRolls,
-                rollCounts = payload.rollCounts,
-                ships = payload.ships,
-                pirateHex = payload.pirateHex,
-                shipMovedThisTurn = payload.shipMovedThisTurn,
-                barbarianPosition = payload.barbarianPosition,
-                lastEventDie = payload.lastEventDie,
-                lastRedDie = payload.lastRedDie,
-                knights = payload.knights,
-                cityWalls = payload.cityWalls,
-                metropolises = payload.metropolises,
-                merchant = payload.merchant,
-                craneDiscountActive = payload.craneDiscountActive,
-                medicineDiscountActive = payload.medicineDiscountActive,
-                smithUpgradesLeft = payload.smithUpgradesLeft,
-                alchemistOverride = payload.alchemistOverride,
-                pendingHumanDiscards = payload.pendingHumanDiscards,
-                pendingHumanGoldPicks = payload.pendingHumanGoldPicks,
-                pendingHumanPillage = payload.pendingHumanPillage,
-                pendingProgressCardDiscards = payload.pendingProgressCardDiscards,
-                activeHumanTradeOffer = payload.activeHumanTradeOffer,
-                activeModal = syncedModal,
-                handoffCurtain = null,
-                onlineState = st.onlineState.copy(
-                    status = OnlineConnectionStatus.IN_MATCH,
-                    localSeatId = mySeatId,
-                    errorMessage = null
-                )
-            )
-        }
-    }
-
-    private fun observeOnlineHostActions(roomCode: String, hostUid: String) {
-        val repo = onlineRepo ?: return
-        onlineActionsJob?.cancel()
-        onlineActionsJob = viewModelScope.launch {
-            try {
-                repo.observePendingActions(roomCode, hostUid).collect { actions ->
-                    for (item in actions) {
-                        if (!processedOnlineActionIds.add(item.id)) continue
-                        processIncomingOnlineAction(roomCode, item)
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update { st ->
-                    st.copy(onlineState = st.onlineState.copy(errorMessage = friendlyFirestoreErrorMessage(e)))
-                }
-            }
-        }
-    }
-
-    private fun processIncomingOnlineAction(roomCode: String, item: OnlineActionItem) {
-        val st = _state.value
-        val activeSeats = st.onlineState.activeRoom?.activeSeats.orEmpty()
-        val resolvedPlayerIdx = activeSeats.indexOfFirst {
-            it.slotMode == OnlineSeatSlotMode.HUMAN && it.uid == item.actorUid
-        }.takeIf { it >= 0 } ?: item.seatIndex
-
-        if (st.playMode == PlayMode.ONLINE_HOST && st.isInGame && resolvedPlayerIdx in st.players.indices) {
-            handleHostPeerAction(resolvedPlayerIdx, item.actionType, item.payload)
-        }
-        viewModelScope.launch {
-            onlineRepo?.markActionProcessed(roomCode, item.id)
-        }
-    }
-
-    private fun scheduleOnlineLobbySync() {
-        val repo = onlineRepo ?: return
-        onlineLobbySyncJob?.cancel()
-        onlineLobbySyncJob = viewModelScope.launch {
-            delay(180L)
-            val s = _state.value
-            val room = s.onlineState.activeRoom ?: return@launch
-            if (s.playMode != PlayMode.ONLINE_HOST || s.isInGame || room.status != OnlineRoomStatus.LOBBY) return@launch
-            repo.hostUpdateLobby(
-                roomCode = room.roomCode,
-                hostName = s.onlineState.localPlayerName.ifBlank { room.hostName },
-                visibility = s.onlineState.preferredVisibility,
-                expansionMode = s.expansionMode,
-                seafarersScenario = s.seafarersScenario,
-                vpTarget = s.vpTarget,
-                aiDifficulty = s.aiDifficulty,
-                aiSpeed = s.aiSpeed,
-                randomizerConfig = s.randomizerConfig,
-                previewBoard = s.previewBoard,
-                seats = room.seats
-            ).onFailure { err ->
-                _state.update { st ->
-                    st.copy(onlineState = st.onlineState.copy(errorMessage = friendlyFirestoreErrorMessage(err)))
-                }
-            }
-        }
-    }
-
-    private fun scheduleOnlineMatchPublish(immediate: Boolean = false) {
-        val repo = onlineRepo ?: return
-        onlinePublishJob?.cancel()
-        onlinePublishJob = viewModelScope.launch {
-            if (!immediate) delay(150L)
-            val s = _state.value
-            val room = s.onlineState.activeRoom ?: return@launch
-            if (s.playMode != PlayMode.ONLINE_HOST || !s.isInGame) return@launch
-            onlineStateVersion += 1
-            val winnerId = (s.activeModal as? ActiveModal.Victory)?.winnerId
-                ?: if (s.phase == GamePhase.GAMEOVER) {
-                    s.players.indices.maxByOrNull { pid ->
-                        ExpansionRulesEngine.calcTotalVP(
-                            pid = pid,
-                            includeSecret = true,
-                            players = s.players,
-                            buildings = s.buildings,
-                            longestRoadOwner = s.longestRoadOwner,
-                            largestArmyOwner = s.largestArmyOwner,
-                            metropolises = s.metropolises,
-                            merchant = s.merchant
-                        )
-                    } ?: -1
-                } else -1
-            val roomStatus = if (s.phase == GamePhase.GAMEOVER) OnlineRoomStatus.FINISHED else OnlineRoomStatus.ACTIVE
-            repo.hostPublishMatchState(
-                roomCode = room.roomCode,
-                fullState = s,
-                activeSeats = room.activeSeats,
-                stateVersion = onlineStateVersion,
-                winnerId = winnerId,
-                roomStatus = roomStatus
-            ).onFailure { err ->
-                _state.update { st ->
-                    st.copy(onlineState = st.onlineState.copy(errorMessage = friendlyFirestoreErrorMessage(err)))
-                }
-            }
+        if (s.playMode == PlayMode.LAN_CLIENT) {
+            lanSessionManager.sendClientAction(action, payload)
         }
     }
 }

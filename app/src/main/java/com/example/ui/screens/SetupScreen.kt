@@ -48,7 +48,6 @@ import com.example.model.AncientGlyph
 import com.example.model.ExpansionMode
 import com.example.model.GamePhase
 import com.example.model.LanStatus
-import com.example.model.OnlineConnectionStatus
 import com.example.model.PlayMode
 import com.example.model.SeafarersScenario
 import com.example.model.TokenColor
@@ -56,7 +55,6 @@ import com.example.ui.components.AncientGlyphIcon
 import com.example.ui.components.GameModalHost
 import com.example.ui.components.HexBoardCanvas
 import com.example.ui.components.LanLobbySection
-import com.example.ui.components.OnlineLobbyHubSection
 import com.example.ui.components.PassAndPlaySeatRosterSection
 import com.example.ui.components.TokenColorSwatchGrid
 import com.example.ui.haptics.rememberAncientHaptics
@@ -279,7 +277,7 @@ fun SetupScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // Play Mode Selector (2x2 Grid: Solo / Pass & Play / Wi-Fi LAN / Online)
+                        // Play Mode Selector (Solo / Pass & Play / Wi-Fi LAN)
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -307,11 +305,6 @@ fun SetupScreen(
                                         .heightIn(min = 48.dp)
                                         .testTag("mode_pass_play")
                                 )
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
                                 SetupOptionSlab(
                                     text = "Wi-Fi LAN",
                                     active = state.playMode.isLan,
@@ -325,19 +318,6 @@ fun SetupScreen(
                                         .heightIn(min = 48.dp)
                                         .testTag("mode_wifi_lan")
                                 )
-                                SetupOptionSlab(
-                                    text = "Online",
-                                    active = state.playMode.isOnline,
-                                    onClick = {
-                                        if (!state.playMode.isOnline) {
-                                            viewModel.setPlayMode(PlayMode.ONLINE_HOST)
-                                        }
-                                    },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .testTag("mode_online")
-                                )
                             }
                             Text(
                                 text = state.playMode.subtitle,
@@ -348,7 +328,7 @@ fun SetupScreen(
                             )
                         }
 
-                        // Mode-Specific Seat / Token Color / LAN / Online Lobby Controls
+                        // Mode-Specific Seat / Token Color / LAN Lobby Controls
                         when {
                             state.playMode == PlayMode.SOLO -> {
                                 Column(
@@ -386,12 +366,6 @@ fun SetupScreen(
                             }
                             state.playMode.isLan -> {
                                 LanLobbySection(
-                                    state = state,
-                                    viewModel = viewModel
-                                )
-                            }
-                            state.playMode.isOnline -> {
-                                OnlineLobbyHubSection(
                                     state = state,
                                     viewModel = viewModel
                                 )
@@ -806,7 +780,7 @@ fun SetupScreen(
                         } // end if (showBoardConfig)
 
                         // Local Save / Resume Section (shown for local Solo / Pass & Play modes)
-                        val autoSave = if (!state.playMode.isRemoteClient && !state.playMode.isOnline) {
+                        val autoSave = if (!state.playMode.isRemoteClient) {
                             state.savedSlots.firstOrNull { it.isAutoSave }
                         } else null
                         if (autoSave != null) {
@@ -866,7 +840,7 @@ fun SetupScreen(
                             }
                         }
 
-                        if (state.savedSlots.isNotEmpty() && !state.playMode.isRemoteClient && !state.playMode.isOnline) {
+                        if (state.savedSlots.isNotEmpty() && !state.playMode.isRemoteClient) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -924,43 +898,7 @@ fun SetupScreen(
                                     letterSpacing = 0.4.sp
                                 )
                             }
-                        } else if (state.playMode == PlayMode.ONLINE_HOST &&
-                            state.onlineState.status == OnlineConnectionStatus.IN_LOBBY &&
-                            state.onlineState.activeRoom != null
-                        ) {
-                            val canStart = state.onlineState.activeRoom.canHostStartMatch
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clip(AncientShapes.Button)
-                                    .background(if (canStart) Emerald500 else ObsidianMatteRaised)
-                                    .border(
-                                        1.2.dp,
-                                        if (canStart) Emerald400 else BronzeHairlineDim,
-                                        AncientShapes.Button
-                                    )
-                                    .clickable(enabled = canStart) { viewModel.startOnlineMatch() }
-                                    .testTag("online_start_match_button")
-                                    .padding(vertical = 13.dp, horizontal = 14.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AncientGlyphIcon(
-                                    glyph = AncientGlyph.HARBOR_PORT,
-                                    tint = if (canStart) Slate950 else Slate400,
-                                    size = 17.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (canStart) "Start Online Match" else "Configure Seats to Start",
-                                    color = if (canStart) Slate950 else Slate400,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 0.4.sp
-                                )
-                            }
-                        } else if (!state.playMode.isLan && !state.playMode.isOnline) {
+                        } else if (!state.playMode.isLan) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()

@@ -18,14 +18,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.audio.SoundSynthesizer
-import com.example.network.GoogleAuthHelper
 import com.example.ui.screens.GameScreen
 import com.example.ui.screens.SetupScreen
 import com.example.ui.theme.HexIslandFrontierTheme
 import com.example.viewmodel.GameViewModel
-import com.google.firebase.Firebase
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.auth
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -51,32 +47,6 @@ fun HexIslandFrontierApp(
     LaunchedEffect(context) {
         viewModel.attachSaveStore(File(context.filesDir, "catan_saves"))
         viewModel.attachLanContext(context)
-        viewModel.attachOnlineContext(context)
-        if (Firebase.auth.currentUser == null) {
-            GoogleAuthHelper.attemptAutoSignIn(
-                context = context,
-                scope = this,
-                onAuthSuccess = { user ->
-                    viewModel.onOnlineAuthStateChanged(user.uid, user.displayName)
-                },
-                onUnauthenticated = {
-                    viewModel.onOnlineAuthStateChanged(null, null)
-                }
-            )
-        }
-    }
-
-    // Reactive Firebase Auth state observer — Online Firestore queries only run while signed in
-    DisposableEffect(viewModel) {
-        val auth = Firebase.auth
-        val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
-            val user = firebaseAuth.currentUser
-            viewModel.onOnlineAuthStateChanged(user?.uid, user?.displayName)
-        }
-        auth.addAuthStateListener(authListener)
-        onDispose {
-            auth.removeAuthStateListener(authListener)
-        }
     }
 
     // Automatically save active match and sleep audio hardware whenever backgrounded

@@ -51,6 +51,7 @@ import com.example.model.BuildingType
 import com.example.model.CityImprovementTrack
 import com.example.model.CommodityType
 import com.example.model.KnightPiece
+import com.example.model.ProgressCardDeck
 import com.example.model.ProgressCardType
 import com.example.model.ResourceType
 import com.example.model.TerrainType
@@ -197,7 +198,8 @@ fun CityImprovementsModalContent(
             track = track,
             player = p,
             buildings = state.buildings,
-            craneDiscountActive = state.craneDiscountActive
+            craneDiscountActive = state.craneDiscountActive,
+            metropolises = state.metropolises
         )
         val metro = state.metropolises[track]
         val metroOwner = metro?.let { state.players.getOrNull(it.ownerId) }
@@ -333,13 +335,14 @@ fun KnightActionsModalContent(
     val politicsLv = p.cityImprovements[CityImprovementTrack.POLITICS] ?: 0
     val localPal = state.players.paletteFor(localPid)
 
-    val ownedKnights = remember(state.knights, localPid, focusedVertexId, state.robberHex, state.board) {
+    val ownedKnights = remember(state.knights, localPid, focusedVertexId, state.robberHex, state.isRobberLockedOut, state.board) {
         state.knights.entries
             .filter { it.value.owner == localPid }
             .sortedWith(
                 compareByDescending<Map.Entry<Int, KnightPiece>> { it.key == focusedVertexId }
                     .thenByDescending { entry ->
-                        state.board.vertices.getOrNull(entry.key)?.hexes?.contains(state.robberHex) == true
+                        !state.isRobberLockedOut && state.robberHex >= 0 &&
+                            state.board.vertices.getOrNull(entry.key)?.hexes?.contains(state.robberHex) == true
                     }
                     .thenByDescending { it.value.strength }
                     .thenByDescending { it.value.isActive }
@@ -621,12 +624,13 @@ fun KnightActionsModalContent(
                 ?.filter { !it.isFog && it.terrain != TerrainType.SEA }
                 ?: emptyList()
         }
-        val touchesRobber = state.board.vertices.getOrNull(vid)?.hexes?.contains(state.robberHex) == true
+        val touchesRobber = !state.isRobberLockedOut && state.robberHex >= 0 &&
+            state.board.vertices.getOrNull(vid)?.hexes?.contains(state.robberHex) == true
         val canActivate = canAct && !knight.isActive && CatanRulesEngine.canAfford(p, BUILD_COST_ACTIVATE_KNIGHT)
         val canPromote = canAct &&
-            ExpansionRulesEngine.canPromoteKnight(vid, localPid, p, state.knights, state.turnNumber, ignoreTurnLimit = freeSmith) &&
+            ExpansionRulesEngine.canPromoteKnight(vid, localPid, p, state.knights, state.turnNumber) &&
             (freeSmith || CatanRulesEngine.canAfford(p, BUILD_COST_KNIGHT))
-        val moveTargets = if (canAct && knight.isActive && knight.actedTurn != state.turnNumber) {
+        val moveTargets = if (canAct && knight.canPerformAction(state.turnNumber)) {
             ExpansionRulesEngine.getValidKnightMoveVertices(
                 fromVid = vid,
                 pid = localPid,
@@ -634,7 +638,8 @@ fun KnightActionsModalContent(
                 board = state.board,
                 buildings = state.buildings,
                 roads = state.roads,
-                knights = state.knights
+                knights = state.knights,
+                ships = state.ships
             )
         } else emptyList()
         val canChaseRobber = canAct && ExpansionRulesEngine.canKnightChaseRobber(
@@ -642,7 +647,8 @@ fun KnightActionsModalContent(
             robberHex = state.robberHex,
             board = state.board,
             knights = state.knights,
-            turnNumber = state.turnNumber
+            turnNumber = state.turnNumber,
+            robberUnlocked = !state.isRobberLockedOut
         )
 
         val cardBorderColor = when {
@@ -749,7 +755,39 @@ fun KnightActionsModalContent(
                                     letterSpacing = 0.4.sp
                                 )
                             }
-                            if (knight.actedTurn == state.turnNumber) {
+                            if (knight.isActive && knight.isActivatedThisTurn(state.turnNumber)) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(AncientShapes.Micro)
+                                        .background(ObsidianMatteSelected)
+                                        .border(1.dp, Amber400.copy(alpha = 0.7f), AncientShapes.Micro)
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.knights_status_ready_next_turn),
+                                        color = Amber200,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                }
+                            }
+                            if (knight.wasPromotedThisTurn(state.turnNumber)) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(AncientShapes.Micro)
+                                        .background(ObsidianMatteRaised)
+                                        .border(1.dp, Emerald400.copy(alpha = 0.55f), AncientShapes.Micro)
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.knights_status_promoted),
+                                        color = Emerald400,
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                }
+                            }
+                            if (knight.hasActedThisTurn(state.turnNumber)) {
                                 Box(
                                     modifier = Modifier
                                         .clip(AncientShapes.Micro)
@@ -831,7 +869,7 @@ fun KnightActionsModalContent(
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     adjHexes.forEach { hex ->
-                        val isRobberHex = hex.id == state.robberHex
+                        val isRobberHex = !state.isRobberLockedOut && state.robberHex >= 0 && hex.id == state.robberHex
                         val dotColor = hex.terrain.resource?.fillColor ?: when (hex.terrain) {
                             TerrainType.GOLD -> Amber400
                             TerrainType.DESERT -> Color(0xFFD6B98C)
@@ -927,6 +965,7 @@ fun KnightActionsModalContent(
 
                 val promoteLabel = when {
                     knight.strength >= 3 -> "Max (Mighty)"
+                    knight.wasPromotedThisTurn(state.turnNumber) -> "Promoted"
                     knight.strength == 2 && politicsLv < 3 -> "Needs Pol Lv 3"
                     freeSmith -> "Upgrade (Free)"
                     else -> "To ${if (knight.strength == 1) "Strong" else "Mighty"} (1W 1O)"
@@ -987,10 +1026,10 @@ fun KnightActionsModalContent(
                     )
                 ) {
                     Text(
-                        text = if (moveTargets.isNotEmpty()) {
-                            "${stringResource(R.string.knights_action_move)} (${moveTargets.size})"
-                        } else {
-                            stringResource(R.string.knights_action_move)
+                        text = when {
+                            moveTargets.isNotEmpty() -> "${stringResource(R.string.knights_action_move)} (${moveTargets.size})"
+                            knight.isActive && knight.isActivatedThisTurn(state.turnNumber) -> "Next Turn"
+                            else -> stringResource(R.string.knights_action_move)
                         },
                         fontWeight = FontWeight.Black,
                         fontSize = 11.5.sp,
@@ -1184,7 +1223,8 @@ fun ProgressCardsModalContent(
 
     indexedOrdinaryCards.forEach { (idx, card) ->
         val playable = when {
-            card == ProgressCardType.ALCHEMIST -> isMyTurn && !state.hasRolled
+            card == ProgressCardType.ALCHEMIST -> isMyTurn && !state.hasRolled && state.alchemistOverride == null
+            card == ProgressCardType.BISHOP -> isMyTurn && state.hasRolled && !state.isRobberLockedOut
             else -> isMyTurn && state.hasRolled
         }
         Row(
@@ -1255,7 +1295,12 @@ fun ProgressCardsModalContent(
                 )
             ) {
                 Text(
-                    text = if (card == ProgressCardType.ALCHEMIST && state.hasRolled) "Pre-Roll" else "Play",
+                    text = when {
+                        card == ProgressCardType.ALCHEMIST && state.alchemistOverride != null -> "Dice Set"
+                        card == ProgressCardType.ALCHEMIST && state.hasRolled -> "Pre-Roll"
+                        card == ProgressCardType.BISHOP && state.isRobberLockedOut -> "Locked"
+                        else -> "Play"
+                    },
                     fontWeight = FontWeight.Black,
                     fontSize = 11.sp
                 )
@@ -1861,3 +1906,137 @@ fun CommercialHarborPickerModalContent(
         Text("Complete Harbor Exchange", fontWeight = FontWeight.Black, fontSize = 12.5.sp)
     }
 }
+
+@Composable
+fun BarbarianRewardDeckPickerModalContent(
+    state: AppUiState,
+    knightStrength: Int,
+    barbarianStrength: Int,
+    tiedDefenderNames: String,
+    viewModel: GameViewModel
+) {
+    val haptics = rememberAncientHaptics()
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(AncientShapes.Panel)
+            .background(ObsidianMatteDeep)
+            .border(1.2.dp, Emerald400.copy(alpha = 0.85f), AncientShapes.Panel)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            AncientGlyphIcon(
+                glyph = AncientGlyph.SHIELD,
+                tint = Emerald400,
+                size = 20.dp,
+                contentDescription = "Catan defended"
+            )
+            Column {
+                Text(
+                    text = "CATAN DEFENDED ($knightStrength vs $barbarianStrength)!",
+                    color = Emerald400,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.6.sp
+                )
+                Text(
+                    text = "Tied Top Defenders: $tiedDefenderNames",
+                    color = Amber200,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+        Text(
+            text = "Because defenders tied for the highest active Knight strength, no Defender of Catan VP is awarded. Instead, choose which Progress Card deck to draw from:",
+            color = Slate200,
+            fontSize = 11.5.sp,
+            lineHeight = 16.sp
+        )
+    }
+
+    ProgressCardDeck.entries.forEach { deck ->
+        val remaining = state.progressDecks[deck]?.size ?: 0
+        val available = remaining > 0
+        val glyph = when (deck) {
+            ProgressCardDeck.TRADE -> AncientGlyph.BALANCE_SCALES
+            ProgressCardDeck.POLITICS -> AncientGlyph.HELMET
+            ProgressCardDeck.SCIENCE -> AncientGlyph.SCIENCE_GEAR
+        }
+        val subtitle = when (deck) {
+            ProgressCardDeck.TRADE -> "Merchants, harbors, monopolies & commodity mastery"
+            ProgressCardDeck.POLITICS -> "Knights, bishops, intrigue, diplomats & Constitution (+1 VP)"
+            ProgressCardDeck.SCIENCE -> "Alchemist, crane, medicine, engineering & Printer (+1 VP)"
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 58.dp)
+                .clip(AncientShapes.Button)
+                .background(if (available) ObsidianMatteRaised else ObsidianMatteDeep)
+                .border(
+                    width = if (available) 1.3.dp else 1.dp,
+                    color = if (available) deck.accentColor else BronzeHairlineDim,
+                    shape = AncientShapes.Button
+                )
+                .clickable(enabled = available) {
+                    haptics.perform(TactilePulse.BRONZE_CONFIRM)
+                    viewModel.confirmBarbarianRewardDeck(deck)
+                }
+                .testTag("barbarian_reward_deck_${deck.name.lowercase()}")
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(38.dp)
+                    .clip(AncientShapes.Small)
+                    .background(ObsidianMatteDeep)
+                    .border(1.2.dp, if (available) deck.accentColor else BronzeHairlineDim, AncientShapes.Small),
+                contentAlignment = Alignment.Center
+            ) {
+                AncientGlyphIcon(
+                    glyph = glyph,
+                    tint = if (available) deck.accentColor else Slate400,
+                    size = 20.dp,
+                    contentDescription = "${deck.displayName} Deck"
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = "${deck.displayName.uppercase()} DECK",
+                    color = if (available) deck.accentColor else Slate400,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.6.sp
+                )
+                Text(
+                    text = subtitle,
+                    color = if (available) Slate200 else Slate400,
+                    fontSize = 10.5.sp,
+                    lineHeight = 14.sp
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(AncientShapes.Micro)
+                    .background(ObsidianMatteDeep)
+                    .border(0.9.dp, if (available) deck.accentColor.copy(alpha = 0.8f) else BronzeHairlineDim, AncientShapes.Micro)
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (available) "$remaining left" else "Empty",
+                    color = if (available) Amber200 else Slate400,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+        }
+    }
+}
+

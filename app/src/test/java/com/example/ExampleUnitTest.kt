@@ -1679,94 +1679,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun onlineRoomCode_generationNormalizationAndValidation_workAccurately() {
-        val repoCompanion = com.example.network.OnlineMatchRepository
-        val rng = Random(2026)
-        val generated = (1..25).map { repoCompanion.generateRoomCode(rng) }
-        generated.forEach { code ->
-            assertEquals(6, code.length)
-            assertTrue("Generated code $code should be valid", repoCompanion.isValidRoomCode(code))
-            assertFalse("Code $code should omit ambiguous 0/O/1/I", code.any { it in setOf('0', 'O', '1', 'I') })
-        }
-        assertEquals("AB23XY", repoCompanion.normalizeRoomCode("  ab-23 xy!99 "))
-        assertTrue(repoCompanion.isValidRoomCode("AB23XY"))
-        assertFalse(repoCompanion.isValidRoomCode("AB23X"))
-        assertFalse(repoCompanion.isValidRoomCode("ab23xy"))
-    }
-
-    @Test
-    fun onlineRoomSeats_hostOpenAiClosedGating_enforcesThreeToFourActiveSeatsAndReadiness() {
-        val seats4 = com.example.model.defaultOnlineSeats(
-            hostUid = "host-1",
-            hostName = "Host",
-            hostColor = TokenColor.PURPLE,
-            playerCount = 4
-        )
-        assertEquals(4, seats4.size)
-        assertEquals(com.example.model.OnlineSeatSlotMode.HUMAN, seats4[0].slotMode)
-        assertEquals(TokenColor.PURPLE, seats4[0].tokenColor)
-        assertEquals(3, seats4.count { it.slotMode == com.example.model.OnlineSeatSlotMode.OPEN })
-        assertEquals(4, seats4.map { it.tokenColor }.toSet().size)
-
-        fun roomWith(seats: List<com.example.model.OnlineSeatInfo>) = com.example.model.OnlineRoomSummary(
-            roomCode = "CATAN9",
-            hostUid = "host-1",
-            hostName = "Host",
-            visibility = com.example.model.OnlineRoomVisibility.PUBLIC,
-            status = com.example.model.OnlineRoomStatus.LOBBY,
-            expansionMode = ExpansionMode.BASE,
-            seafarersScenario = SeafarersScenario.NEW_SHORES,
-            playerCount = seats.count { it.slotMode != com.example.model.OnlineSeatSlotMode.CLOSED },
-            vpTarget = 10,
-            aiDifficulty = AiDifficulty.MEDIUM,
-            aiSpeed = com.example.model.AiSpeed.NORMAL,
-            randomizerConfig = BoardMode.BALANCED.toConfig(),
-            memberUids = listOf("host-1"),
-            seats = seats,
-            previewBoard = null
-        )
-
-        // Cannot start while any seat is still OPEN
-        assertFalse(roomWith(seats4).canHostStartMatch)
-
-        // Switching 2 seats to AI and 1 seat to CLOSED yields a valid 3-player table ready to start
-        val threePlayerSeats = seats4.map { s ->
-            when (s.seatIndex) {
-                1, 2 -> s.copy(slotMode = com.example.model.OnlineSeatSlotMode.AI, ready = true)
-                3 -> s.copy(slotMode = com.example.model.OnlineSeatSlotMode.CLOSED, ready = true)
-                else -> s
-            }
-        }
-        assertTrue(roomWith(threePlayerSeats).canHostStartMatch)
-        assertEquals(3, roomWith(threePlayerSeats).activeSeats.size)
-
-        // A joined HUMAN who is NOT ready blocks start until they tap Ready
-        val guestNotReady = threePlayerSeats.map { s ->
-            if (s.seatIndex == 1) {
-                s.copy(
-                    slotMode = com.example.model.OnlineSeatSlotMode.HUMAN,
-                    uid = "guest-1",
-                    name = "Guest",
-                    ready = false
-                )
-            } else s
-        }
-        assertFalse(roomWith(guestNotReady).canHostStartMatch)
-
-        val guestReady = guestNotReady.map { s ->
-            if (s.seatIndex == 1) s.copy(ready = true) else s
-        }
-        assertTrue(roomWith(guestReady).canHostStartMatch)
-
-        // Only 2 active seats (2 closed) must NOT be allowed to start
-        val twoActiveOnly = threePlayerSeats.map { s ->
-            if (s.seatIndex == 2) s.copy(slotMode = com.example.model.OnlineSeatSlotMode.CLOSED) else s
-        }
-        assertFalse(roomWith(twoActiveOnly).canHostStartMatch)
-    }
-
-    @Test
-    fun firestoreNativeMapCodec_roundTripsFullStateWithHumanTradeModalAndZeroNestedArrays() {
+    fun nativeMapCodec_roundTripsFullStateWithHumanTradeModalAndZeroNestedArrays() {
         val vm = GameViewModel()
         vm.setExpansionMode(ExpansionMode.SEAFARERS)
         vm.setSeafarersScenario(SeafarersScenario.FOG_ISLANDS)
@@ -1783,13 +1696,13 @@ class ExampleUnitTest {
             )
         )
         val stateWithModal = vm.state.value.copy(
-            playMode = PlayMode.ONLINE_HOST,
+            playMode = PlayMode.LAN_HOST,
             activeHumanTradeOffer = offer,
             activeModal = ActiveModal.HumanTradeResponse(offer = offer, responderId = 1)
         )
         val summary = com.example.model.SaveSlotSummary(
-            slotId = "online_CATAN9",
-            label = "Online #CATAN9",
+            slotId = "lan_CATAN9",
+            label = "LAN #CATAN9",
             isAutoSave = true,
             savedAtMillis = 123456L,
             turnNumber = stateWithModal.turnNumber,
@@ -1805,12 +1718,12 @@ class ExampleUnitTest {
 
         val nativeMap = com.example.data.SaveJsonCodec.encodeToNativeMap(summary, stateWithModal)
 
-        // Verify Firestore invariant: zero directly nested Lists (List<List<*>>) anywhere in tree
+        // Verify zero directly nested Lists (List<List<*>>) anywhere in tree
         fun assertNoNestedArrays(node: Any?, path: String) {
             when (node) {
                 is Map<*, *> -> node.forEach { (k, v) -> assertNoNestedArrays(v, "$path.$k") }
                 is List<*> -> node.forEachIndexed { idx, elem ->
-                    assertFalse("Nested List found at $path[$idx] (unsupported by Firestore)", elem is List<*>)
+                    assertFalse("Nested List found at $path[$idx]", elem is List<*>)
                     assertNoNestedArrays(elem, "$path[$idx]")
                 }
             }
@@ -1821,7 +1734,7 @@ class ExampleUnitTest {
         assertNotNull(decoded)
         assertEquals(ExpansionMode.SEAFARERS, decoded!!.expansionMode)
         assertEquals(SeafarersScenario.FOG_ISLANDS, decoded.seafarersScenario)
-        assertEquals(PlayMode.ONLINE_HOST, decoded.playMode)
+        assertEquals(PlayMode.LAN_HOST, decoded.playMode)
         assertEquals(offer, decoded.activeHumanTradeOffer)
         val decodedModal = decoded.pendingModal as? ActiveModal.HumanTradeResponse
         assertNotNull("HumanTradeResponse modal should round-trip cleanly", decodedModal)
@@ -3138,6 +3051,230 @@ class ExampleUnitTest {
             rng = Random(7)
         )
         assertEquals(commodityHeavyV, picked)
+    }
+
+    @Test
+    fun ckCommodityMaritimeRates_respectDefaultGenericPortAndTradeLv3WithoutResourcePortOrMerchantDiscounts() {
+        val board = BoardGenerator.generateBoard(BoardMode.CLASSIC.toConfig(), ExpansionMode.CITIES_AND_KNIGHTS)
+        val p0Base = PlayerState(id = 0, name = "You", isHuman = true)
+
+        // 1. Default rate with no harbors and Trade Lv 0 -> 4:1
+        assertEquals(4, ExpansionRulesEngine.getCommodityTradeRate(0, p0Base, board, emptyMap()))
+
+        // 2. Specialized 2:1 resource port (e.g. LUMBER) + Merchant on Forest MUST NOT discount commodities (still 4:1)
+        val woodHarbor = board.harbors.first { it.type == com.example.model.HarborType.LUMBER }
+        val woodEdge = board.edges[woodHarbor.edgeId]
+        val buildingsWithWoodPort = mapOf(woodEdge.v1 to Building(owner = 0, type = BuildingType.SETTLEMENT))
+        val forestHex = board.hexes.first { it.terrain == TerrainType.FOREST }
+        val merchantOnForest = com.example.model.MerchantPiece(hexId = forestHex.id, ownerId = 0)
+        // Verify resource gets 2:1, while commodities stay at 4:1
+        assertEquals(2, ExpansionRulesEngine.getEffectiveResourceTradeRate(0, ResourceType.LUMBER, board, buildingsWithWoodPort, merchantOnForest))
+        assertEquals(4, ExpansionRulesEngine.getCommodityTradeRate(0, p0Base, board, buildingsWithWoodPort))
+
+        // 3. Generic 3:1 port -> 3:1 for commodities
+        val genericHarbor = board.harbors.first { it.type == com.example.model.HarborType.ANY }
+        val genericEdge = board.edges[genericHarbor.edgeId]
+        val buildingsWithGenericPort = mapOf(genericEdge.v1 to Building(owner = 0, type = BuildingType.CITY))
+        assertEquals(3, ExpansionRulesEngine.getCommodityTradeRate(0, p0Base, board, buildingsWithGenericPort))
+
+        // 4. Trade City Improvement Lv 3+ -> 2:1 for all commodities even without a generic port
+        val p0TradeLv3 = p0Base.copy(cityImprovements = mapOf(CityImprovementTrack.TRADE to 3))
+        assertEquals(2, ExpansionRulesEngine.getCommodityTradeRate(0, p0TradeLv3, board, emptyMap()))
+        // Also 2:1 takes precedence over generic 3:1 port
+        assertEquals(2, ExpansionRulesEngine.getCommodityTradeRate(0, p0TradeLv3, board, buildingsWithGenericPort))
+    }
+
+    @Test
+    fun ckMaritimeBankTrade_supportsAllCommodityAndResourceCombinationsWithMultiBatch() {
+        val vm = GameViewModel()
+        vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+
+        val stateField = GameViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = stateField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+        val base = stateFlow.value
+        val p0 = base.players[0].copy(
+            res = mapOf(
+                ResourceType.BRICK to 4,
+                ResourceType.LUMBER to 0,
+                ResourceType.WOOL to 0,
+                ResourceType.GRAIN to 0,
+                ResourceType.ORE to 0
+            ),
+            commodities = mapOf(
+                CommodityType.PAPER to 4,
+                CommodityType.CLOTH to 4,
+                CommodityType.COIN to 0
+            ),
+            cityImprovements = mapOf(CityImprovementTrack.TRADE to 3) // 2:1 commodity rate
+        )
+        stateFlow.value = base.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 0,
+            hasRolled = true,
+            players = base.players.toMutableList().apply { set(0, p0) }
+        )
+
+        // 1. Resource -> Commodity (4 Brick -> 1 Coin)
+        vm.executeMaritimeBankTrade(giveRes = ResourceType.BRICK, getComm = CommodityType.COIN, batches = 1)
+        assertEquals(0, vm.state.value.players[0].res[ResourceType.BRICK])
+        assertEquals(1, vm.state.value.players[0].commodities[CommodityType.COIN])
+
+        // 2. Commodity -> Commodity multi-batch at Trade Lv3 2:1 (4 Paper -> 2 Coin)
+        vm.executeMaritimeBankTrade(giveComm = CommodityType.PAPER, getComm = CommodityType.COIN, batches = 2)
+        assertEquals(0, vm.state.value.players[0].commodities[CommodityType.PAPER])
+        assertEquals(3, vm.state.value.players[0].commodities[CommodityType.COIN])
+
+        // 3. Commodity -> Resource at Trade Lv3 2:1 (2 Cloth -> 1 Ore)
+        vm.executeMaritimeBankTrade(giveComm = CommodityType.CLOTH, getRes = ResourceType.ORE, batches = 1)
+        assertEquals(2, vm.state.value.players[0].commodities[CommodityType.CLOTH])
+        assertEquals(1, vm.state.value.players[0].res[ResourceType.ORE])
+
+        // 4. Reject same commodity -> same commodity
+        vm.executeMaritimeBankTrade(giveComm = CommodityType.CLOTH, getComm = CommodityType.CLOTH, batches = 1)
+        assertEquals(2, vm.state.value.players[0].commodities[CommodityType.CLOTH])
+    }
+
+    @Test
+    fun ckPlayerToPlayerTrade_supportsMixedResourceAndCommoditySwapAndLocalSaveRoundTrip() {
+        val vm = GameViewModel()
+        vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+        vm.setPlayMode(PlayMode.PASS_AND_PLAY)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+
+        val stateField = GameViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = stateField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+        val base = stateFlow.value
+        val p0 = base.players[0].copy(
+            isHuman = true,
+            res = mapOf(ResourceType.LUMBER to 2),
+            commodities = mapOf(CommodityType.PAPER to 1, CommodityType.CLOTH to 0, CommodityType.COIN to 0)
+        )
+        val p1 = base.players[1].copy(
+            isHuman = true,
+            res = mapOf(ResourceType.ORE to 1),
+            commodities = mapOf(CommodityType.PAPER to 0, CommodityType.CLOTH to 0, CommodityType.COIN to 2)
+        )
+        stateFlow.value = base.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 0,
+            viewingPlayerId = 0,
+            handoffCurtain = null,
+            hasRolled = true,
+            players = base.players.toMutableList().apply {
+                set(0, p0)
+                set(1, p1)
+            }
+        )
+
+        // Propose mixed bundle: P0 offers 1 Lumber + 1 Paper for 1 Ore + 1 Coin
+        vm.proposeHumanTrade(
+            giveMap = mapOf(ResourceType.LUMBER to 1),
+            wantMap = mapOf(ResourceType.ORE to 1),
+            targetPlayerIds = listOf(1),
+            giveCommMap = mapOf(CommodityType.PAPER to 1),
+            wantCommMap = mapOf(CommodityType.COIN to 1)
+        )
+        val activeOffer = vm.state.value.activeHumanTradeOffer
+        assertNotNull(activeOffer)
+        assertEquals(mapOf(CommodityType.PAPER to 1), activeOffer!!.giveComm)
+        assertEquals(mapOf(CommodityType.COIN to 1), activeOffer.wantComm)
+
+        // Verify LocalSaveStore round-trip preserves giveComm/wantComm
+        val tmpDir = kotlin.io.path.createTempDirectory("catan_comm_trade_test").toFile()
+        try {
+            val store = com.example.data.LocalSaveStore(tmpDir)
+            val savedSummary = store.save(com.example.data.LocalSaveStore.SLOT_AUTOSAVE, "Auto-Save", true, vm.state.value)
+            assertNotNull(savedSummary)
+            val loaded = store.load(com.example.data.LocalSaveStore.SLOT_AUTOSAVE)
+            assertNotNull(loaded)
+            assertEquals(mapOf(CommodityType.PAPER to 1), loaded!!.activeHumanTradeOffer?.giveComm)
+            assertEquals(mapOf(CommodityType.COIN to 1), loaded.activeHumanTradeOffer?.wantComm)
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+
+        // Switch to P1 and accept the mixed trade
+        stateFlow.value = vm.state.value.copy(viewingPlayerId = 1, handoffCurtain = null)
+        vm.respondToHumanTrade(accept = true)
+
+        val after = vm.state.value
+        assertNull(after.activeHumanTradeOffer)
+        assertEquals(1, after.players[0].res[ResourceType.LUMBER])
+        assertEquals(1, after.players[0].res[ResourceType.ORE])
+        assertEquals(0, after.players[0].commodities[CommodityType.PAPER])
+        assertEquals(1, after.players[0].commodities[CommodityType.COIN])
+
+        assertEquals(1, after.players[1].res[ResourceType.LUMBER])
+        assertEquals(0, after.players[1].res[ResourceType.ORE])
+        assertEquals(1, after.players[1].commodities[CommodityType.PAPER])
+        assertEquals(1, after.players[1].commodities[CommodityType.COIN])
+    }
+
+    @Test
+    fun ckProgressCardPlay_returnsPlayedOrdinaryCardToBottomOfMatchingDeck() {
+        val vm = GameViewModel()
+        vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+
+        val stateField = GameViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = stateField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+        val base = stateFlow.value
+        val initialScienceDeck = listOf(ProgressCardType.MINING, ProgressCardType.MEDICINE)
+        val p0 = base.players[0].copy(progressCards = listOf(ProgressCardType.CRANE))
+        stateFlow.value = base.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 0,
+            hasRolled = true,
+            players = base.players.toMutableList().apply { set(0, p0) },
+            progressDecks = base.progressDecks + (ProgressCardDeck.SCIENCE to initialScienceDeck)
+        )
+
+        vm.playProgressCard(0)
+
+        val updatedDeck = vm.state.value.progressDecks[ProgressCardDeck.SCIENCE]!!
+        assertEquals(3, updatedDeck.size)
+        // Bottom of deck is index 0 (top draw is lastIndex)
+        assertEquals(ProgressCardType.CRANE, updatedDeck.first())
+        assertEquals(ProgressCardType.MEDICINE, updatedDeck.last())
+        assertTrue(vm.state.value.craneDiscountActive)
+    }
+
+    @Test
+    fun ckBarbarianTieRewardDeckPicker_drawsFromChosenDeckAndShowsReveal() {
+        val vm = GameViewModel()
+        vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+
+        val stateField = GameViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = stateField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+        val base = stateFlow.value
+        val picker = ActiveModal.BarbarianRewardDeckPicker(
+            knightStrength = 4,
+            barbarianStrength = 3,
+            tiedDefenderNames = "You & Rival"
+        )
+        stateFlow.value = base.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 0,
+            hasRolled = true,
+            pendingBarbarianDeckPicks = mapOf(0 to picker),
+            activeModal = picker,
+            progressDecks = base.progressDecks + (ProgressCardDeck.TRADE to listOf(ProgressCardType.MERCHANT))
+        )
+
+        vm.confirmBarbarianRewardDeck(ProgressCardDeck.TRADE)
+
+        val after = vm.state.value
+        assertTrue(after.pendingBarbarianDeckPicks.isEmpty())
+        assertNull(after.activeModal)
+        assertTrue(after.players[0].progressCards.contains(ProgressCardType.MERCHANT))
+        assertEquals(ProgressCardType.MERCHANT, after.progressCardReveal?.card)
+        assertEquals("BARBARIAN DEFENSE REWARD", after.progressCardReveal?.customHeaderLabel)
     }
 }
 

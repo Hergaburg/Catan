@@ -342,7 +342,9 @@ data class KnightPiece(
     val strength: Int = 1, // 1 = Basic, 2 = Strong, 3 = Mighty
     val isActive: Boolean = false,
     val builtTurn: Int = 1,
-    val actedTurn: Int = -1
+    val actedTurn: Int = -1,
+    val activatedTurn: Int = -1,
+    val promotedTurn: Int = -1
 ) {
     val tierName: String
         get() = when (strength) {
@@ -350,6 +352,20 @@ data class KnightPiece(
             2 -> "Strong"
             else -> "Mighty"
         }
+
+    fun isActivatedThisTurn(turnNumber: Int): Boolean = activatedTurn == turnNumber
+
+    fun hasActedThisTurn(turnNumber: Int): Boolean = actedTurn == turnNumber
+
+    fun wasPromotedThisTurn(turnNumber: Int): Boolean = promotedTurn == turnNumber
+
+    /**
+     * Official C&K rule: A knight may perform an action (move, displace, or chase the robber)
+     * only if it is currently active, was NOT activated on the current turn, and has NOT
+     * already performed a knight action on the current turn.
+     */
+    fun canPerformAction(turnNumber: Int): Boolean =
+        isActive && activatedTurn != turnNumber && actedTurn != turnNumber
 }
 
 data class MetropolisClaim(

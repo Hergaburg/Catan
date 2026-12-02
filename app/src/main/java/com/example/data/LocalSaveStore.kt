@@ -80,6 +80,7 @@ data class SavedMatchPayload(
     val pirateHex: Int? = null,
     val shipMovedThisTurn: Boolean = false,
     val barbarianPosition: Int = 0,
+    val firstBarbarianAttackResolved: Boolean = false,
     val lastEventDie: EventDieFace? = null,
     val lastRedDie: Int? = null,
     val knights: Map<Int, KnightPiece> = emptyMap(),
@@ -96,6 +97,7 @@ data class SavedMatchPayload(
     val pendingHumanDiscards: Map<Int, Int> = emptyMap(),
     val pendingHumanGoldPicks: Map<Int, Int> = emptyMap(),
     val pendingHumanPillage: Map<Int, List<Int>> = emptyMap(),
+    val pendingBarbarianDeckPicks: Map<Int, ActiveModal.BarbarianRewardDeckPicker> = emptyMap(),
     val pendingProgressCardDiscards: Map<Int, ProgressCardType?> = emptyMap(),
     val activeHumanTradeOffer: HumanTradeOffer? = null
 )
@@ -330,6 +332,7 @@ internal object SaveJsonCodec {
                 "pirateHex" to state.pirateHex,
                 "shipMovedThisTurn" to state.shipMovedThisTurn,
                 "barbarianPosition" to state.barbarianPosition,
+                "firstBarbarianAttackResolved" to state.firstBarbarianAttackResolved,
                 "lastEventDie" to state.lastEventDie?.name,
                 "lastRedDie" to state.lastRedDie,
                 "knights" to state.knights.entries.associate { (k, kn) ->
@@ -338,7 +341,9 @@ internal object SaveJsonCodec {
                         "strength" to kn.strength,
                         "isActive" to kn.isActive,
                         "builtTurn" to kn.builtTurn,
-                        "actedTurn" to kn.actedTurn
+                        "actedTurn" to kn.actedTurn,
+                        "activatedTurn" to kn.activatedTurn,
+                        "promotedTurn" to kn.promotedTurn
                     )
                 },
                 "cityWalls" to state.cityWalls.toList(),
@@ -358,6 +363,13 @@ internal object SaveJsonCodec {
                 "pendingHumanDiscards" to state.pendingHumanDiscards.entries.associate { (k, v) -> k.toString() to v },
                 "pendingHumanGoldPicks" to state.pendingHumanGoldPicks.entries.associate { (k, v) -> k.toString() to v },
                 "pendingHumanPillage" to state.pendingHumanPillage.entries.associate { (k, v) -> k.toString() to v },
+                "pendingBarbarianDeckPicks" to state.pendingBarbarianDeckPicks.entries.associate { (k, v) ->
+                    k.toString() to linkedMapOf(
+                        "knightStrength" to v.knightStrength,
+                        "barbarianStrength" to v.barbarianStrength,
+                        "tiedDefenderNames" to v.tiedDefenderNames
+                    )
+                },
                 "pendingProgressCardDiscards" to state.pendingProgressCardDiscards.entries.associate { (k, v) -> k.toString() to v?.name },
                 "activeHumanTradeOffer" to state.activeHumanTradeOffer?.let { offer ->
                     linkedMapOf(
@@ -365,6 +377,8 @@ internal object SaveJsonCodec {
                         "proposerId" to offer.proposerId,
                         "give" to offer.give.entries.associate { (r, c) -> r.name to c },
                         "want" to offer.want.entries.associate { (r, c) -> r.name to c },
+                        "giveComm" to offer.giveComm.entries.associate { (cm, c) -> cm.name to c },
+                        "wantComm" to offer.wantComm.entries.associate { (cm, c) -> cm.name to c },
                         "targetPlayerIds" to offer.targetPlayerIds,
                         "responses" to offer.responses.entries.associate { (pid, d) -> pid.toString() to d.name }
                     )
@@ -398,6 +412,12 @@ internal object SaveJsonCodec {
                 "type" to "BARBARIAN_PILLAGE",
                 "cityVertices" to modal.cityVertices
             )
+            is ActiveModal.BarbarianRewardDeckPicker -> linkedMapOf(
+                "type" to "BARBARIAN_REWARD_DECK_PICKER",
+                "knightStrength" to modal.knightStrength,
+                "barbarianStrength" to modal.barbarianStrength,
+                "tiedDefenderNames" to modal.tiedDefenderNames
+            )
             is ActiveModal.ProgressCardOverflow -> linkedMapOf(
                 "type" to "PROGRESS_CARD_OVERFLOW",
                 "newlyDrawnCard" to modal.newlyDrawnCard?.name,
@@ -405,6 +425,7 @@ internal object SaveJsonCodec {
             )
             is ActiveModal.TradeMonopoly -> linkedMapOf("type" to "TRADE_MONOPOLY")
             is ActiveModal.ResourceMonopoly -> linkedMapOf("type" to "RESOURCE_MONOPOLY")
+            is ActiveModal.AlchemistDice -> linkedMapOf("type" to "ALCHEMIST_DICE")
             is ActiveModal.HumanTradeResponse -> linkedMapOf(
                 "type" to "HUMAN_TRADE_RESPONSE",
                 "responderId" to modal.responderId
@@ -554,7 +575,9 @@ internal object SaveJsonCodec {
                 strength = kObj.intOr("strength", 1),
                 isActive = kObj.boolOr("isActive", false),
                 builtTurn = kObj.intOr("builtTurn", 1),
-                actedTurn = kObj.intOr("actedTurn", -1)
+                actedTurn = kObj.intOr("actedTurn", -1),
+                activatedTurn = kObj.intOr("activatedTurn", -1),
+                promotedTurn = kObj.intOr("promotedTurn", -1)
             )
         }.toMap()
 
@@ -661,12 +684,18 @@ internal object SaveJsonCodec {
                     ?: emptyList()
                 if (cities.isNotEmpty()) ActiveModal.BarbarianPillage(cities) else null
             }
+            "BARBARIAN_REWARD_DECK_PICKER" -> ActiveModal.BarbarianRewardDeckPicker(
+                knightStrength = pendingModalObj.intOr("knightStrength", 0),
+                barbarianStrength = pendingModalObj.intOr("barbarianStrength", 0),
+                tiedDefenderNames = pendingModalObj.strOr("tiedDefenderNames", "")
+            )
             "PROGRESS_CARD_OVERFLOW" -> ActiveModal.ProgressCardOverflow(
                 newlyDrawnCard = (pendingModalObj["newlyDrawnCard"] as? String)?.let { enumValueOrNull<ProgressCardType>(it) },
                 isEndTurnCheck = pendingModalObj.boolOr("isEndTurnCheck", false)
             )
             "TRADE_MONOPOLY" -> ActiveModal.TradeMonopoly
             "RESOURCE_MONOPOLY" -> ActiveModal.ResourceMonopoly
+            "ALCHEMIST_DICE" -> ActiveModal.AlchemistDice
             else -> null
         }
 
@@ -708,6 +737,16 @@ internal object SaveJsonCodec {
             pid to verts
         }?.toMap() ?: emptyMap()
 
+        val pendingBarbarianDeckPicks = (matchObj["pendingBarbarianDeckPicks"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+            val pid = k.toIntOrNull() ?: return@mapNotNull null
+            val m = v as? Map<String, Any?> ?: return@mapNotNull null
+            pid to ActiveModal.BarbarianRewardDeckPicker(
+                knightStrength = m.intOr("knightStrength", 0),
+                barbarianStrength = m.intOr("barbarianStrength", 0),
+                tiedDefenderNames = m.strOr("tiedDefenderNames", "")
+            )
+        }?.toMap() ?: emptyMap()
+
         val pendingProgressDiscards = (matchObj["pendingProgressCardDiscards"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
             val pid = k.toIntOrNull() ?: return@mapNotNull null
             val card = (v as? String)?.let { enumValueOrNull<ProgressCardType>(it) }
@@ -726,6 +765,16 @@ internal object SaveJsonCodec {
                 val c = (v as? Number)?.toInt() ?: return@mapNotNull null
                 r to c
             }?.toMap() ?: emptyMap()
+            val giveCommMap = (o["giveComm"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+                val cm = enumValueOrNull<CommodityType>(k) ?: return@mapNotNull null
+                val c = (v as? Number)?.toInt() ?: return@mapNotNull null
+                cm to c
+            }?.toMap() ?: emptyMap()
+            val wantCommMap = (o["wantComm"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+                val cm = enumValueOrNull<CommodityType>(k) ?: return@mapNotNull null
+                val c = (v as? Number)?.toInt() ?: return@mapNotNull null
+                cm to c
+            }?.toMap() ?: emptyMap()
             val targets = (o["targetPlayerIds"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
             val responses = (o["responses"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
                 val pid = k.toIntOrNull() ?: return@mapNotNull null
@@ -738,7 +787,9 @@ internal object SaveJsonCodec {
                 give = giveMap,
                 want = wantMap,
                 targetPlayerIds = targets,
-                responses = responses
+                responses = responses,
+                giveComm = giveCommMap,
+                wantComm = wantCommMap
             )
         }
 
@@ -753,6 +804,21 @@ internal object SaveJsonCodec {
 
         val savedPlayMode = enumValueOrNull<PlayMode>(cfgObj.strOr("playMode", "SOLO"))
             ?: if (players.count { it.isHuman } > 1) PlayMode.PASS_AND_PLAY else PlayMode.SOLO
+
+        val rawRobberHex = matchObj.intOr(
+            "robberHex",
+            if (expansionMode.hasCitiesAndKnights) -1 else board.desertHexId
+        )
+        val firstBarbarianAttackResolved = if (matchObj.containsKey("firstBarbarianAttackResolved")) {
+            matchObj.boolOr("firstBarbarianAttackResolved", !expansionMode.hasCitiesAndKnights)
+        } else {
+            !expansionMode.hasCitiesAndKnights || rawRobberHex >= 0
+        }
+        val decodedRobberHex = if (expansionMode.hasCitiesAndKnights && !firstBarbarianAttackResolved && rawRobberHex < 0) {
+            -1
+        } else {
+            rawRobberHex.coerceIn(0, board.hexes.lastIndex)
+        }
 
         return SavedMatchPayload(
             summary = summary,
@@ -780,7 +846,7 @@ internal object SaveJsonCodec {
             uiMode = uiMode,
             roads = roads,
             buildings = buildings,
-            robberHex = matchObj.intOr("robberHex", board.desertHexId).coerceIn(0, board.hexes.lastIndex),
+            robberHex = decodedRobberHex,
             devDeck = devDeck,
             longestRoadOwner = (matchObj["longestRoadOwner"] as? Number)?.toInt(),
             largestArmyOwner = (matchObj["largestArmyOwner"] as? Number)?.toInt(),
@@ -795,6 +861,7 @@ internal object SaveJsonCodec {
             pirateHex = (matchObj["pirateHex"] as? Number)?.toInt(),
             shipMovedThisTurn = matchObj.boolOr("shipMovedThisTurn", false),
             barbarianPosition = matchObj.intOr("barbarianPosition", 0),
+            firstBarbarianAttackResolved = firstBarbarianAttackResolved,
             lastEventDie = (matchObj["lastEventDie"] as? String)?.let { enumValueOrNull<EventDieFace>(it) },
             lastRedDie = (matchObj["lastRedDie"] as? Number)?.toInt(),
             knights = knights,
@@ -810,6 +877,7 @@ internal object SaveJsonCodec {
             pendingHumanDiscards = pendingDiscards,
             pendingHumanGoldPicks = pendingGold,
             pendingHumanPillage = pendingPillage,
+            pendingBarbarianDeckPicks = pendingBarbarianDeckPicks,
             pendingProgressCardDiscards = pendingProgressDiscards,
             activeHumanTradeOffer = activeHumanTradeOffer
         )

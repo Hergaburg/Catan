@@ -4,6 +4,7 @@ import com.example.model.AiDifficulty
 import com.example.model.AiTableTradeBroadcast
 import com.example.model.Building
 import com.example.model.CityImprovementTrack
+import com.example.model.CommodityType
 import com.example.model.GameBoard
 import com.example.model.KnightPiece
 import com.example.model.MerchantPiece
@@ -47,13 +48,19 @@ object RivalPersonaAiEngine {
         metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
         merchant: MerchantPiece? = null,
         barbarianPosition: Int = 0,
-        devDeckNotEmpty: Boolean = true
+        devDeckNotEmpty: Boolean = true,
+        playerGivesComm: Map<CommodityType, Int> = emptyMap(),
+        playerRequestsComm: Map<CommodityType, Int> = emptyMap(),
+        proposerId: Int = 0
     ): TableTradeRoundResult {
-        val human = players.firstOrNull { it.id == 0 }
+        val human = players.firstOrNull { it.id == proposerId }
+            ?: players.firstOrNull { it.isHuman }
             ?: return TableTradeRoundResult()
-        val aiRivals = players.filter { !it.isHuman }
+        val aiRivals = players.filter { !it.isHuman && it.id != human.id }
         val activeGives = playerGives.filterValues { it > 0 }
         val activeRequests = playerRequests.filterValues { it > 0 }
+        val activeGivesComm = playerGivesComm.filterValues { it > 0 }
+        val activeRequestsComm = playerRequestsComm.filterValues { it > 0 }
 
         val proposals = aiRivals.map { rival ->
             evaluateSingleRivalOffer(
@@ -61,6 +68,8 @@ object RivalPersonaAiEngine {
                 human = human,
                 activeGives = activeGives,
                 activeRequests = activeRequests,
+                activeGivesComm = activeGivesComm,
+                activeRequestsComm = activeRequestsComm,
                 vpTarget = vpTarget,
                 players = players,
                 buildings = buildings,
@@ -82,7 +91,9 @@ object RivalPersonaAiEngine {
         return TableTradeRoundResult(
             proposedGives = activeGives,
             proposedReceives = activeRequests,
-            responses = proposals
+            responses = proposals,
+            proposedGivesComm = activeGivesComm,
+            proposedReceivesComm = activeRequestsComm
         )
     }
 
@@ -108,9 +119,13 @@ object RivalPersonaAiEngine {
         metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
         merchant: MerchantPiece? = null,
         barbarianPosition: Int = 0,
-        devDeckNotEmpty: Boolean = true
+        devDeckNotEmpty: Boolean = true,
+        playerGivesComm: Map<CommodityType, Int> = emptyMap(),
+        playerRequestsComm: Map<CommodityType, Int> = emptyMap(),
+        proposerId: Int = 0
     ): RivalTradeProposal {
-        val human = players.firstOrNull { it.id == 0 }
+        val human = players.firstOrNull { it.id == proposerId }
+            ?: players.firstOrNull { it.isHuman }
             ?: return RivalTradeProposal(
                 rivalId = rivalId,
                 rivalName = players.firstOrNull { it.id == rivalId }?.name ?: "AI",
@@ -129,6 +144,8 @@ object RivalPersonaAiEngine {
 
         val activeGives = playerGives.filterValues { it > 0 }
         val activeRequests = playerRequests.filterValues { it > 0 }
+        val activeGivesComm = playerGivesComm.filterValues { it > 0 }
+        val activeRequestsComm = playerRequestsComm.filterValues { it > 0 }
         val contextWanted = broadcastContext?.proposerRequests?.filterValues { it > 0 }?.keys ?: emptySet()
 
         return evaluateSingleRivalOffer(
@@ -136,6 +153,8 @@ object RivalPersonaAiEngine {
             human = human,
             activeGives = activeGives,
             activeRequests = activeRequests,
+            activeGivesComm = activeGivesComm,
+            activeRequestsComm = activeRequestsComm,
             vpTarget = vpTarget,
             players = players,
             buildings = buildings,
@@ -159,6 +178,8 @@ object RivalPersonaAiEngine {
         human: PlayerState,
         activeGives: Map<ResourceType, Int>,
         activeRequests: Map<ResourceType, Int>,
+        activeGivesComm: Map<CommodityType, Int>,
+        activeRequestsComm: Map<CommodityType, Int>,
         vpTarget: Int,
         players: List<PlayerState>,
         buildings: Map<Int, Building>,
@@ -213,13 +234,13 @@ object RivalPersonaAiEngine {
             humanVp >= rivalVp + 2
         val embargoed = humanNearWin || masterLeaderBlock
 
-        val totalGiveQty = activeGives.values.sum()
-        val totalReqQty = activeRequests.values.sum()
+        val totalGiveQty = activeGives.values.sum() + activeGivesComm.values.sum()
+        val totalReqQty = activeRequests.values.sum() + activeRequestsComm.values.sum()
 
-        val rivalCanSupply = activeRequests.isNotEmpty() &&
-            activeRequests.all { (r, qty) -> (rival.res[r] ?: 0) >= qty }
-        val humanCanSupply = activeGives.isNotEmpty() &&
-            activeGives.all { (r, qty) -> (human.res[r] ?: 0) >= qty }
+        val rivalCanSupply = totalReqQty > 0 &&
+            CatanRulesEngine.canAffordBundle(rival, activeRequests, activeRequestsComm)
+        val humanCanSupply = totalGiveQty > 0 &&
+            CatanRulesEngine.canAffordBundle(human, activeGives, activeGivesComm)
 
         // Compute live build goal & production profile when board is provided
         val prodProfile = board?.let {
@@ -249,30 +270,41 @@ object RivalPersonaAiEngine {
             .map { it.key }
             .toSet()
 
-        val givesGoalCard = activeGives.keys.any { it in goalMissingResources }
+        val givesUsefulCommodity = activeGivesComm.keys.any { c ->
+            val trackLv = rival.cityImprovements[c.improvementTrack()] ?: 0
+            trackLv < 5 && (rival.commodities[c] ?: 0) < (trackLv + 1)
+        }
+        val takesPrizedCommodity = activeRequestsComm.entries.any { (c, qty) ->
+            val trackLv = rival.cityImprovements[c.improvementTrack()] ?: 0
+            trackLv < 5 && ((rival.commodities[c] ?: 0) - qty) < (trackLv + 1)
+        }
+
+        val givesGoalCard = activeGives.keys.any { it in goalMissingResources } || givesUsefulCommodity
         val takesGoalReservedCard = activeRequests.entries.any { (r, qty) ->
             val need = goalCost[r] ?: 0
             need > 0 && ((rival.res[r] ?: 0) - qty) < need
-        }
+        } || takesPrizedCommodity
 
         val givesScarceToRival = activeGives.keys.any { r ->
             (rival.res[r] ?: 0) == 0 ||
                 (prodProfile != null && AiTacticalContext.resourceScarcityWeight(r, prodProfile) >= 1.32f)
-        }
+        } || activeGivesComm.isNotEmpty()
         val givesPreferredToRival = activeGives.keys.any {
             (it in persona.preferredResources && (rival.res[it] ?: 0) <= 1) ||
                 it in preferredIncomingResources ||
                 it in goalMissingResources
-        }
+        } || givesUsefulCommodity
         val givesRequestedBroadcastCard = preferredIncomingResources.isNotEmpty() &&
             activeGives.keys.any { it in preferredIncomingResources }
         val takesPrizedFromRival = activeRequests.entries.any { (r, qty) ->
             (r in persona.preferredResources && ((rival.res[r] ?: 0) - qty) <= 0) ||
                 (difficulty >= AiDifficulty.HARD && takesGoalReservedCard)
-        }
+        } || (difficulty >= AiDifficulty.HARD && takesPrizedCommodity)
         val rivalHasSurplus = activeRequests.entries.all { (r, qty) ->
             val goalReserve = if (difficulty >= AiDifficulty.HARD) (goalCost[r] ?: 0) else 0
             (rival.res[r] ?: 0) - qty >= maxOf(1, goalReserve)
+        } && activeRequestsComm.entries.all { (c, qty) ->
+            (rival.commodities[c] ?: 0) - qty >= 1
         }
 
         // Compute net goal + scarcity utility delta for Hard/Master accuracy
@@ -284,6 +316,11 @@ object RivalPersonaAiEngine {
                 val goalFulfilled = minOf(qty, goalNeed)
                 gain += qty * scarcity + goalFulfilled * 0.75f
             }
+            activeGivesComm.forEach { (c, qty) ->
+                val trackLv = rival.cityImprovements[c.improvementTrack()] ?: 0
+                val need = if (trackLv < 5) ((trackLv + 1) - (rival.commodities[c] ?: 0)).coerceAtLeast(0) else 0
+                gain += qty * 1.35f + minOf(qty, need) * 0.65f
+            }
             var loss = 0f
             activeRequests.forEach { (r, qty) ->
                 val scarcity = AiTacticalContext.resourceScarcityWeight(r, prodProfile)
@@ -291,6 +328,13 @@ object RivalPersonaAiEngine {
                 val goalNeed = goalCost[r] ?: 0
                 val goalBreak = (goalNeed - heldAfter).coerceAtLeast(0).coerceAtMost(qty)
                 loss += qty * scarcity + goalBreak * 0.90f
+            }
+            activeRequestsComm.forEach { (c, qty) ->
+                val trackLv = rival.cityImprovements[c.improvementTrack()] ?: 0
+                val heldAfter = (rival.commodities[c] ?: 0) - qty
+                val need = if (trackLv < 5) trackLv + 1 else 0
+                val breakPenalty = if (need > 0 && heldAfter < need) 0.85f else 0f
+                loss += qty * 1.38f + breakPenalty
             }
             gain - loss + archetype.tradeOpenness
         } else 0f
@@ -324,8 +368,8 @@ object RivalPersonaAiEngine {
         }
 
         if (shouldAccept) {
-            val giveText = CatanRulesEngine.formatResourceBundle(activeGives)
-            val reqText = CatanRulesEngine.formatResourceBundle(activeRequests)
+            val giveText = CatanRulesEngine.formatTradeBundle(activeGives, activeGivesComm)
+            val reqText = CatanRulesEngine.formatTradeBundle(activeRequests, activeRequestsComm)
             return RivalTradeProposal(
                 rivalId = rival.id,
                 rivalName = rivalName,
@@ -334,7 +378,9 @@ object RivalPersonaAiEngine {
                 dialogue = "Agreed. I will trade $reqText for your $giveText.",
                 moodTag = "PLEASED",
                 playerGives = activeGives,
-                playerReceives = activeRequests
+                playerReceives = activeRequests,
+                playerGivesComm = activeGivesComm,
+                playerReceivesComm = activeRequestsComm
             )
         }
 
@@ -358,15 +404,70 @@ object RivalPersonaAiEngine {
                 if (avail > 0) put(r, avail)
             }
         }
+        val availableRequestedComm = buildMap {
+            activeRequestsComm.forEach { (c, reqQty) ->
+                val held = rival.commodities[c] ?: 0
+                val avail = minOf(reqQty, held)
+                if (avail > 0) put(c, avail)
+            }
+        }
 
-        if (availableRequested.isEmpty()) {
-            val reqText = CatanRulesEngine.formatResourceBundle(activeRequests)
+        if (availableRequested.isEmpty() && availableRequestedComm.isEmpty()) {
+            val reqText = CatanRulesEngine.formatTradeBundle(activeRequests, activeRequestsComm)
             return RivalTradeProposal(
                 rivalId = rival.id,
                 rivalName = rivalName,
                 rivalTitle = "",
                 decision = RivalTradeDecision.REJECT,
                 dialogue = "I do not hold any $reqText to trade.",
+                moodTag = "GUARDED"
+            )
+        }
+
+        // For commodity-only counter offers, try sweetening with +1 resource/commodity the human holds
+        if (availableRequested.isEmpty() && availableRequestedComm.isNotEmpty()) {
+            val extraRes = ResourceType.entries
+                .filter { (human.res[it] ?: 0) > (activeGives[it] ?: 0) }
+                .maxByOrNull { r ->
+                    var score = if (r in goalMissingResources) 8 else 0
+                    if ((rival.res[r] ?: 0) == 0) score += 4
+                    if (r in persona.preferredResources) score += 2
+                    score
+                }
+            if (!embargoed && extraRes != null) {
+                val counterRes = activeGives.toMutableMap().apply {
+                    put(extraRes, (get(extraRes) ?: 0) + 1)
+                }
+                val counterComm = activeGivesComm.filterKeys { it !in availableRequestedComm }
+                if (CatanRulesEngine.canAffordBundle(human, counterRes, counterComm) &&
+                    CatanRulesEngine.canAffordBundle(rival, emptyMap(), availableRequestedComm)
+                ) {
+                    val askText = CatanRulesEngine.formatTradeBundle(counterRes, counterComm)
+                    val offerText = CatanRulesEngine.formatTradeBundle(emptyMap(), availableRequestedComm)
+                    return RivalTradeProposal(
+                        rivalId = rival.id,
+                        rivalName = rivalName,
+                        rivalTitle = "",
+                        decision = RivalTradeDecision.COUNTER,
+                        dialogue = "Make it $askText and I'll trade you $offerText.",
+                        moodTag = "SHREWD",
+                        playerGives = counterRes,
+                        playerReceives = emptyMap(),
+                        playerGivesComm = counterComm,
+                        playerReceivesComm = availableRequestedComm
+                    )
+                }
+            }
+            return RivalTradeProposal(
+                rivalId = rival.id,
+                rivalName = rivalName,
+                rivalTitle = "",
+                decision = RivalTradeDecision.REJECT,
+                dialogue = when {
+                    embargoed -> "You are too close to victory for me to help."
+                    !rivalCanSupply -> "I cannot spare enough of those commodities."
+                    else -> "Those commodities are too valuable for that offer."
+                },
                 moodTag = "GUARDED"
             )
         }

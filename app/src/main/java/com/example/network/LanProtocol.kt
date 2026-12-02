@@ -178,6 +178,8 @@ object LanProtocol {
                 ActiveModal.GoldPicker(state.pendingHumanGoldPicks[recipientSeatId] ?: 1, "Gold Field Harvest")
             state.pendingHumanPillage.containsKey(recipientSeatId) ->
                 ActiveModal.BarbarianPillage(state.pendingHumanPillage[recipientSeatId] ?: emptyList())
+            state.pendingBarbarianDeckPicks.containsKey(recipientSeatId) ->
+                state.pendingBarbarianDeckPicks[recipientSeatId]
             state.pendingProgressCardDiscards.containsKey(recipientSeatId) ->
                 ActiveModal.ProgressCardOverflow(
                     newlyDrawnCard = state.pendingProgressCardDiscards[recipientSeatId],

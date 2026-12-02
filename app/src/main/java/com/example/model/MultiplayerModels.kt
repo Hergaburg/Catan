@@ -141,24 +141,12 @@ enum class PlayMode(
         title = "Wi-Fi LAN",
         subtitle = "Joined a table over local Wi-Fi",
         glyph = AncientGlyph.COMPASS
-    ),
-    ONLINE_HOST(
-        title = "Online",
-        subtitle = "Play over any internet connection with room codes & lobbies",
-        glyph = AncientGlyph.HARBOR_PORT
-    ),
-    ONLINE_CLIENT(
-        title = "Online",
-        subtitle = "Joined a cloud table over the internet",
-        glyph = AncientGlyph.HARBOR_PORT
     );
 
     val isLan: Boolean get() = this == LAN_HOST || this == LAN_CLIENT
     val isSetupLanTab: Boolean get() = this == LAN_HOST || this == LAN_CLIENT
-    val isOnline: Boolean get() = this == ONLINE_HOST || this == ONLINE_CLIENT
-    val isSetupOnlineTab: Boolean get() = this == ONLINE_HOST || this == ONLINE_CLIENT
-    val isRemoteHost: Boolean get() = this == LAN_HOST || this == ONLINE_HOST
-    val isRemoteClient: Boolean get() = this == LAN_CLIENT || this == ONLINE_CLIENT
+    val isRemoteHost: Boolean get() = this == LAN_HOST
+    val isRemoteClient: Boolean get() = this == LAN_CLIENT
 }
 
 data class SeatConfig(
@@ -189,7 +177,9 @@ data class HumanTradeOffer(
     val give: Map<ResourceType, Int>,
     val want: Map<ResourceType, Int>,
     val targetPlayerIds: List<Int>,
-    val responses: Map<Int, HumanTradeDecision> = targetPlayerIds.associateWith { HumanTradeDecision.PENDING }
+    val responses: Map<Int, HumanTradeDecision> = targetPlayerIds.associateWith { HumanTradeDecision.PENDING },
+    val giveComm: Map<CommodityType, Int> = emptyMap(),
+    val wantComm: Map<CommodityType, Int> = emptyMap()
 )
 
 data class DiscoveredLanGame(
@@ -227,137 +217,6 @@ data class LanSessionUiState(
     val statusNote: String = ""
 )
 
-// =============================================================================
-// ONLINE CROSS-INTERNET MULTIPLAYER MODELS (FIREBASE FIRESTORE)
-// =============================================================================
-
-enum class OnlineSeatSlotMode(val label: String) {
-    HUMAN("Player"),
-    AI("AI Rival"),
-    OPEN("Open"),
-    CLOSED("Closed");
-
-    companion object {
-        fun fromRaw(raw: String?): OnlineSeatSlotMode =
-            entries.firstOrNull { it.name == raw } ?: OPEN
-    }
-}
-
-enum class OnlineRoomVisibility(val label: String) {
-    PUBLIC("Public"),
-    PRIVATE("Private");
-
-    companion object {
-        fun fromRaw(raw: String?): OnlineRoomVisibility =
-            entries.firstOrNull { it.name == raw } ?: PUBLIC
-    }
-}
-
-enum class OnlineRoomStatus(val label: String) {
-    LOBBY("Lobby"),
-    ACTIVE("In Progress"),
-    FINISHED("Finished");
-
-    companion object {
-        fun fromRaw(raw: String?): OnlineRoomStatus =
-            entries.firstOrNull { it.name == raw } ?: LOBBY
-    }
-}
-
-data class OnlineSeatInfo(
-    val seatIndex: Int,
-    val slotMode: OnlineSeatSlotMode,
-    val uid: String = "",
-    val name: String = "",
-    val tokenColor: TokenColor = TokenColor.defaultForSeat(seatIndex),
-    val ready: Boolean = false
-)
-
-data class OnlineRoomSummary(
-    val roomCode: String,
-    val hostUid: String,
-    val hostName: String,
-    val visibility: OnlineRoomVisibility,
-    val status: OnlineRoomStatus,
-    val expansionMode: ExpansionMode,
-    val seafarersScenario: SeafarersScenario,
-    val playerCount: Int,
-    val vpTarget: Int,
-    val aiDifficulty: AiDifficulty,
-    val aiSpeed: AiSpeed,
-    val randomizerConfig: BoardRandomizerConfig,
-    val memberUids: List<String>,
-    val seats: List<OnlineSeatInfo>,
-    val previewBoard: GameBoard?,
-    val turnNumber: Int = 0,
-    val currentPlayer: Int = 0,
-    val phase: GamePhase = GamePhase.SETUP,
-    val winnerId: Int = -1,
-    val stateVersion: Int = 0,
-    val updatedAtMillis: Long = 0L
-) {
-    val activeSeats: List<OnlineSeatInfo>
-        get() = seats.filter { it.slotMode != OnlineSeatSlotMode.CLOSED }
-
-    val openSeatCount: Int
-        get() = seats.count { it.slotMode == OnlineSeatSlotMode.OPEN }
-
-    val humanSeatCount: Int
-        get() = seats.count { it.slotMode == OnlineSeatSlotMode.HUMAN }
-
-    val canHostStartMatch: Boolean
-        get() {
-            val active = activeSeats
-            if (active.size !in 3..4) return false
-            if (active.any { it.slotMode == OnlineSeatSlotMode.OPEN }) return false
-            return active.filter { it.slotMode == OnlineSeatSlotMode.HUMAN }.all { it.ready }
-        }
-}
-
-data class OnlineActionItem(
-    val id: String,
-    val roomCode: String,
-    val hostUid: String,
-    val actorUid: String,
-    val seatIndex: Int,
-    val actionType: String,
-    val payload: Map<String, Any?>,
-    val processed: Boolean,
-    val createdAtMillis: Long
-)
-
-enum class OnlineConnectionStatus {
-    SIGNED_OUT,
-    IDLE,
-    CREATING,
-    JOINING,
-    IN_LOBBY,
-    IN_MATCH,
-    ERROR
-}
-
-data class OnlineSessionUiState(
-    val authUid: String? = null,
-    val authDisplayName: String? = null,
-    val isSigningIn: Boolean = false,
-    val authError: String? = null,
-    val status: OnlineConnectionStatus = OnlineConnectionStatus.SIGNED_OUT,
-    val activeRoomCode: String? = null,
-    val activeRoom: OnlineRoomSummary? = null,
-    val localSeatId: Int = 0,
-    val preferredVisibility: OnlineRoomVisibility = OnlineRoomVisibility.PUBLIC,
-    val joinCodeInput: String = "",
-    val localPlayerName: String = "Player",
-    val localPreferredColor: TokenColor = TokenColor.RED,
-    val publicLobbies: List<OnlineRoomSummary> = emptyList(),
-    val myActiveMatches: List<OnlineRoomSummary> = emptyList(),
-    val isLoadingBrowser: Boolean = false,
-    val errorMessage: String? = null,
-    val statusNote: String = ""
-) {
-    val isSignedIn: Boolean get() = !authUid.isNullOrBlank()
-}
-
 val DEFAULT_AI_NAMES = listOf("You", "Freya", "Orin", "Lyra")
 
 fun defaultSeatConfigs(count: Int, playMode: PlayMode): List<SeatConfig> {
@@ -366,13 +225,12 @@ fun defaultSeatConfigs(count: Int, playMode: PlayMode): List<SeatConfig> {
         val isHuman = when (playMode) {
             PlayMode.SOLO -> idx == 0
             PlayMode.PASS_AND_PLAY -> idx <= 1
-            PlayMode.LAN_HOST, PlayMode.LAN_CLIENT,
-            PlayMode.ONLINE_HOST, PlayMode.ONLINE_CLIENT -> idx == 0
+            PlayMode.LAN_HOST, PlayMode.LAN_CLIENT -> idx == 0
         }
         val defaultName = when {
             playMode == PlayMode.SOLO && idx == 0 -> "You"
             playMode == PlayMode.PASS_AND_PLAY && isHuman -> "Player ${idx + 1}"
-            (playMode.isLan || playMode.isOnline) && idx == 0 -> "Host"
+            playMode.isLan && idx == 0 -> "Host"
             else -> DEFAULT_AI_NAMES.getOrElse(idx) { "Rival ${idx + 1}" }
         }
         SeatConfig(
@@ -382,50 +240,6 @@ fun defaultSeatConfigs(count: Int, playMode: PlayMode): List<SeatConfig> {
             tokenColor = TokenColor.defaultForSeat(idx),
             isReady = idx == 0 || !isHuman
         )
-    }
-}
-
-fun defaultOnlineSeats(
-    hostUid: String,
-    hostName: String,
-    hostColor: TokenColor,
-    playerCount: Int
-): List<OnlineSeatInfo> {
-    val usedColors = mutableListOf(hostColor)
-    fun pickNextColor(seatIdx: Int): TokenColor {
-        val preferred = TokenColor.defaultForSeat(seatIdx)
-        val chosen = if (preferred !in usedColors) preferred
-        else TokenColor.entries.first { it !in usedColors }
-        usedColors.add(chosen)
-        return chosen
-    }
-    return List(4) { idx ->
-        when {
-            idx == 0 -> OnlineSeatInfo(
-                seatIndex = 0,
-                slotMode = OnlineSeatSlotMode.HUMAN,
-                uid = hostUid,
-                name = hostName,
-                tokenColor = hostColor,
-                ready = true
-            )
-            idx >= playerCount -> OnlineSeatInfo(
-                seatIndex = idx,
-                slotMode = OnlineSeatSlotMode.CLOSED,
-                uid = "",
-                name = "Closed",
-                tokenColor = pickNextColor(idx),
-                ready = true
-            )
-            else -> OnlineSeatInfo(
-                seatIndex = idx,
-                slotMode = OnlineSeatSlotMode.OPEN,
-                uid = "",
-                name = "Open Seat",
-                tokenColor = pickNextColor(idx),
-                ready = false
-            )
-        }
     }
 }
 

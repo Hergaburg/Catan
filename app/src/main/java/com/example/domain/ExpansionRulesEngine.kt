@@ -317,7 +317,10 @@ object ExpansionRulesEngine {
         buildings: Map<Int, Building>,
         cityWalls: Set<Int>
     ): Int {
-        val wallsOwned = cityWalls.count { vid -> buildings[vid]?.owner == pid }
+        val wallsOwned = cityWalls.count { vid ->
+            val b = buildings[vid]
+            b?.owner == pid && b.type == BuildingType.CITY
+        }.coerceAtMost(3)
         return 7 + wallsOwned * 2
     }
 
@@ -383,13 +386,51 @@ object ExpansionRulesEngine {
     ): Boolean {
         val k = knights[vid] ?: return false
         if (k.owner != pid) return false
-        if (!ignoreTurnLimit && k.actedTurn == turnNumber) return false
+        if (!ignoreTurnLimit && k.wasPromotedThisTurn(turnNumber)) return false
         if (k.strength >= 3) return false
         val nextStrength = k.strength + 1
         if (nextStrength == 3 && (player.cityImprovements[CityImprovementTrack.POLITICS] ?: 0) < 3) {
             return false // Requires Fortress (Politics Level 3)
         }
         return countPlayerKnightsOfTier(pid, nextStrength, knights) < 2
+    }
+
+    /**
+     * Picks the highest available knight strength tier <= [desiredStrength] within the player's
+     * official piece supply limits (max 2 Basic, 2 Strong, 2 Mighty; 6 total). Used by Deserter.
+     */
+    fun pickAvailableKnightTier(
+        pid: Int,
+        desiredStrength: Int,
+        knights: Map<Int, KnightPiece>
+    ): Int? {
+        if (knights.values.count { it.owner == pid } >= 6) return null
+        val capped = desiredStrength.coerceIn(1, 3)
+        for (tier in capped downTo 1) {
+            if (countPlayerKnightsOfTier(pid, tier, knights) < 2) {
+                return tier
+            }
+        }
+        return null
+    }
+
+    /**
+     * All open visible land vertices connected to [pid]'s roads or ships (ignoring tier supply).
+     */
+    fun getOpenConnectedKnightVertices(
+        pid: Int,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        roads: Map<Int, Int>,
+        ships: Map<Int, ShipPiece>,
+        knights: Map<Int, KnightPiece>
+    ): List<Int> {
+        if (!board.expansionMode.hasCitiesAndKnights) return emptyList()
+        return board.vertices.filter { v ->
+            if (!v.hexes.any { hid -> board.hexes[hid].isVisibleLand }) return@filter false
+            if (buildings.containsKey(v.id) || knights.containsKey(v.id)) return@filter false
+            v.edges.any { eid -> roads[eid] == pid || ships[eid]?.owner == pid }
+        }.map { it.id }
     }
 
     fun getValidKnightPlacementVertices(
@@ -402,16 +443,15 @@ object ExpansionRulesEngine {
     ): List<Int> {
         if (!board.expansionMode.hasCitiesAndKnights) return emptyList()
         if (!canRecruitBasicKnight(pid, knights)) return emptyList()
-        return board.vertices.filter { v ->
-            if (!v.hexes.any { hid -> board.hexes[hid].isVisibleLand }) return@filter false
-            if (buildings.containsKey(v.id) || knights.containsKey(v.id)) return@filter false
-            v.edges.any { eid -> roads[eid] == pid || ships[eid]?.owner == pid }
-        }.map { it.id }
+        return getOpenConnectedKnightVertices(pid, board, buildings, roads, ships, knights)
     }
 
     /**
      * Finds all legal destination vertices reachable by an active Knight moving along the player's
-     * road network. Can land on an empty road vertex OR displace a weaker opponent Knight.
+     * connected road/ship network.
+     * - Can pass through own settlements/cities, own knights, AND enemy knights along own connected roads/ships.
+     * - Cannot pass through opponent settlements/cities.
+     * - Can stop on an empty visible land vertex OR displace a strictly weaker enemy knight.
      */
     fun getValidKnightMoveVertices(
         fromVid: Int,
@@ -420,7 +460,8 @@ object ExpansionRulesEngine {
         board: GameBoard,
         buildings: Map<Int, Building>,
         roads: Map<Int, Int>,
-        knights: Map<Int, KnightPiece>
+        knights: Map<Int, KnightPiece>,
+        ships: Map<Int, ShipPiece> = emptyMap()
     ): List<Int> {
         val visited = mutableSetOf(fromVid)
         val queue = ArrayDeque<Int>()
@@ -430,7 +471,7 @@ object ExpansionRulesEngine {
         while (queue.isNotEmpty()) {
             val cur = queue.removeFirst()
             for (eid in board.vertices[cur].edges) {
-                if (roads[eid] != pid) continue
+                if (roads[eid] != pid && ships[eid]?.owner != pid) continue
                 val edge = board.edges[eid]
                 val next = if (edge.v1 == cur) edge.v2 else edge.v1
                 if (!visited.add(next)) continue
@@ -451,13 +492,65 @@ object ExpansionRulesEngine {
                     queue.add(next)
                 } else if (k.owner == pid) {
                     queue.add(next) // May pass through own knights
-                } else if (k.strength < strength) {
-                    // Can displace weaker enemy knight, but cannot pass through it
-                    destinations.add(next)
+                } else {
+                    // Own active knights may pass through enemy knights along their own connected roads/ships
+                    queue.add(next)
+                    if (k.strength < strength) {
+                        // Can stop and displace a strictly weaker enemy knight
+                        destinations.add(next)
+                    }
                 }
             }
         }
         return destinations
+    }
+
+    /**
+     * Finds legal retreat vertices for a displaced knight along its owner's connected roads/ships.
+     * If empty, the displaced knight is removed from the board back to supply.
+     */
+    fun getValidKnightRetreatVertices(
+        fromVid: Int,
+        ownerId: Int,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        roads: Map<Int, Int>,
+        ships: Map<Int, ShipPiece>,
+        knights: Map<Int, KnightPiece>
+    ): List<Int> {
+        val visited = mutableSetOf(fromVid)
+        val queue = ArrayDeque<Int>()
+        queue.add(fromVid)
+        val retreatSpots = mutableListOf<Int>()
+
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            for (eid in board.vertices[cur].edges) {
+                if (roads[eid] != ownerId && ships[eid]?.owner != ownerId) continue
+                val edge = board.edges[eid]
+                val next = if (edge.v1 == cur) edge.v2 else edge.v1
+                if (!visited.add(next)) continue
+
+                val b = buildings[next]
+                if (b != null) {
+                    if (b.owner == ownerId) {
+                        queue.add(next)
+                    }
+                    continue
+                }
+
+                val k = knights[next]
+                if (k == null) {
+                    if (board.vertices[next].hexes.any { board.hexes[it].isVisibleLand }) {
+                        retreatSpots.add(next)
+                    }
+                    queue.add(next)
+                } else {
+                    queue.add(next)
+                }
+            }
+        }
+        return retreatSpots
     }
 
     fun canKnightChaseRobber(
@@ -465,10 +558,12 @@ object ExpansionRulesEngine {
         robberHex: Int,
         board: GameBoard,
         knights: Map<Int, KnightPiece>,
-        turnNumber: Int
+        turnNumber: Int,
+        robberUnlocked: Boolean = robberHex >= 0
     ): Boolean {
+        if (!robberUnlocked || robberHex < 0) return false
         val k = knights[knightVid] ?: return false
-        if (!k.isActive || k.actedTurn == turnNumber) return false
+        if (!k.canPerformAction(turnNumber)) return false
         val v = board.vertices.getOrNull(knightVid) ?: return false
         return robberHex in v.hexes
     }
@@ -478,7 +573,10 @@ object ExpansionRulesEngine {
         buildings: Map<Int, Building>,
         cityWalls: Set<Int>
     ): List<Int> {
-        val ownedWalls = cityWalls.count { vid -> buildings[vid]?.owner == pid }
+        val ownedWalls = cityWalls.count { vid ->
+            val b = buildings[vid]
+            b?.owner == pid && b.type == BuildingType.CITY
+        }
         if (ownedWalls >= 3) return emptyList()
         return buildings.entries
             .filter { (vid, b) -> b.owner == pid && b.type == BuildingType.CITY && vid !in cityWalls }
@@ -498,12 +596,17 @@ object ExpansionRulesEngine {
         track: CityImprovementTrack,
         player: PlayerState,
         buildings: Map<Int, Building>,
-        craneDiscountActive: Boolean
+        craneDiscountActive: Boolean,
+        metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap()
     ): Boolean {
         val currentLevel = player.cityImprovements[track] ?: 0
         if (currentLevel >= 5) return false
         val hasCity = buildings.values.any { it.owner == pid && it.type == BuildingType.CITY }
         if (!hasCity) return false
+        val nextLevel = currentLevel + 1
+        if (nextLevel >= 4 && getPillagableCities(pid, buildings, metropolises).isEmpty()) {
+            return false // Official C&K rule: must own at least 1 non-Metropolis city before purchasing Lv 4 or Lv 5
+        }
         val cost = getImprovementCost(currentLevel, craneDiscountActive)
         return (player.commodities[track.commodity] ?: 0) >= cost
     }
@@ -530,7 +633,6 @@ object ExpansionRulesEngine {
         val metroVertices = metropolises.values.map { it.vertexId }.toSet()
         val eligibleCity = buildings.entries
             .firstOrNull { (vid, b) -> b.owner == pid && b.type == BuildingType.CITY && vid !in metroVertices }?.key
-            ?: buildings.entries.firstOrNull { (_, b) -> b.owner == pid && b.type == BuildingType.CITY }?.key
             ?: return null
 
         return MetropolisClaim(track = track, ownerId = pid, vertexId = eligibleCity)
