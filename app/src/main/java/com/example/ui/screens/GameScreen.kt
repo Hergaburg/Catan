@@ -51,11 +51,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.audio.SoundSynthesizer
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionRulesEngine
@@ -90,6 +92,7 @@ import com.example.ui.components.HudPlayerCityTrackBadges
 import com.example.ui.components.LanInGameStatusBar
 import com.example.ui.components.OnlineInGameStatusBar
 import com.example.ui.components.PassAndPlayHandoffOverlay
+import com.example.ui.components.ProgressCardRevealOverlay
 import com.example.ui.components.ResourceHandCard
 import com.example.ui.components.RollHarvestBannerOverlay
 import com.example.ui.components.WalnutDiceTrayOverlay
@@ -147,6 +150,8 @@ fun GameScreen(
         )
         if (state.activeModal != null) {
             viewModel.closeModal()
+        } else if (state.progressCardReveal != null) {
+            viewModel.dismissProgressCardReveal()
         } else if (state.uiMode in cancellableModes) {
             viewModel.cancelBuildMode()
         } else {
@@ -496,10 +501,17 @@ fun GameScreen(
                         .align(Alignment.BottomStart)
                         .padding(8.dp)
                 ) {
-                    val undoText = if (state.lastUndoLabel != null) {
-                        "Undo ${state.lastUndoLabel}"
-                    } else {
-                        "Undo"
+                    val undoText = when {
+                        state.lastUndoLabel != null && state.undoCount > 1 -> stringResource(
+                            R.string.undo_action_with_count,
+                            state.lastUndoLabel,
+                            state.undoCount
+                        )
+                        state.lastUndoLabel != null -> stringResource(
+                            R.string.undo_action_label,
+                            state.lastUndoLabel
+                        )
+                        else -> stringResource(R.string.undo_generic)
                     }
                     Row(
                         modifier = Modifier
@@ -521,7 +533,7 @@ fun GameScreen(
                             glyph = AncientGlyph.UNDO,
                             tint = BronzeGoldTrim,
                             size = 16.dp,
-                            contentDescription = "Undo last placement"
+                            contentDescription = undoText
                         )
                         Text(
                             text = undoText,
@@ -695,6 +707,22 @@ fun GameScreen(
             hudVpDeltaPops = state.hudVpDeltaPops,
             discardFanAnim = state.discardFanAnim
         )
+
+        // =====================================================================
+        // 4b. CITY GATE PROGRESS CARD REVEAL POPUP
+        // =====================================================================
+        val cardReveal = state.progressCardReveal
+        if (cardReveal != null &&
+            state.diceOverlay == null &&
+            state.activeModal == null &&
+            state.handoffCurtain == null
+        ) {
+            ProgressCardRevealOverlay(
+                reveal = cardReveal,
+                onDismiss = { viewModel.dismissProgressCardReveal() },
+                onViewCards = { viewModel.openProgressCardsFromReveal() }
+            )
+        }
 
         // =====================================================================
         // 5. MODAL CONTAINER

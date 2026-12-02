@@ -1,3 +1,21 @@
 <resources>
     <string name="app_name">Catan</string>
+    <string name="commodities_section_label">COMMODITIES</string>
+    <string name="commodities_held_count">%1$d held</string>
+    <string name="commodities_tap_to_upgrade">Tap to upgrade</string>
+    <string name="commodity_upgrade_badge">UP</string>
+    <string name="commodity_track_level_short">%1$s Lv%2$d</string>
+    <string name="dice_label_yellow">YELLOW</string>
+    <string name="dice_label_red">RED DIE</string>
+    <string name="dice_label_red_value">RED %1$d</string>
+    <string name="dice_label_event">EVENT</string>
+    <string name="progress_reveal_header">CITY GATE PROGRESS CARD</string>
+    <string name="progress_reveal_trigger">%1$s + Red %2$d matched your %3$s Lv %4$d</string>
+    <string name="progress_reveal_deck_badge">%1$s PROGRESS CARD</string>
+    <string name="progress_reveal_vp_badge">+1 VICTORY POINT</string>
+    <string name="progress_reveal_view_cards">View Cards</string>
+    <string name="progress_reveal_got_it">Got It</string>
+    <string name="undo_action_label">Undo %1$s</string>
+    <string name="undo_action_with_count">Undo %1$s (%2$d)</string>
+    <string name="undo_generic">Undo</string>
 </resources>

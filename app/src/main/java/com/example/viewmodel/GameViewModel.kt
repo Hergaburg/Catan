@@ -77,6 +77,7 @@ import com.example.model.PlayMode
 import com.example.model.PlayerHarvestSummary
 import com.example.model.PlayerState
 import com.example.model.ProgressCardDeck
+import com.example.model.ProgressCardRevealState
 import com.example.model.ProgressCardType
 import com.example.model.ResourceType
 import com.example.model.RivalTradeDecision
@@ -189,7 +190,9 @@ data class AppUiState(
     val highlightedArmyOwner: Int? = null,
     val hudVpDeltaPops: List<HudVpDeltaPop> = emptyList(),
     val canUndo: Boolean = false,
+    val undoCount: Int = 0,
     val lastUndoLabel: String? = null,
+    val progressCardReveal: ProgressCardRevealState? = null,
     val recentRolls: List<DiceRollRecord> = emptyList(),
     val rollCounts: Map<Int, Int> = emptyMap(),
     val hapticEvent: HapticPulseEvent? = null,
@@ -255,16 +258,36 @@ class GameViewModel : ViewModel() {
 
     private data class UndoSnapshot(
         val actionLabel: String,
+        val board: GameBoard,
         val players: List<PlayerState>,
         val roads: Map<Int, Int>,
         val buildings: Map<Int, Building>,
+        val ships: Map<Int, ShipPiece>,
+        val knights: Map<Int, KnightPiece>,
+        val cityWalls: Set<Int>,
+        val metropolises: Map<CityImprovementTrack, MetropolisClaim>,
+        val merchant: MerchantPiece?,
+        val robberHex: Int,
+        val pirateHex: Int?,
+        val devDeck: List<DevCardType>,
+        val progressDecks: Map<ProgressCardDeck, List<ProgressCardType>>,
         val longestRoadOwner: Int?,
         val largestArmyOwner: Int?,
         val setupLastSettlement: Int?,
+        val setupRouteIsShip: Boolean,
         val freeRoadsLeft: Int,
-        val restoreUiMode: UiMode,
-        val refundedResources: Map<ResourceType, Int> = emptyMap(),
-        val revokedResources: Map<ResourceType, Int> = emptyMap()
+        val devPlayedThisTurn: Boolean,
+        val shipMovedThisTurn: Boolean,
+        val selectedMoveShipEdge: Int?,
+        val selectedKnightVertex: Int?,
+        val craneDiscountActive: Boolean,
+        val medicineDiscountActive: Boolean,
+        val smithUpgradesLeft: Int,
+        val alchemistOverride: Pair<Int, Int>?,
+        val inventorFirstHexId: Int?,
+        val bishopMoveActive: Boolean,
+        val engineerFreeWallActive: Boolean,
+        val restoreUiMode: UiMode
     )
 
     private val _state = MutableStateFlow(AppUiState())
@@ -606,7 +629,9 @@ class GameViewModel : ViewModel() {
                 highlightedArmyOwner = null,
                 hudVpDeltaPops = emptyList(),
                 canUndo = false,
+                undoCount = 0,
                 lastUndoLabel = null,
+                progressCardReveal = null,
                 recentRolls = payload.recentRolls,
                 rollCounts = payload.rollCounts,
                 rivalTradeStatus = RivalTradeStatus.Idle,
@@ -1151,7 +1176,9 @@ class GameViewModel : ViewModel() {
                 highlightedArmyOwner = null,
                 hudVpDeltaPops = emptyList(),
                 canUndo = false,
+                undoCount = 0,
                 lastUndoLabel = null,
+                progressCardReveal = null,
                 recentRolls = emptyList(),
                 rollCounts = emptyMap(),
                 rivalTradeStatus = RivalTradeStatus.Idle,
@@ -1337,7 +1364,9 @@ class GameViewModel : ViewModel() {
                 highlightedArmyOwner = null,
                 hudVpDeltaPops = emptyList(),
                 canUndo = false,
+                undoCount = 0,
                 lastUndoLabel = null,
+                progressCardReveal = null,
                 recentRolls = emptyList(),
                 rollCounts = emptyMap(),
                 rivalTradeStatus = RivalTradeStatus.Idle,
@@ -1383,22 +1412,63 @@ class GameViewModel : ViewModel() {
         }
     }
 
-    private fun pushUndoSnapshot(snapshot: UndoSnapshot) {
+    private fun recordUndoAction(
+        s: AppUiState,
+        actionLabel: String,
+        restoreUiMode: UiMode = UiMode.IDLE
+    ) {
+        val current = s.players.getOrNull(s.currentPlayer) ?: return
+        if (!current.isHuman) return
+        val snapshot = UndoSnapshot(
+            actionLabel = actionLabel,
+            board = s.board,
+            players = s.players,
+            roads = s.roads,
+            buildings = s.buildings,
+            ships = s.ships,
+            knights = s.knights,
+            cityWalls = s.cityWalls,
+            metropolises = s.metropolises,
+            merchant = s.merchant,
+            robberHex = s.robberHex,
+            pirateHex = s.pirateHex,
+            devDeck = s.devDeck,
+            progressDecks = s.progressDecks,
+            longestRoadOwner = s.longestRoadOwner,
+            largestArmyOwner = s.largestArmyOwner,
+            setupLastSettlement = s.setupLastSettlement,
+            setupRouteIsShip = s.setupRouteIsShip,
+            freeRoadsLeft = s.freeRoadsLeft,
+            devPlayedThisTurn = s.devPlayedThisTurn,
+            shipMovedThisTurn = s.shipMovedThisTurn,
+            selectedMoveShipEdge = s.selectedMoveShipEdge,
+            selectedKnightVertex = s.selectedKnightVertex,
+            craneDiscountActive = s.craneDiscountActive,
+            medicineDiscountActive = s.medicineDiscountActive,
+            smithUpgradesLeft = s.smithUpgradesLeft,
+            alchemistOverride = s.alchemistOverride,
+            inventorFirstHexId = s.inventorFirstHexId,
+            bishopMoveActive = s.bishopMoveActive,
+            engineerFreeWallActive = s.engineerFreeWallActive,
+            restoreUiMode = restoreUiMode
+        )
         undoStack.addLast(snapshot)
         _state.update {
             it.copy(
                 canUndo = true,
+                undoCount = undoStack.size,
                 lastUndoLabel = snapshot.actionLabel
             )
         }
     }
 
     private fun clearUndoHistory() {
-        if (undoStack.isEmpty() && !_state.value.canUndo) return
+        if (undoStack.isEmpty() && !_state.value.canUndo && _state.value.undoCount == 0) return
         undoStack.clear()
         _state.update {
             it.copy(
                 canUndo = false,
+                undoCount = 0,
                 lastUndoLabel = null
             )
         }
@@ -1415,28 +1485,69 @@ class GameViewModel : ViewModel() {
 
         val snap = undoStack.removeLast()
         val lrChanged = s.longestRoadOwner != snap.longestRoadOwner
+        val laChanged = s.largestArmyOwner != snap.largestArmyOwner
+        val metroChanged = s.metropolises != snap.metropolises
+        val localPid = s.localSeatId
+        val beforeLocal = s.players.getOrNull(localPid)
+        val restoredLocal = snap.players.getOrNull(localPid)
 
         _state.update { st ->
             st.copy(
+                board = snap.board,
                 players = snap.players,
                 roads = snap.roads,
                 buildings = snap.buildings,
+                ships = snap.ships,
+                knights = snap.knights,
+                cityWalls = snap.cityWalls,
+                metropolises = snap.metropolises,
+                merchant = snap.merchant,
+                robberHex = snap.robberHex,
+                pirateHex = snap.pirateHex,
+                devDeck = snap.devDeck,
+                progressDecks = snap.progressDecks,
                 longestRoadOwner = snap.longestRoadOwner,
                 largestArmyOwner = snap.largestArmyOwner,
                 setupLastSettlement = snap.setupLastSettlement,
+                setupRouteIsShip = snap.setupRouteIsShip,
                 freeRoadsLeft = snap.freeRoadsLeft,
+                devPlayedThisTurn = snap.devPlayedThisTurn,
+                shipMovedThisTurn = snap.shipMovedThisTurn,
+                selectedMoveShipEdge = snap.selectedMoveShipEdge,
+                selectedKnightVertex = snap.selectedKnightVertex,
+                craneDiscountActive = snap.craneDiscountActive,
+                medicineDiscountActive = snap.medicineDiscountActive,
+                smithUpgradesLeft = snap.smithUpgradesLeft,
+                alchemistOverride = snap.alchemistOverride,
+                inventorFirstHexId = snap.inventorFirstHexId,
+                bishopMoveActive = snap.bishopMoveActive,
+                engineerFreeWallActive = snap.engineerFreeWallActive,
                 uiMode = snap.restoreUiMode,
+                tradeFeedbackMsg = "",
                 canUndo = undoStack.isNotEmpty(),
+                undoCount = undoStack.size,
                 lastUndoLabel = undoStack.lastOrNull()?.actionLabel,
-                awardClaimAnim = if (lrChanged && st.awardClaimAnim?.awardType == AwardType.LONGEST_ROAD) null else st.awardClaimAnim,
-                highlightedRoadEdges = if (lrChanged) emptySet() else st.highlightedRoadEdges
+                awardClaimAnim = if ((lrChanged && st.awardClaimAnim?.awardType == AwardType.LONGEST_ROAD) ||
+                    (laChanged && st.awardClaimAnim?.awardType == AwardType.LARGEST_ARMY) ||
+                    (metroChanged && st.awardClaimAnim?.awardType == AwardType.METROPOLIS)
+                ) null else st.awardClaimAnim,
+                highlightedRoadEdges = if (lrChanged) emptySet() else st.highlightedRoadEdges,
+                highlightedArmyOwner = if (laChanged) null else st.highlightedArmyOwner
             )
         }
 
         SoundSynthesizer.sfxUndo()
         emitHaptic(TactilePulse.STONE_TAP)
-        snap.refundedResources.forEach { (r, n) -> spawnCardDelta(r, n) }
-        snap.revokedResources.forEach { (r, n) -> spawnCardDelta(r, -n) }
+        if (beforeLocal != null && restoredLocal != null) {
+            ResourceType.entries.forEach { r ->
+                val diff = (restoredLocal.res[r] ?: 0) - (beforeLocal.res[r] ?: 0)
+                if (diff != 0) spawnCardDelta(r, diff)
+            }
+            CommodityType.entries.forEach { c ->
+                val diff = (restoredLocal.commodities[c] ?: 0) - (beforeLocal.commodities[c] ?: 0)
+                if (diff != 0) spawnCommodityDelta(c, diff)
+            }
+        }
         addLog("Undid ${snap.actionLabel}.", AncientGlyph.UNDO)
     }
 
@@ -1480,6 +1591,18 @@ class GameViewModel : ViewModel() {
                 harvestGlowCommodities = emptyMap()
             )
         }
+    }
+
+    fun dismissProgressCardReveal() {
+        SoundSynthesizer.sfxStoneButtonClick()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { it.copy(progressCardReveal = null) }
+    }
+
+    fun openProgressCardsFromReveal() {
+        SoundSynthesizer.sfxStoneButtonClick()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { it.copy(progressCardReveal = null, activeModal = ActiveModal.ProgressCards) }
     }
 
     private fun spawnHudVpDelta(pid: Int, deltaVp: Int, label: String, glyph: AncientGlyph? = null) {
@@ -2125,19 +2248,10 @@ class GameViewModel : ViewModel() {
                         .groupingBy { it }
                         .eachCount()
                 } else emptyMap()
-                pushUndoSnapshot(
-                    UndoSnapshot(
-                        actionLabel = if (placeAsCity) "Setup City" else "Setup Settlement",
-                        players = s.players,
-                        roads = s.roads,
-                        buildings = s.buildings,
-                        longestRoadOwner = s.longestRoadOwner,
-                        largestArmyOwner = s.largestArmyOwner,
-                        setupLastSettlement = s.setupLastSettlement,
-                        freeRoadsLeft = s.freeRoadsLeft,
-                        restoreUiMode = UiMode.SETUP_SETTLEMENT,
-                        revokedResources = grantedMap
-                    )
+                recordUndoAction(
+                    s = s,
+                    actionLabel = if (placeAsCity) "Setup City" else "Setup Settlement",
+                    restoreUiMode = UiMode.SETUP_SETTLEMENT
                 )
                 placeSettlementInternal(pid, vid, isFree = true, asCity = placeAsCity)
                 if (isSecondRound) {
@@ -2164,20 +2278,7 @@ class GameViewModel : ViewModel() {
             UiMode.BUILD_SETTLEMENT -> {
                 val valid = CatanRulesEngine.getValidSettlementVertices(pid, false, s.board, s.buildings, s.roads, s.ships, s.knights)
                 if (!valid.contains(vid)) return
-                pushUndoSnapshot(
-                    UndoSnapshot(
-                        actionLabel = "Settlement",
-                        players = s.players,
-                        roads = s.roads,
-                        buildings = s.buildings,
-                        longestRoadOwner = s.longestRoadOwner,
-                        largestArmyOwner = s.largestArmyOwner,
-                        setupLastSettlement = s.setupLastSettlement,
-                        freeRoadsLeft = s.freeRoadsLeft,
-                        restoreUiMode = UiMode.IDLE,
-                        refundedResources = BUILD_COST_SETTLEMENT
-                    )
-                )
+                recordUndoAction(s = s, actionLabel = "Settlement", restoreUiMode = UiMode.IDLE)
                 placeSettlementInternal(pid, vid, isFree = false)
                 _state.update { it.copy(uiMode = UiMode.IDLE) }
                 addLog("$who built a Settlement!", AncientGlyph.SETTLEMENT)
@@ -2186,21 +2287,7 @@ class GameViewModel : ViewModel() {
             UiMode.BUILD_CITY -> {
                 val valid = CatanRulesEngine.getValidCityVertices(pid, s.buildings)
                 if (!valid.contains(vid)) return
-                val cost = if (s.medicineDiscountActive) BUILD_COST_CITY_MEDICINE else BUILD_COST_CITY
-                pushUndoSnapshot(
-                    UndoSnapshot(
-                        actionLabel = "City",
-                        players = s.players,
-                        roads = s.roads,
-                        buildings = s.buildings,
-                        longestRoadOwner = s.longestRoadOwner,
-                        largestArmyOwner = s.largestArmyOwner,
-                        setupLastSettlement = s.setupLastSettlement,
-                        freeRoadsLeft = s.freeRoadsLeft,
-                        restoreUiMode = UiMode.IDLE,
-                        refundedResources = cost
-                    )
-                )
+                recordUndoAction(s = s, actionLabel = "City", restoreUiMode = UiMode.IDLE)
                 placeCityInternal(pid, vid)
                 _state.update { it.copy(uiMode = UiMode.IDLE) }
                 addLog("$who upgraded a Settlement to a City!", AncientGlyph.CITY)
@@ -2210,7 +2297,7 @@ class GameViewModel : ViewModel() {
                 val valid = ExpansionRulesEngine.getValidKnightPlacementVertices(pid, s.board, s.buildings, s.roads, s.ships, s.knights)
                 if (!valid.contains(vid)) return
                 if (!CatanRulesEngine.canAfford(s.players[pid], BUILD_COST_KNIGHT)) return
-                clearUndoHistory()
+                recordUndoAction(s = s, actionLabel = "Recruit Knight", restoreUiMode = UiMode.IDLE)
                 _state.update { st ->
                     val h = st.players[pid]
                     val newRes = CatanRulesEngine.spendResources(h.res, BUILD_COST_KNIGHT)
@@ -2230,7 +2317,7 @@ class GameViewModel : ViewModel() {
                 val knight = s.knights[fromVid] ?: return
                 val valid = ExpansionRulesEngine.getValidKnightMoveVertices(fromVid, pid, knight.strength, s.board, s.buildings, s.roads, s.knights)
                 if (!valid.contains(vid)) return
-                clearUndoHistory()
+                recordUndoAction(s = s, actionLabel = "Move Knight", restoreUiMode = UiMode.IDLE)
                 val displaced = s.knights[vid]
                 _state.update { st ->
                     val mutableKnights = st.knights.toMutableMap()
@@ -2254,7 +2341,11 @@ class GameViewModel : ViewModel() {
                 if (!valid.contains(vid)) return
                 val isFree = s.engineerFreeWallActive
                 if (!isFree && !CatanRulesEngine.canAfford(s.players[pid], BUILD_COST_CITY_WALL)) return
-                clearUndoHistory()
+                recordUndoAction(
+                    s = s,
+                    actionLabel = "City Wall",
+                    restoreUiMode = if (isFree) UiMode.BUILD_CITY_WALL else UiMode.IDLE
+                )
                 _state.update { st ->
                     val h = st.players[pid]
                     val newRes = if (isFree) h.res else CatanRulesEngine.spendResources(h.res, BUILD_COST_CITY_WALL)
@@ -2276,6 +2367,7 @@ class GameViewModel : ViewModel() {
                 val valid = ExpansionRulesEngine.getIntrigueTargetKnights(pid, s.board, s.roads, s.knights)
                 if (!valid.contains(vid)) return
                 val target = s.knights[vid] ?: return
+                recordUndoAction(s = s, actionLabel = "Intrigue", restoreUiMode = UiMode.INTRIGUE_REMOVE_KNIGHT)
                 _state.update { st ->
                     st.copy(knights = st.knights - vid, uiMode = UiMode.IDLE)
                 }
@@ -2288,6 +2380,7 @@ class GameViewModel : ViewModel() {
                 val valid = ExpansionRulesEngine.getDeserterTargetKnights(pid, s.knights)
                 if (!valid.contains(vid)) return
                 val target = s.knights[vid] ?: return
+                recordUndoAction(s = s, actionLabel = "Deserter", restoreUiMode = UiMode.DESERTER_PICK_KNIGHT)
                 val oppName = s.players[target.owner].name
                 val afterRemove = s.knights - vid
                 val spawnSpot = ExpansionRulesEngine.getValidKnightPlacementVertices(pid, s.board, s.buildings, s.roads, s.ships, afterRemove)
@@ -2363,20 +2456,7 @@ class GameViewModel : ViewModel() {
             UiMode.BUILD_ROAD -> {
                 val valid = CatanRulesEngine.getValidRoadEdges(pid, null, s.board, s.buildings, s.roads, s.ships, s.knights)
                 if (!valid.contains(eid)) return
-                pushUndoSnapshot(
-                    UndoSnapshot(
-                        actionLabel = "Road",
-                        players = s.players,
-                        roads = s.roads,
-                        buildings = s.buildings,
-                        longestRoadOwner = s.longestRoadOwner,
-                        largestArmyOwner = s.largestArmyOwner,
-                        setupLastSettlement = s.setupLastSettlement,
-                        freeRoadsLeft = s.freeRoadsLeft,
-                        restoreUiMode = UiMode.IDLE,
-                        refundedResources = BUILD_COST_ROAD
-                    )
-                )
+                recordUndoAction(s = s, actionLabel = "Road", restoreUiMode = UiMode.IDLE)
                 placeRoadInternal(pid, eid, isFree = false)
                 _state.update { it.copy(uiMode = UiMode.IDLE) }
                 addLog("$who built a Road!", AncientGlyph.ROAD)
@@ -2386,7 +2466,7 @@ class GameViewModel : ViewModel() {
                 val valid = ExpansionRulesEngine.getValidShipEdges(pid, null, s.board, s.buildings, s.roads, s.ships, s.knights, s.pirateHex)
                 if (!valid.contains(eid)) return
                 if (!CatanRulesEngine.canAfford(s.players[pid], BUILD_COST_SHIP) || s.players[pid].shipsLeft <= 0) return
-                clearUndoHistory()
+                recordUndoAction(s = s, actionLabel = "Ship", restoreUiMode = UiMode.IDLE)
                 placeShipInternal(pid, eid, isFree = false)
                 _state.update { it.copy(uiMode = UiMode.IDLE) }
                 addLog("$who built a Ship!", AncientGlyph.SHIP)
@@ -2405,7 +2485,7 @@ class GameViewModel : ViewModel() {
                 val src = s.selectedMoveShipEdge ?: return
                 val dests = ExpansionRulesEngine.getValidMoveShipDestinations(pid, src, s.board, s.buildings, s.roads, s.ships, s.knights, s.pirateHex)
                 if (!dests.contains(eid)) return
-                clearUndoHistory()
+                recordUndoAction(s = s, actionLabel = "Move Ship", restoreUiMode = UiMode.IDLE)
                 _state.update { st ->
                     val oldShip = st.ships[src] ?: ShipPiece(pid, st.turnNumber)
                     val updated = (st.ships - src) + (eid to oldShip)
@@ -2442,7 +2522,11 @@ class GameViewModel : ViewModel() {
                     else -> return
                 }
 
-                clearUndoHistory()
+                recordUndoAction(
+                    s = s,
+                    actionLabel = if (placeShip) "Free Ship" else "Free Road",
+                    restoreUiMode = UiMode.FREE_ROAD
+                )
                 if (placeShip) {
                     placeShipInternal(pid, eid, isFree = true)
                 } else {
@@ -2475,7 +2559,7 @@ class GameViewModel : ViewModel() {
                 val removable = ExpansionRulesEngine.getRemovableDiplomatRoads(s.board, s.buildings, s.roads)
                 if (!removable.contains(eid)) return
                 val owner = s.roads[eid] ?: return
-                clearUndoHistory()
+                recordUndoAction(s = s, actionLabel = "Diplomat", restoreUiMode = UiMode.DIPLOMAT_REMOVE_ROAD)
                 _state.update { st ->
                     val ownerP = st.players[owner]
                     val newPlayers = st.players.toMutableList().apply {
@@ -2520,7 +2604,7 @@ class GameViewModel : ViewModel() {
                 if (hex.isFog) return
                 if (hex.isVisibleWater && s.board.expansionMode.hasSeafarers && s.uiMode == UiMode.MOVE_ROBBER_OR_PIRATE) {
                     if (hexId == s.pirateHex) return
-                    clearUndoHistory()
+                    recordUndoAction(s = s, actionLabel = "Move Pirate", restoreUiMode = s.uiMode)
                     activeTurnJob = viewModelScope.launch {
                         _state.update { it.copy(busy = true, uiMode = UiMode.IDLE) }
                         executePirateArrival(thiefId = pid, targetSeaHexId = hexId)
@@ -2528,7 +2612,7 @@ class GameViewModel : ViewModel() {
                     }
                 } else if (hex.isVisibleLand) {
                     if (hexId == s.robberHex) return
-                    clearUndoHistory()
+                    recordUndoAction(s = s, actionLabel = "Move Robber", restoreUiMode = s.uiMode)
                     val isBishop = s.bishopMoveActive
                     activeTurnJob = viewModelScope.launch {
                         _state.update { it.copy(busy = true, uiMode = UiMode.IDLE, bishopMoveActive = false) }
@@ -2540,6 +2624,7 @@ class GameViewModel : ViewModel() {
             UiMode.PLACE_MERCHANT -> {
                 val valid = ExpansionRulesEngine.getValidMerchantHexes(pid, s.board, s.buildings)
                 if (!valid.contains(hexId)) return
+                recordUndoAction(s = s, actionLabel = "Place Merchant", restoreUiMode = UiMode.PLACE_MERCHANT)
                 _state.update { it.copy(merchant = MerchantPiece(pid, hexId), uiMode = UiMode.IDLE) }
                 SoundSynthesizer.sfxBronzeLatch()
                 if (isLocal) emitHaptic(TactilePulse.BRONZE_CONFIRM)
@@ -2557,6 +2642,7 @@ class GameViewModel : ViewModel() {
                 val firstId = s.inventorFirstHexId ?: return
                 val valid = ExpansionRulesEngine.getValidInventorHexes(s.board)
                 if (!valid.contains(hexId) || hexId == firstId) return
+                recordUndoAction(s = s, actionLabel = "Inventor Swap", restoreUiMode = UiMode.INVENTOR_PICK_HEX_1)
                 val n1 = s.board.hexes[firstId].number
                 val n2 = s.board.hexes[hexId].number
                 _state.update { st ->
@@ -2658,6 +2744,7 @@ class GameViewModel : ViewModel() {
                     hasRolled = true,
                     alchemistOverride = null,
                     rollHarvestBanner = null,
+                    progressCardReveal = null,
                     harvestGlowResources = emptyMap(),
                     harvestGlowCommodities = emptyMap()
                 )
@@ -2672,7 +2759,12 @@ class GameViewModel : ViewModel() {
             animateDiceRoll(rollerId = rollerPid, d1 = d1, d2 = d2, eventDie = eventDie)
             var eventNote: String? = null
             if (eventDie != null) {
-                eventNote = resolveEventDie(eventDie = eventDie, redDie = d2)
+                eventNote = resolveEventDie(
+                    eventDie = eventDie,
+                    redDie = d2,
+                    rollerName = _state.value.players[rollerPid].name,
+                    rolledByLocal = isLocalHudPlayer(rollerPid)
+                )
                 if (checkVictory()) {
                     _state.update { it.copy(busy = false) }
                     return@launch
@@ -2725,10 +2817,28 @@ class GameViewModel : ViewModel() {
             delay(stepDelay)
         }
 
-        val eventSuffix = if (eventDie != null) " | ${eventDie.displayName}" else ""
+        val eventSuffix = if (eventDie != null) " • RED $d2 • ${eventDie.displayName.uppercase()}" else ""
         val resultLabel = when {
             sum == 7 -> "7 — ROBBER STRIKES$eventSuffix"
             else -> "ROLLED $sum$eventSuffix"
+        }
+        val curState = _state.value
+        val localPlayer = curState.players.getOrNull(curState.localSeatId)
+        val cityGateMatchNote = if (eventDie?.track != null && localPlayer != null) {
+            val track = eventDie.track
+            val localLv = localPlayer.cityImprovements[track] ?: 0
+            if (ExpansionRulesEngine.doesCityGateTrigger(d2, localLv)) {
+                val nonVpCount = localPlayer.progressCards.count { !it.isVictoryPoint }
+                if (nonVpCount < 4) {
+                    "CITY GATE TRIGGERED — YOUR ${track.displayName.uppercase()} LV $localLv!"
+                } else {
+                    "YOUR ${track.displayName.uppercase()} LV $localLv MATCHED (HAND FULL)"
+                }
+            } else {
+                null
+            }
+        } else {
+            null
         }
         val resultGlyph = when {
             sum == 7 -> AncientGlyph.ROBBER
@@ -2770,16 +2880,22 @@ class GameViewModel : ViewModel() {
                     isSeven = sum == 7,
                     isHot = sum == 6 || sum == 8,
                     glyph = resultGlyph,
-                    eventDie = eventDie
+                    eventDie = eventDie,
+                    cityGateMatchNote = cityGateMatchNote
                 )
             )
         }
 
-        delay(speedDelay(if (sum == 7) 1250 else 1020))
+        delay(speedDelay(if (sum == 7) 1300 else if (cityGateMatchNote != null) 1280 else 1080))
         _state.update { it.copy(diceOverlay = null) }
     }
 
-    private suspend fun resolveEventDie(eventDie: EventDieFace, redDie: Int): String? {
+    private suspend fun resolveEventDie(
+        eventDie: EventDieFace,
+        redDie: Int,
+        rollerName: String = "",
+        rolledByLocal: Boolean = false
+    ): String? {
         if (eventDie == EventDieFace.BARBARIAN_SHIP) {
             val nextPos = _state.value.barbarianPosition + 1
             _state.update { it.copy(barbarianPosition = nextPos) }
@@ -2801,6 +2917,7 @@ class GameViewModel : ViewModel() {
         }
         val winners = mutableListOf<String>()
         var localDrawnCard: ProgressCardType? = null
+        var localTrackLevel = 0
         val localSeat = _state.value.localSeatId
         _state.update { st ->
             val decks = st.progressDecks.toMutableMap()
@@ -2812,6 +2929,7 @@ class GameViewModel : ViewModel() {
                     val drawn = deck.removeAt(deck.lastIndex)
                     if (p.id == localSeat) {
                         localDrawnCard = drawn
+                        localTrackLevel = lv
                         winners.add("You (${drawn.displayName})")
                     } else {
                         winners.add(p.name)
@@ -2822,13 +2940,28 @@ class GameViewModel : ViewModel() {
                 }
             }
             decks[deckKey] = deck
-            st.copy(players = updatedPlayers, progressDecks = decks)
+            st.copy(
+                players = updatedPlayers,
+                progressDecks = decks,
+                progressCardReveal = localDrawnCard?.let { drawnCard ->
+                    ProgressCardRevealState(
+                        id = animIdCounter++,
+                        card = drawnCard,
+                        eventDie = eventDie,
+                        redDie = redDie,
+                        playerTrackLevel = localTrackLevel,
+                        rollerName = rollerName,
+                        rolledByLocal = rolledByLocal
+                    )
+                } ?: st.progressCardReveal
+            )
         }
         if (winners.isNotEmpty()) {
             SoundSynthesizer.sfxDevCard()
+            if (localDrawnCard != null) emitHaptic(TactilePulse.BRONZE_CONFIRM)
             addLog("${eventDie.displayName} (Red $redDie): Progress Card drawn by ${winners.joinToString(", ")}!", eventDie.glyph)
             return if (localDrawnCard != null) {
-                "${eventDie.displayName} (Red $redDie): You drew ${localDrawnCard!!.displayName}!"
+                "${eventDie.displayName} (Red $redDie): You drew ${localDrawnCard!!.displayName} (${track.displayName} Lv $localTrackLevel)!"
             } else {
                 "${eventDie.displayName} (Red $redDie): Drawn by ${winners.joinToString(", ")}"
             }
@@ -4153,7 +4286,7 @@ class GameViewModel : ViewModel() {
         if (!CatanRulesEngine.canAfford(human, activeGives)) return
         if (!CatanRulesEngine.canAfford(rival, activeGets)) return
 
-        clearUndoHistory()
+        recordUndoAction(s = s, actionLabel = "Trade", restoreUiMode = UiMode.IDLE)
         val isLocal = isLocalHudPlayer(pid, s)
         _state.update { st ->
             val h = st.players[pid]
@@ -4569,7 +4702,7 @@ class GameViewModel : ViewModel() {
             ) {
                 return
             }
-            clearUndoHistory()
+            recordUndoAction(s = s, actionLabel = "Player Trade", restoreUiMode = UiMode.IDLE)
             _state.update { st ->
                 val p = st.players[offer.proposerId]
                 val r = st.players[responderId]
@@ -4699,7 +4832,7 @@ class GameViewModel : ViewModel() {
         val totalGive = rate * batches
         if ((p.res[giveRes] ?: 0) < totalGive) return
 
-        clearUndoHistory()
+        recordUndoAction(s = s, actionLabel = "Bank Trade", restoreUiMode = UiMode.IDLE)
         val isLocal = isLocalHudPlayer(pid, s)
         _state.update { st ->
             val h = st.players[pid]
@@ -4739,7 +4872,7 @@ class GameViewModel : ViewModel() {
         val rate = ExpansionRulesEngine.getCommodityTradeRate(pid, p, s.board, s.buildings)
         if ((p.commodities[giveComm] ?: 0) < rate) return
 
-        clearUndoHistory()
+        recordUndoAction(s = s, actionLabel = "Commodity Trade", restoreUiMode = UiMode.IDLE)
         val isLocal = isLocalHudPlayer(pid, s)
         _state.update { st ->
             val h = st.players[pid]
@@ -4805,7 +4938,7 @@ class GameViewModel : ViewModel() {
         )
 
         if (partner != null) {
-            clearUndoHistory()
+            recordUndoAction(s = s, actionLabel = "Trade", restoreUiMode = UiMode.IDLE)
             val isLocal = isLocalHudPlayer(pid, s)
             _state.update { st ->
                 val h = st.players[pid]
@@ -4858,7 +4991,7 @@ class GameViewModel : ViewModel() {
         val p = s.players[pid]
         if (s.devDeck.isEmpty() || !CatanRulesEngine.canAfford(p, BUILD_COST_DEV)) return
 
-        clearUndoHistory()
+        recordUndoAction(s = s, actionLabel = "Buy Dev Card", restoreUiMode = UiMode.IDLE)
         val drawn = s.devDeck.last()
         val remainingDeck = s.devDeck.dropLast(1)
         val isLocal = isLocalHudPlayer(pid, s)
@@ -4903,7 +5036,7 @@ class GameViewModel : ViewModel() {
         val who = actorLabel(pid, s)
         SoundSynthesizer.sfxDevCard(hushed = !isLocal)
         if (isLocal) emitHaptic(TactilePulse.BRONZE_CONFIRM)
-        clearUndoHistory()
+        recordUndoAction(s = s, actionLabel = "Play ${card.displayName}", restoreUiMode = UiMode.IDLE)
         val updatedDev = p.dev.toMutableList().apply { removeAt(indexInDev) }
         _state.update { st ->
             val h = st.players[pid]
@@ -5044,7 +5177,7 @@ class GameViewModel : ViewModel() {
         val knight = s.knights[vertexId] ?: return
         if (knight.owner != pid || knight.isActive) return
         if (!CatanRulesEngine.canAfford(s.players[pid], BUILD_COST_ACTIVATE_KNIGHT)) return
-        clearUndoHistory()
+        recordUndoAction(s = s, actionLabel = "Activate Knight", restoreUiMode = UiMode.IDLE)
         val isLocal = isLocalHudPlayer(pid, s)
         _state.update { st ->
             val h = st.players[pid]
@@ -5078,7 +5211,7 @@ class GameViewModel : ViewModel() {
         val freeSmith = s.smithUpgradesLeft > 0
         if (!ExpansionRulesEngine.canPromoteKnight(vertexId, pid, s.players[pid], s.knights, s.turnNumber, ignoreTurnLimit = freeSmith)) return
         if (!freeSmith && !CatanRulesEngine.canAfford(s.players[pid], BUILD_COST_KNIGHT)) return
-        clearUndoHistory()
+        recordUndoAction(s = s, actionLabel = "Promote Knight", restoreUiMode = UiMode.IDLE)
         val isLocal = isLocalHudPlayer(pid, s)
         val promoted = knight.copy(strength = knight.strength + 1, actedTurn = if (freeSmith) knight.actedTurn else s.turnNumber)
         _state.update { st ->
@@ -5135,7 +5268,7 @@ class GameViewModel : ViewModel() {
         val knight = s.knights[vertexId] ?: return
         if (knight.owner != pid) return
         if (!ExpansionRulesEngine.canKnightChaseRobber(vertexId, s.robberHex, s.board, s.knights, s.turnNumber)) return
-        clearUndoHistory()
+        recordUndoAction(s = s, actionLabel = "Chase Robber", restoreUiMode = UiMode.IDLE)
         _state.update { st ->
             val moveMode = if (st.board.expansionMode.hasSeafarers) UiMode.MOVE_ROBBER_OR_PIRATE else UiMode.MOVE_ROBBER
             st.copy(
@@ -5163,7 +5296,7 @@ class GameViewModel : ViewModel() {
         val curLv = p.cityImprovements[track] ?: 0
         val newLv = curLv + 1
         val cost = ExpansionRulesEngine.getImprovementCost(curLv, s.craneDiscountActive)
-        clearUndoHistory()
+        recordUndoAction(s = s, actionLabel = "Upgrade ${track.displayName}", restoreUiMode = UiMode.IDLE)
 
         val prevHolder = s.metropolises[track]?.ownerId
         var newMetro: MetropolisClaim? = null
@@ -5251,7 +5384,7 @@ class GameViewModel : ViewModel() {
         if (card == ProgressCardType.COMMERCIAL_HARBOR && (harborTargets.isEmpty() || h.totalResources == 0)) return
 
         // Consume card from hand
-        clearUndoHistory()
+        recordUndoAction(s = s, actionLabel = "Play ${card.displayName}", restoreUiMode = UiMode.IDLE)
         val isLocal = isLocalHudPlayer(pid, s)
         val who = actorLabel(pid, s)
         SoundSynthesizer.sfxDevCard(hushed = !isLocal)
@@ -5944,7 +6077,12 @@ class GameViewModel : ViewModel() {
                     animateDiceRoll(pid, d1, d2, eventDie)
                     var eventNote: String? = null
                     if (eventDie != null) {
-                        eventNote = resolveEventDie(eventDie, d2)
+                        eventNote = resolveEventDie(
+                            eventDie = eventDie,
+                            redDie = d2,
+                            rollerName = _state.value.players[pid].name,
+                            rolledByLocal = false
+                        )
                         if (checkVictory()) return@launch
                     }
                     if (d1 + d2 == 7) {

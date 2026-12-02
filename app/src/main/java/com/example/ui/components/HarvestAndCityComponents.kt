@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -49,10 +51,15 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.audio.SoundSynthesizer
 import com.example.domain.ExpansionRulesEngine
 import com.example.model.AncientGlyph
@@ -64,6 +71,8 @@ import com.example.model.CommodityType
 import com.example.model.MetropolisClaim
 import com.example.model.PlayerHarvestSummary
 import com.example.model.PlayerState
+import com.example.model.ProgressCardDeck
+import com.example.model.ProgressCardRevealState
 import com.example.model.ResourceType
 import com.example.model.RollHarvestBannerState
 import com.example.model.paletteFor
@@ -156,9 +165,28 @@ fun RollHarvestBannerOverlay(
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
                     DieFaceCanvas(value = banner.die1, isRed = false, size = 12.dp)
-                    DieFaceCanvas(value = banner.die2, isRed = true, size = 12.dp)
-                    banner.eventDie?.let { ev ->
-                        EventDieCanvas(face = ev, size = 12.dp)
+                    if (banner.eventDie != null) {
+                        Row(
+                            modifier = Modifier
+                                .clip(AncientShapes.Micro)
+                                .background(Color(0xFF991B1B))
+                                .border(0.8.dp, Color(0xFFFCA5A5), AncientShapes.Micro)
+                                .padding(horizontal = 3.5.dp, vertical = 1.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+                        ) {
+                            DieFaceCanvas(value = banner.die2, isRed = true, size = 11.dp)
+                            Text(
+                                text = stringResource(R.string.dice_label_red_value, banner.die2),
+                                color = Color.White,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1
+                            )
+                        }
+                        EventDieCanvas(face = banner.eventDie, size = 13.dp)
+                    } else {
+                        DieFaceCanvas(value = banner.die2, isRed = true, size = 12.dp)
                     }
                     Text(
                         text = "${banner.rollSum}",
@@ -267,6 +295,271 @@ fun RollHarvestBannerOverlay(
                 ) {
                     banner.otherSummaries.forEach { rival ->
                         RivalHarvestMiniChip(summary = rival, players = players)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Highlighted City Gate Progress Card Reveal Popup shown whenever the Red Die + Event Die
+ * matches the local player's City Improvement track and draws a Progress Card.
+ */
+@Composable
+fun ProgressCardRevealOverlay(
+    reveal: ProgressCardRevealState,
+    onDismiss: () -> Unit,
+    onViewCards: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val card = reveal.card
+    val deck = card.deck
+    val track = deck.track
+    val scaleAnim = remember(reveal.id) { Animatable(0.86f) }
+
+    LaunchedEffect(reveal.id) {
+        scaleAnim.animateTo(1f, tween(240, easing = FastOutSlowInEasing))
+    }
+
+    val cardTopColor = when (deck) {
+        ProgressCardDeck.TRADE -> Color(0xFF6B3A08)
+        ProgressCardDeck.POLITICS -> Color(0xFF103F66)
+        ProgressCardDeck.SCIENCE -> Color(0xFF0A523B)
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .background(Color(0xFF090706).copy(alpha = 0.72f))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss
+            )
+            .padding(20.dp)
+            .testTag("progress_card_reveal_overlay"),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier
+                .widthIn(max = 330.dp)
+                .fillMaxWidth()
+                .graphicsLayer {
+                    val s = scaleAnim.value
+                    scaleX = s
+                    scaleY = s
+                }
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}
+                ),
+            shape = AncientShapes.Panel,
+            color = ObsidianMattePanel,
+            border = BorderStroke(1.8.dp, deck.accentColor),
+            shadowElevation = 24.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                ObsidianMatteSelected,
+                                ObsidianMatteDeep
+                            )
+                        )
+                    )
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                // Header
+                Text(
+                    text = stringResource(R.string.progress_reveal_header),
+                    fontFamily = CinzelFontFamily,
+                    color = Amber300,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 1.2.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                // Trigger Reason Pill: Event Gate + Red Die vs Your Track Level
+                Row(
+                    modifier = Modifier
+                        .clip(AncientShapes.Small)
+                        .background(ObsidianMatteDeep)
+                        .border(1.dp, deck.accentColor.copy(alpha = 0.75f), AncientShapes.Small)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    EventDieCanvas(face = reveal.eventDie, size = 18.dp)
+                    Row(
+                        modifier = Modifier
+                            .clip(AncientShapes.Micro)
+                            .background(Color(0xFF991B1B))
+                            .border(0.8.dp, Color(0xFFFCA5A5), AncientShapes.Micro)
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        DieFaceCanvas(value = reveal.redDie, isRed = true, size = 12.dp)
+                        Text(
+                            text = stringResource(R.string.dice_label_red_value, reveal.redDie),
+                            color = Color.White,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                    Text(
+                        text = stringResource(
+                            R.string.progress_reveal_trigger,
+                            reveal.eventDie.displayName,
+                            reveal.redDie,
+                            track.displayName,
+                            reveal.playerTrackLevel
+                        ),
+                        color = Slate100,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2
+                    )
+                }
+
+                // Highlighted Jewel-Toned Progress Card Face
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(AncientShapes.Button)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(cardTopColor, deck.bgColor, ObsidianMatteDeep)
+                            )
+                        )
+                        .border(1.6.dp, BronzeGoldTrim, AncientShapes.Button)
+                        .padding(horizontal = 14.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(AncientShapes.Micro)
+                            .background(ObsidianMatteDeep.copy(alpha = 0.85f))
+                            .border(0.9.dp, deck.accentColor, AncientShapes.Micro)
+                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(
+                                R.string.progress_reveal_deck_badge,
+                                deck.displayName.uppercase()
+                            ),
+                            color = deck.accentColor,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.8.sp
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(AncientShapes.Small)
+                            .background(ObsidianMatteDeep.copy(alpha = 0.88f))
+                            .border(1.5.dp, deck.accentColor, AncientShapes.Small),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AncientGlyphIcon(
+                            glyph = card.glyph,
+                            tint = deck.accentColor,
+                            size = 32.dp,
+                            contentDescription = card.displayName
+                        )
+                    }
+
+                    Text(
+                        text = card.displayName.uppercase(),
+                        fontFamily = CinzelFontFamily,
+                        color = Color.White,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.8.sp,
+                        textAlign = TextAlign.Center
+                    )
+
+                    if (card.isVictoryPoint) {
+                        Box(
+                            modifier = Modifier
+                                .clip(AncientShapes.Micro)
+                                .background(Amber400)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.progress_reveal_vp_badge),
+                                color = Slate950,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Black,
+                                letterSpacing = 0.5.sp
+                            )
+                        }
+                    }
+
+                    Text(
+                        text = card.description,
+                        color = Slate200,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 16.5.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                // Action Row (48.dp minimum touch targets)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(AncientShapes.Button)
+                            .background(ObsidianMatteRaised)
+                            .border(1.dp, BronzeHairlineBright, AncientShapes.Button)
+                            .clickable(onClick = onViewCards)
+                            .testTag("btn_reveal_view_cards")
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.progress_reveal_view_cards),
+                            color = Amber200,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clip(AncientShapes.Button)
+                            .background(Amber400)
+                            .border(1.2.dp, BronzeGoldTrim, AncientShapes.Button)
+                            .clickable(onClick = onDismiss)
+                            .testTag("btn_reveal_got_it")
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = stringResource(R.string.progress_reveal_got_it),
+                            color = Slate950,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -411,6 +704,12 @@ private fun rememberCkDockGlowPulse(): Float {
     return pulseAlpha
 }
 
+private fun commodityCardGradient(commodity: CommodityType): Triple<Color, Color, Color> = when (commodity) {
+    CommodityType.CLOTH -> Triple(Color(0xFF78410A), Color(0xFF4A2506), Color(0xFF211003))
+    CommodityType.COIN -> Triple(Color(0xFF155382), Color(0xFF0C314E), Color(0xFF071A2B))
+    CommodityType.PAPER -> Triple(Color(0xFF0F6449), Color(0xFF073E2D), Color(0xFF041F17))
+}
+
 @Composable
 fun CityImprovementTrackDockStrip(
     state: AppUiState,
@@ -425,231 +724,411 @@ fun CityImprovementTrackDockStrip(
 ) {
     val anyGlowing = harvestGlowCommodities.values.any { it > 0 }
     val pulseAlpha = if (anyGlowing) rememberCkDockGlowPulse() else 1f
+    val totalCommodities = player.totalCommodities
+    val commTradeRate = ExpansionRulesEngine.getCommodityTradeRate(
+        pid = player.id,
+        player = player,
+        board = state.board,
+        buildings = state.buildings
+    )
 
-    Row(
+    Column(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        CityImprovementTrack.entries.forEach { track ->
-            val comm = track.commodity
-            val qty = player.commodities[comm] ?: 0
-            val level = player.cityImprovements[track] ?: 0
-            val ownsMetro = state.metropolises[track]?.ownerId == player.id
-            val canUpgrade = canAct && ExpansionRulesEngine.canUpgradeCityImprovement(
-                pid = player.id,
-                track = track,
-                player = player,
-                buildings = state.buildings,
-                craneDiscountActive = state.craneDiscountActive
-            )
-            val pops = commodityDeltaPops.filter { it.commodity == comm }
-            val glowGain = harvestGlowCommodities[comm] ?: 0
-            val isGlowing = glowGain > 0
-            val hasRobbedPop = pops.any { it.isRobbed }
-            val scaleAnim = remember { Animatable(1f) }
-            val lastCenter = remember(comm) { floatArrayOf(Float.NaN, Float.NaN) }
-
-            LaunchedEffect(pops.size) {
-                if (pops.isNotEmpty()) {
-                    val isGain = pops.any { it.delta > 0 }
-                    scaleAnim.animateTo(if (isGain) 1.08f else 0.94f, tween(170))
-                    scaleAnim.animateTo(1f, tween(300))
+        // Compact section label so commodities visually read as a dedicated hand tier
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.commodities_section_label),
+                    color = Amber300.copy(alpha = 0.9f),
+                    fontSize = 8.5.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.9.sp
+                )
+                if (totalCommodities > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(AncientShapes.Micro)
+                            .background(ObsidianMatteRaised)
+                            .border(0.8.dp, BronzeHairline, AncientShapes.Micro)
+                            .padding(horizontal = 5.dp, vertical = 0.5.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.commodities_held_count, totalCommodities),
+                            color = Amber200,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                 }
             }
+            Text(
+                text = stringResource(R.string.commodities_tap_to_upgrade),
+                color = Slate400,
+                fontSize = 8.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
 
-            val borderColor = when {
-                hasRobbedPop -> Rose400
-                isGlowing -> track.accentColor.copy(alpha = pulseAlpha)
-                canUpgrade -> BronzeGoldTrim.copy(alpha = 0.92f)
-                qty > 0 || level > 0 -> track.accentColor.copy(alpha = 0.65f)
-                else -> BronzeHairlineDim
+        // 3 Full Chamfered Commodity Hand Cards (Cloth, Coin, Paper)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            CityImprovementTrack.entries.forEach { track ->
+                val comm = track.commodity
+                val qty = player.commodities[comm] ?: 0
+                val level = player.cityImprovements[track] ?: 0
+                val ownsMetro = state.metropolises[track]?.ownerId == player.id
+                val canUpgrade = canAct && ExpansionRulesEngine.canUpgradeCityImprovement(
+                    pid = player.id,
+                    track = track,
+                    player = player,
+                    buildings = state.buildings,
+                    craneDiscountActive = state.craneDiscountActive
+                )
+                val pops = commodityDeltaPops.filter { it.commodity == comm }
+                val glowGain = harvestGlowCommodities[comm] ?: 0
+
+                CommodityHandCard(
+                    track = track,
+                    commodity = comm,
+                    count = qty,
+                    tradeRate = commTradeRate,
+                    level = level,
+                    ownsMetropolis = ownsMetro,
+                    canUpgrade = canUpgrade,
+                    deltaPops = pops,
+                    harvestGlowCount = glowGain,
+                    pulseAlpha = pulseAlpha,
+                    paceMultiplier = paceMultiplier,
+                    onClick = { onOpenTrack(track) },
+                    onPositionedCenter = { center ->
+                        onCommodityCardPositioned(comm, center)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
             }
+        }
+    }
+}
 
+@Composable
+private fun CommodityHandCard(
+    track: CityImprovementTrack,
+    commodity: CommodityType,
+    count: Int,
+    tradeRate: Int,
+    level: Int,
+    ownsMetropolis: Boolean,
+    canUpgrade: Boolean,
+    deltaPops: List<CommodityDeltaPop>,
+    harvestGlowCount: Int,
+    pulseAlpha: Float,
+    paceMultiplier: Float,
+    onClick: () -> Unit,
+    onPositionedCenter: (Offset) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isGlowing = harvestGlowCount > 0
+    val hasRobbedPop = deltaPops.any { it.isRobbed }
+    val scaleAnim = remember { Animatable(1f) }
+    val lastCenter = remember(commodity) { floatArrayOf(Float.NaN, Float.NaN) }
+    val (gradTop, gradMid, gradBottom) = remember(commodity) { commodityCardGradient(commodity) }
+    val heldBrush = remember(commodity) {
+        Brush.verticalGradient(colors = listOf(gradTop, gradMid, gradBottom))
+    }
+    val emptyBrush = remember(commodity) {
+        Brush.verticalGradient(colors = listOf(gradMid.copy(alpha = 0.52f), ObsidianMatteDeep))
+    }
+
+    LaunchedEffect(deltaPops.size) {
+        if (deltaPops.isNotEmpty()) {
+            val isGain = deltaPops.any { it.delta > 0 }
+            scaleAnim.animateTo(if (isGain) 1.10f else 0.93f, tween(175))
+            scaleAnim.animateTo(1f, tween(310))
+        }
+    }
+
+    val borderColor = when {
+        hasRobbedPop -> Rose400
+        isGlowing -> BronzeGoldTrim.copy(alpha = pulseAlpha)
+        canUpgrade -> BronzeGoldTrim
+        count >= 2 -> BronzeHairlineBright
+        count == 1 -> commodity.accentColor.copy(alpha = 0.88f)
+        level > 0 || ownsMetropolis -> commodity.accentColor.copy(alpha = 0.42f)
+        else -> BronzeHairlineDim
+    }
+    val borderWidth = when {
+        hasRobbedPop || isGlowing -> 1.8.dp
+        canUpgrade -> 1.6.dp
+        count >= 2 -> 1.4.dp
+        count == 1 -> 1.2.dp
+        else -> 1.dp
+    }
+    val cardBgBrush = when {
+        isGlowing -> Brush.verticalGradient(
+            colors = listOf(
+                Amber400.copy(alpha = 0.24f * pulseAlpha + 0.10f),
+                gradTop,
+                gradBottom
+            )
+        )
+        count > 0 -> heldBrush
+        else -> emptyBrush
+    }
+
+    val a11yDescription = buildString {
+        append("${commodity.displayName} commodity, $count in hand, ")
+        append("${track.displayName} track level $level of 5")
+        if (ownsMetropolis) append(", Metropolis owned")
+        if (canUpgrade) append(", upgrade available")
+        if (tradeRate < 4) append(", bank trade rate $tradeRate to 1")
+    }
+
+    Box(
+        modifier = modifier
+            .graphicsLayer {
+                val s = scaleAnim.value
+                scaleX = s
+                scaleY = s
+            }
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInRoot()
+                val cx = pos.x + coords.size.width / 2f
+                val cy = pos.y + coords.size.height / 2f
+                if (lastCenter[0].isNaN() ||
+                    kotlin.math.abs(cx - lastCenter[0]) > 1f ||
+                    kotlin.math.abs(cy - lastCenter[1]) > 1f
+                ) {
+                    lastCenter[0] = cx
+                    lastCenter[1] = cy
+                    onPositionedCenter(Offset(cx, cy))
+                }
+            },
+        contentAlignment = Alignment.TopCenter
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 66.dp)
+                .clip(AncientShapes.Button)
+                .background(cardBgBrush)
+                .border(
+                    width = borderWidth,
+                    color = borderColor,
+                    shape = AncientShapes.Button
+                )
+                .semantics { contentDescription = a11yDescription }
+                .clickable(onClick = onClick)
+                .testTag("comm_chip_${commodity.name.lowercase()}")
+        ) {
+            // Upper Hand Card Body (mirrors ResourceHandCard hierarchy)
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .graphicsLayer {
-                        val s = scaleAnim.value
-                        scaleX = s
-                        scaleY = s
-                    }
-                    .onGloballyPositioned { coords ->
-                        val pos = coords.positionInRoot()
-                        val cx = pos.x + coords.size.width / 2f
-                        val cy = pos.y + coords.size.height / 2f
-                        if (lastCenter[0].isNaN() ||
-                            kotlin.math.abs(cx - lastCenter[0]) > 1f ||
-                            kotlin.math.abs(cy - lastCenter[1]) > 1f
-                        ) {
-                            lastCenter[0] = cx
-                            lastCenter[1] = cy
-                            onCommodityCardPositioned(comm, Offset(cx, cy))
-                        }
-                    },
-                contentAlignment = Alignment.TopCenter
+                    .fillMaxWidth()
+                    .padding(top = 4.dp, bottom = 3.dp, start = 4.dp, end = 4.dp),
+                contentAlignment = Alignment.Center
             ) {
+                // Top-left: Commodity bank trade rate badge (e.g. 2:1 from Merchant Fleet or 3:1 port)
+                if (tradeRate < 4) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .clip(AncientShapes.Micro)
+                            .background(ObsidianMatteDeep)
+                            .border(0.8.dp, BronzeHairlineBright, AncientShapes.Micro)
+                            .padding(horizontal = 3.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = "$tradeRate:1",
+                            color = Amber300,
+                            fontSize = 7.5.sp,
+                            fontWeight = FontWeight.Black,
+                            lineHeight = 9.sp
+                        )
+                    }
+                }
+
+                // Top-right: Harvest +N pill, Upgrade Ready UP badge, or Metropolis Crown
+                when {
+                    isGlowing -> {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .clip(AncientShapes.Micro)
+                                .background(Emerald500)
+                                .border(0.8.dp, BronzeGoldTrim, AncientShapes.Micro)
+                                .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                        ) {
+                            Text(
+                                text = "+$harvestGlowCount",
+                                color = Slate950,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Black,
+                                lineHeight = 9.sp
+                            )
+                        }
+                    }
+                    canUpgrade -> {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .clip(AncientShapes.Micro)
+                                .background(Amber400)
+                                .border(0.8.dp, BronzeGoldTrim, AncientShapes.Micro)
+                                .padding(horizontal = 4.dp, vertical = 0.5.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.commodity_upgrade_badge),
+                                color = Slate950,
+                                fontSize = 7.5.sp,
+                                fontWeight = FontWeight.Black,
+                                lineHeight = 9.sp
+                            )
+                        }
+                    }
+                    ownsMetropolis -> {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .clip(AncientShapes.Micro)
+                                .background(ObsidianMatteDeep)
+                                .border(0.8.dp, BronzeGoldTrim, AncientShapes.Micro)
+                                .padding(horizontal = 2.5.dp, vertical = 1.5.dp)
+                        ) {
+                            AncientGlyphIcon(
+                                glyph = AncientGlyph.CROWN,
+                                tint = Amber300,
+                                size = 9.dp,
+                                contentDescription = "${track.displayName} Metropolis owned"
+                            )
+                        }
+                    }
+                }
+
+                // Center Emblem + Commodity Name + Prominent Quantity Count
                 Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clip(AncientShapes.Small)
-                        .background(
-                            if (isGlowing) {
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        comm.bgColor.copy(alpha = 0.95f),
-                                        ObsidianMatteSelected
-                                    )
-                                )
-                            } else {
-                                Brush.verticalGradient(
-                                    colors = listOf(
-                                        if (qty > 0) comm.bgColor.copy(alpha = 0.58f) else ObsidianMattePanel,
-                                        ObsidianMatteDeep
-                                    )
-                                )
-                            }
-                        )
-                        .border(
-                            width = if (isGlowing || canUpgrade || hasRobbedPop) 1.5.dp else 1.dp,
-                            color = borderColor,
-                            shape = AncientShapes.Small
-                        )
-                        .clickable { onOpenTrack(track) }
-                        .testTag("comm_chip_${comm.name.lowercase()}")
-                        .padding(horizontal = 6.dp, vertical = 5.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    modifier = Modifier.alpha(if (count == 0 && !isGlowing) 0.45f else 1f),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
                 ) {
-                    // Row 1: Commodity Emblem + Name + Qty (or Harvest +N Pill)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            CommodityEmblem(commodity = comm, size = 16.dp)
-                            Text(
-                                text = comm.displayName,
-                                color = if (qty > 0 || isGlowing) Slate100 else Slate300,
-                                fontSize = 9.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            if (isGlowing) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(AncientShapes.Micro)
-                                        .background(Emerald500)
-                                        .padding(horizontal = 3.dp, vertical = 0.5.dp)
-                                ) {
-                                    Text(
-                                        text = "+$glowGain",
-                                        color = Slate950,
-                                        fontSize = 8.sp,
-                                        fontWeight = FontWeight.Black
-                                    )
-                                }
-                            }
-                            Text(
-                                text = "$qty",
-                                color = if (qty > 0 || isGlowing) comm.accentColor else Slate400,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
-                    }
-
-                    // Row 2: City Improvement Track Label + Lv X/5 + 5 Live Pips + Ready/Metropolis badge
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            Text(
-                                text = "Lv $level",
-                                color = if (level > 0) track.accentColor else Slate400,
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                            if (ownsMetro) {
-                                AncientGlyphIcon(
-                                    glyph = AncientGlyph.CROWN,
-                                    tint = Amber300,
-                                    size = 9.dp,
-                                    contentDescription = "${track.displayName} Metropolis owned"
-                                )
-                            } else if (canUpgrade) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(AncientShapes.Micro)
-                                        .background(Amber400)
-                                        .padding(horizontal = 3.dp, vertical = 0.5.dp)
-                                ) {
-                                    Text(
-                                        text = "UP",
-                                        color = Slate950,
-                                        fontSize = 7.sp,
-                                        fontWeight = FontWeight.Black
-                                    )
-                                }
-                            }
-                        }
-
-                        // 5 Level Pips (Pip 3 has taller accent tick for Lv 3 special ability)
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            for (step in 1..5) {
-                                val filled = level >= step
-                                val isMilestone = step == 3 || step == 4
-                                Box(
-                                    modifier = Modifier
-                                        .size(
-                                            width = if (step == 3) 8.dp else 7.dp,
-                                            height = if (isMilestone) 6.dp else 5.dp
-                                        )
-                                        .clip(AncientShapes.Micro)
-                                        .background(
-                                            when {
-                                                filled && step >= 4 && ownsMetro -> Amber400
-                                                filled -> track.accentColor
-                                                else -> ObsidianMatteRaised
-                                            }
-                                        )
-                                        .border(
-                                            width = 0.6.dp,
-                                            color = if (filled) track.accentColor else BronzeHairlineDim,
-                                            shape = AncientShapes.Micro
-                                        )
-                                )
-                            }
-                        }
-                    }
+                    CommodityEmblem(commodity = commodity, size = 23.dp)
+                    Spacer(modifier = Modifier.height(1.dp))
+                    Text(
+                        text = commodity.displayName.uppercase(),
+                        color = if (count > 0 || isGlowing) Amber200 else commodity.accentColor,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        letterSpacing = 0.5.sp,
+                        lineHeight = 10.sp,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = count.toString(),
+                        color = Color.White,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black,
+                        lineHeight = 16.sp
+                    )
                 }
+            }
 
-                // Floating +1 / -1 / STOLEN delta badges above this commodity chip
-                pops.forEach { pop ->
-                    key(pop.id) {
-                        FloatingCommodityDeltaBadge(
-                            pop = pop,
-                            paceMultiplier = paceMultiplier
+            // Hairline divider separating Hand Card Body from City Improvement Track Footer
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(0.8.dp)
+                    .background(
+                        if (count > 0 || isGlowing || canUpgrade) {
+                            commodity.accentColor.copy(alpha = 0.45f)
+                        } else {
+                            BronzeHairlineDim
+                        }
+                    )
+            )
+
+            // Integrated City Improvement Track Footer (Track Code + Lv X + 5 Live Pips)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(ObsidianMatteDeep.copy(alpha = 0.78f))
+                    .alpha(if (level > 0 || ownsMetropolis || canUpgrade) 0.96f else 0.75f)
+                    .padding(horizontal = 5.dp, vertical = 3.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = stringResource(R.string.commodity_track_level_short, track.shortCode, level),
+                        color = if (level > 0) track.accentColor else Slate400,
+                        fontSize = 7.5.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                    if (ownsMetropolis && (canUpgrade || isGlowing)) {
+                        AncientGlyphIcon(
+                            glyph = AncientGlyph.CROWN,
+                            tint = Amber300,
+                            size = 8.dp,
+                            contentDescription = "${track.displayName} Metropolis owned"
                         )
                     }
                 }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    for (step in 1..5) {
+                        val filled = level >= step
+                        val isMilestone = step == 3 || step == 4
+                        Box(
+                            modifier = Modifier
+                                .size(
+                                    width = if (step == 3) 7.dp else 6.dp,
+                                    height = if (isMilestone) 5.5.dp else 4.5.dp
+                                )
+                                .clip(AncientShapes.Micro)
+                                .background(
+                                    when {
+                                        filled && step >= 4 && ownsMetropolis -> Amber400
+                                        filled -> track.accentColor
+                                        else -> ObsidianMatteRaised
+                                    }
+                                )
+                                .border(
+                                    width = 0.6.dp,
+                                    color = if (filled) track.accentColor else BronzeHairlineDim,
+                                    shape = AncientShapes.Micro
+                                )
+                        )
+                    }
+                }
+            }
+        }
+
+        // Floating +1 / -1 / STOLEN delta badges above this commodity card
+        deltaPops.forEach { pop ->
+            key(pop.id) {
+                FloatingCommodityDeltaBadge(
+                    pop = pop,
+                    paceMultiplier = paceMultiplier
+                )
             }
         }
     }

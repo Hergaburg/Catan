@@ -56,12 +56,14 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.model.AncientGlyph
 import com.example.model.AwardClaimAnim
 import com.example.model.AwardType
@@ -83,6 +85,7 @@ import com.example.ui.theme.AncientShapes
 import com.example.ui.theme.BronzeGoldTrim
 import com.example.ui.theme.BronzeHairline
 import com.example.ui.theme.BronzeHairlineBright
+import com.example.ui.theme.BronzeHairlineDim
 import com.example.ui.theme.CinzelFontFamily
 import com.example.ui.theme.Emerald500
 import com.example.ui.theme.ObsidianMatteDeep
@@ -92,6 +95,7 @@ import com.example.ui.theme.Rose400
 import com.example.ui.theme.Rose500
 import com.example.ui.theme.Rose600
 import com.example.ui.theme.Rose950
+import com.example.ui.theme.Slate300
 import com.example.ui.theme.Slate950
 import kotlin.math.PI
 import kotlin.math.cos
@@ -734,7 +738,7 @@ fun WalnutDiceTrayOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 18.dp, horizontal = 14.dp),
+                            .padding(vertical = if (hasEventDie) 14.dp else 18.dp, horizontal = 12.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -743,49 +747,143 @@ fun WalnutDiceTrayOverlay(
                         val rot3 = if (overlay.isRolling) tumbleAngle * 0.9f else restAngle3
                         val dieScale = settleScale.value
 
-                        Box(
-                            modifier = Modifier.graphicsLayer {
-                                rotationZ = rot1
-                                scaleX = dieScale
-                                scaleY = dieScale
-                                shadowElevation = if (overlay.isRolling) 12f else 6f
-                            }
+                        // 1. Yellow / Standard Die
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            DieFaceCanvas(
-                                value = overlay.die1,
-                                isRed = false,
-                                size = dieSz
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(dieGap))
-                        Box(
-                            modifier = Modifier.graphicsLayer {
-                                rotationZ = rot2
-                                scaleX = dieScale
-                                scaleY = dieScale
-                                shadowElevation = if (overlay.isRolling) 12f else 6f
-                            }
-                        ) {
-                            DieFaceCanvas(
-                                value = overlay.die2,
-                                isRed = true,
-                                size = dieSz
-                            )
-                        }
-                        if (overlay.eventDie != null) {
-                            Spacer(modifier = Modifier.width(dieGap))
                             Box(
                                 modifier = Modifier.graphicsLayer {
-                                    rotationZ = rot3
+                                    rotationZ = rot1
                                     scaleX = dieScale
                                     scaleY = dieScale
                                     shadowElevation = if (overlay.isRolling) 12f else 6f
                                 }
                             ) {
-                                EventDieCanvas(
-                                    face = overlay.eventDie,
+                                DieFaceCanvas(
+                                    value = overlay.die1,
+                                    isRed = false,
                                     size = dieSz
                                 )
+                            }
+                            if (hasEventDie) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(AncientShapes.Micro)
+                                        .background(ObsidianMatteDeep.copy(alpha = 0.85f))
+                                        .border(0.8.dp, BronzeHairlineDim, AncientShapes.Micro)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.dice_label_yellow),
+                                        color = Slate300,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.width(dieGap))
+
+                        // 2. Red Die (Prominently framed & labeled in Cities & Knights)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .then(
+                                        if (hasEventDie) {
+                                            Modifier
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(Color(0xFF7F1D1D).copy(alpha = 0.42f))
+                                                .border(1.4.dp, Color(0xFFF87171), RoundedCornerShape(10.dp))
+                                                .padding(3.dp)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .graphicsLayer {
+                                        rotationZ = rot2
+                                        scaleX = dieScale
+                                        scaleY = dieScale
+                                        shadowElevation = if (overlay.isRolling) 12f else 6f
+                                    }
+                            ) {
+                                DieFaceCanvas(
+                                    value = overlay.die2,
+                                    isRed = true,
+                                    size = dieSz
+                                )
+                            }
+                            if (hasEventDie) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(AncientShapes.Micro)
+                                        .background(Color(0xFF991B1B))
+                                        .border(1.dp, Color(0xFFFCA5A5), AncientShapes.Micro)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (overlay.isRolling) {
+                                            stringResource(R.string.dice_label_red)
+                                        } else {
+                                            stringResource(R.string.dice_label_red_value, overlay.die2)
+                                        },
+                                        color = Color.White,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                }
+                            }
+                        }
+
+                        // 3. Event Die (Cities & Knights)
+                        if (overlay.eventDie != null) {
+                            Spacer(modifier = Modifier.width(dieGap))
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier.graphicsLayer {
+                                        rotationZ = rot3
+                                        scaleX = dieScale
+                                        scaleY = dieScale
+                                        shadowElevation = if (overlay.isRolling) 12f else 6f
+                                    }
+                                ) {
+                                    EventDieCanvas(
+                                        face = overlay.eventDie,
+                                        size = dieSz
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(AncientShapes.Micro)
+                                        .background(ObsidianMatteDeep.copy(alpha = 0.92f))
+                                        .border(
+                                            0.9.dp,
+                                            if (overlay.isRolling) BronzeHairlineDim else overlay.eventDie.accentColor,
+                                            AncientShapes.Micro
+                                        )
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = if (overlay.isRolling) {
+                                            stringResource(R.string.dice_label_event)
+                                        } else {
+                                            overlay.eventDie.shortLabel
+                                        },
+                                        color = if (overlay.isRolling) Slate300 else overlay.eventDie.accentColor,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        letterSpacing = 0.6.sp
+                                    )
+                                }
                             }
                         }
                     }
@@ -809,7 +907,7 @@ fun WalnutDiceTrayOverlay(
                         .clip(RoundedCornerShape(8.dp))
                         .background(slabBg)
                         .border(1.dp, slabBorder, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
@@ -821,10 +919,39 @@ fun WalnutDiceTrayOverlay(
                     Text(
                         text = overlay.resultText,
                         color = slabTextCol,
-                        fontSize = 12.sp,
+                        fontSize = 11.5.sp,
                         fontWeight = FontWeight.Black,
-                        letterSpacing = 0.6.sp
+                        letterSpacing = 0.5.sp,
+                        textAlign = TextAlign.Center
                     )
+                }
+
+                if (!overlay.isRolling && !overlay.cityGateMatchNote.isNullOrBlank()) {
+                    val gateTint = overlay.eventDie?.accentColor ?: BronzeGoldTrim
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(ObsidianMatteDeep.copy(alpha = 0.94f))
+                            .border(1.2.dp, gateTint, RoundedCornerShape(8.dp))
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AncientGlyphIcon(
+                            glyph = overlay.eventDie?.glyph ?: AncientGlyph.SCROLL,
+                            tint = gateTint,
+                            size = 13.dp
+                        )
+                        Text(
+                            text = overlay.cityGateMatchNote,
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 0.4.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
         }

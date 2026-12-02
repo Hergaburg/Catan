@@ -2219,6 +2219,105 @@ class ExampleUnitTest {
         assertTrue(vm.state.value.geminiAiEnabled)
         assertEquals(com.example.model.GeminiAiStatus.Ready, vm.state.value.geminiAiStatus)
     }
+
+    @Test
+    fun fullPlayerUndo_tracksMultiStepCountAndRevertsBankTradesAndCityUpgrades() {
+        val vm = GameViewModel()
+        vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+
+        // Inject a mid-turn post-roll state for local player 0 via reflection on _state
+        val stateField = GameViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = stateField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+        val base = stateFlow.value
+        val p0 = base.players[0].copy(
+            res = mapOf(
+                ResourceType.BRICK to 4,
+                ResourceType.LUMBER to 2,
+                ResourceType.WOOL to 2,
+                ResourceType.GRAIN to 2,
+                ResourceType.ORE to 2
+            ),
+            commodities = mapOf(
+                CommodityType.CLOTH to 2,
+                CommodityType.COIN to 1,
+                CommodityType.PAPER to 0
+            )
+        )
+        val firstVertex = base.board.vertices.first().id
+        stateFlow.value = base.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 0,
+            hasRolled = true,
+            uiMode = com.example.model.UiMode.IDLE,
+            players = base.players.toMutableList().apply { set(0, p0) },
+            buildings = mapOf(firstVertex to Building(owner = 0, type = BuildingType.CITY))
+        )
+
+        // Action 1: Bank trade 4 Brick -> 1 Ore
+        vm.executeBankTrade(ResourceType.BRICK, ResourceType.ORE, batches = 1)
+        assertTrue(vm.state.value.canUndo)
+        assertEquals(1, vm.state.value.undoCount)
+        assertEquals("Bank Trade", vm.state.value.lastUndoLabel)
+        assertEquals(0, vm.state.value.players[0].res[ResourceType.BRICK])
+        assertEquals(3, vm.state.value.players[0].res[ResourceType.ORE])
+
+        // Action 2: Upgrade Trade City Improvement (spends 1 Cloth -> Lv 1)
+        vm.upgradeCityImprovement(CityImprovementTrack.TRADE)
+        assertTrue(vm.state.value.canUndo)
+        assertEquals(2, vm.state.value.undoCount)
+        assertEquals("Upgrade Trade", vm.state.value.lastUndoLabel)
+        assertEquals(1, vm.state.value.players[0].cityImprovements[CityImprovementTrack.TRADE])
+        assertEquals(1, vm.state.value.players[0].commodities[CommodityType.CLOTH])
+
+        // Undo Action 2 -> restores Cloth & Trade Lv 0, leaving Action 1 still on stack
+        vm.undoLastAction()
+        assertTrue(vm.state.value.canUndo)
+        assertEquals(1, vm.state.value.undoCount)
+        assertEquals("Bank Trade", vm.state.value.lastUndoLabel)
+        assertEquals(0, vm.state.value.players[0].cityImprovements[CityImprovementTrack.TRADE] ?: 0)
+        assertEquals(2, vm.state.value.players[0].commodities[CommodityType.CLOTH])
+
+        // Undo Action 1 -> restores 4 Brick & 2 Ore, stack empty
+        vm.undoLastAction()
+        assertFalse(vm.state.value.canUndo)
+        assertEquals(0, vm.state.value.undoCount)
+        assertNull(vm.state.value.lastUndoLabel)
+        assertEquals(4, vm.state.value.players[0].res[ResourceType.BRICK])
+        assertEquals(2, vm.state.value.players[0].res[ResourceType.ORE])
+    }
+
+    @Test
+    fun progressCardReveal_dismissAndOpenCardsWorkCleanly() {
+        val vm = GameViewModel()
+        vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+
+        val stateField = GameViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = stateField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+        val reveal = com.example.model.ProgressCardRevealState(
+            id = 99L,
+            card = ProgressCardType.MERCHANT,
+            eventDie = EventDieFace.TRADE_GATE,
+            redDie = 2,
+            playerTrackLevel = 2,
+            rollerName = "You",
+            rolledByLocal = true
+        )
+
+        stateFlow.value = stateFlow.value.copy(progressCardReveal = reveal)
+        assertEquals(reveal, vm.state.value.progressCardReveal)
+
+        vm.dismissProgressCardReveal()
+        assertNull(vm.state.value.progressCardReveal)
+
+        stateFlow.value = stateFlow.value.copy(progressCardReveal = reveal)
+        vm.openProgressCardsFromReveal()
+        assertNull(vm.state.value.progressCardReveal)
+        assertEquals(ActiveModal.ProgressCards, vm.state.value.activeModal)
+    }
 }
 
 

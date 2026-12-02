@@ -494,7 +494,8 @@ data class DiceOverlayState(
     val isSeven: Boolean,
     val isHot: Boolean,
     val glyph: AncientGlyph = AncientGlyph.DICE,
-    val eventDie: EventDieFace? = null
+    val eventDie: EventDieFace? = null,
+    val cityGateMatchNote: String? = null
 )
 
 data class RolledHexHighlight(
@@ -607,6 +608,16 @@ data class RollHarvestBannerState(
     val otherSummaries: List<PlayerHarvestSummary>,
     val blockedByRobber: Boolean = false,
     val aqueductReadyForLocal: Boolean = false
+)
+
+data class ProgressCardRevealState(
+    val id: Long,
+    val card: ProgressCardType,
+    val eventDie: EventDieFace,
+    val redDie: Int,
+    val playerTrackLevel: Int,
+    val rollerName: String,
+    val rolledByLocal: Boolean
 )
 
 enum class AwardType(
