@@ -127,13 +127,12 @@ class ExampleRobolectricTest {
         // Rival 2 has no ORE, so illegal ACCEPT must be downgraded to REJECT
         assertEquals(RivalTradeDecision.REJECT, parsed?.get(2)?.decision)
 
-        // Hidden-hand counter: Rival 1 can legally ask human for GRAIN (even though human has 0)
-        // as long as Rival 1 owns ORE; Rival 2 cannot counter offering ORE it does not hold.
+        // Valid 1:1 counter vs unaffordable counter
         val counterJson = """
             {
               "decisions": [
-                {"rivalId": 1, "decision": "COUNTER", "askFromHuman": "GRAIN", "giveToHuman": "ORE"},
-                {"rivalId": 2, "decision": "COUNTER", "askFromHuman": "WOOL", "giveToHuman": "ORE"}
+                {"rivalId": 2, "decision": "COUNTER", "askFromHuman": "WOOL", "giveToHuman": "LUMBER"},
+                {"rivalId": 1, "decision": "COUNTER", "askFromHuman": "GRAIN", "giveToHuman": "ORE"}
               ]
             }
         """.trimIndent()
@@ -144,11 +143,11 @@ class ExampleRobolectricTest {
             playerGives = mapOf(ResourceType.BRICK to 1),
             playerRequests = mapOf(ResourceType.ORE to 1)
         )
-        assertEquals(RivalTradeDecision.COUNTER, parsedCounter?.get(1)?.decision)
-        assertEquals(mapOf(ResourceType.GRAIN to 1), parsedCounter?.get(1)?.counterPlayerGives)
-        assertEquals(mapOf(ResourceType.ORE to 1), parsedCounter?.get(1)?.counterPlayerReceives)
-        // Rival 2 has 0 ORE so its counter offering ORE must be coerced to REJECT
-        assertEquals(RivalTradeDecision.REJECT, parsedCounter?.get(2)?.decision)
+        assertEquals(RivalTradeDecision.COUNTER, parsedCounter?.get(2)?.decision)
+        assertEquals(mapOf(ResourceType.WOOL to 1), parsedCounter?.get(2)?.counterPlayerGives)
+        assertEquals(mapOf(ResourceType.LUMBER to 1), parsedCounter?.get(2)?.counterPlayerReceives)
+        // Human has 0 GRAIN so Rival 1's counter must be coerced to REJECT
+        assertEquals(RivalTradeDecision.REJECT, parsedCounter?.get(1)?.decision)
     }
 
     @Test

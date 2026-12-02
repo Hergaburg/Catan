@@ -4,17 +4,14 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -48,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -73,10 +71,8 @@ import com.example.model.BUILD_COST_SETTLEMENT
 import com.example.model.BUILD_COST_SHIP
 import com.example.model.CommodityType
 import com.example.model.DevCardType
-import com.example.model.DiceRollRecord
 import com.example.model.GamePhase
 import com.example.model.GeminiAiStatus
-import com.example.model.PIPS
 import com.example.model.PlayMode
 import com.example.model.PlayerState
 import com.example.model.ProgressCardType
@@ -87,8 +83,6 @@ import com.example.ui.components.AncientGlyphIcon
 import com.example.ui.components.BoardViewportTransform
 import com.example.ui.components.CityImprovementTrackDockStrip
 import com.example.ui.components.CompactAiTradeOfferBar
-import com.example.ui.components.DieFaceCanvas
-import com.example.ui.components.EventDieCanvas
 import com.example.ui.components.GameModalHost
 import com.example.ui.components.GlobalFxOverlay
 import com.example.ui.components.HexBoardCanvas
@@ -123,7 +117,6 @@ import com.example.ui.theme.Slate100
 import com.example.ui.theme.Slate200
 import com.example.ui.theme.Slate300
 import com.example.ui.theme.Slate400
-import com.example.ui.theme.Slate700
 import com.example.ui.theme.Slate950
 import com.example.ui.theme.TerracottaBronze
 import com.example.ui.theme.TerracottaDark
@@ -141,17 +134,10 @@ fun GameScreen(
 ) {
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
-    var diceLogPopoverOpen by remember { mutableStateOf(false) }
     var boardTransform by remember { mutableStateOf(BoardViewportTransform()) }
     val hudPlayerCenters = remember { mutableStateMapOf<Int, Offset>() }
     val handCardCenters = remember { mutableStateMapOf<ResourceType, Offset>() }
     val commodityCardCenters = remember { mutableStateMapOf<CommodityType, Offset>() }
-
-    LaunchedEffect(state.activeModal) {
-        if (state.activeModal != null && diceLogPopoverOpen) {
-            diceLogPopoverOpen = false
-        }
-    }
 
     BackHandler {
         val cancellableModes = setOf(
@@ -161,8 +147,6 @@ fun GameScreen(
         )
         if (state.activeModal != null) {
             viewModel.closeModal()
-        } else if (diceLogPopoverOpen) {
-            diceLogPopoverOpen = false
         } else if (state.uiMode in cancellableModes) {
             viewModel.cancelBuildMode()
         } else {
@@ -187,12 +171,6 @@ fun GameScreen(
             TopGameHud(
                 state = state,
                 viewModel = viewModel,
-                diceLogOpen = diceLogPopoverOpen,
-                onToggleDiceLog = {
-                    SoundSynthesizer.sfxStoneButtonClick()
-                    haptics.perform(TactilePulse.STONE_TAP)
-                    diceLogPopoverOpen = !diceLogPopoverOpen
-                },
                 onPlayerChipPositioned = { pid, center ->
                     hudPlayerCenters[pid] = center
                 }
@@ -211,6 +189,7 @@ fun GameScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .clipToBounds()
             ) {
                 HexBoardCanvas(
                     board = state.board,
@@ -253,10 +232,15 @@ fun GameScreen(
                         if (newScale <= 1.02f) {
                             panOffset = Offset.Zero
                         } else {
-                            val maxPan = 260f * (newScale - 1f)
+                            val maxPanX = if (boardTransform.canvasSize.width > 0f) {
+                                boardTransform.canvasSize.width * 0.45f * (newScale - 1f)
+                            } else 260f * (newScale - 1f)
+                            val maxPanY = if (boardTransform.canvasSize.height > 0f) {
+                                boardTransform.canvasSize.height * 0.45f * (newScale - 1f)
+                            } else 260f * (newScale - 1f)
                             panOffset = Offset(
-                                x = (panOffset.x + panChange.x).coerceIn(-maxPan, maxPan),
-                                y = (panOffset.y + panChange.y).coerceIn(-maxPan, maxPan)
+                                x = (panOffset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                                y = (panOffset.y + panChange.y).coerceIn(-maxPanY, maxPanY)
                             )
                         }
                     },
@@ -580,7 +564,20 @@ fun GameScreen(
                                 haptics.perform(TactilePulse.STONE_TAP)
                                 val next = (zoomScale - 0.35f).coerceAtLeast(1f)
                                 zoomScale = next
-                                if (next <= 1.02f) panOffset = Offset.Zero
+                                if (next <= 1.02f) {
+                                    panOffset = Offset.Zero
+                                } else {
+                                    val maxPanX = if (boardTransform.canvasSize.width > 0f) {
+                                        boardTransform.canvasSize.width * 0.45f * (next - 1f)
+                                    } else 260f * (next - 1f)
+                                    val maxPanY = if (boardTransform.canvasSize.height > 0f) {
+                                        boardTransform.canvasSize.height * 0.45f * (next - 1f)
+                                    } else 260f * (next - 1f)
+                                    panOffset = Offset(
+                                        x = panOffset.x.coerceIn(-maxPanX, maxPanX),
+                                        y = panOffset.y.coerceIn(-maxPanY, maxPanY)
+                                    )
+                                }
                             },
                             tag = "btn_zoom_out"
                         )
@@ -658,35 +655,6 @@ fun GameScreen(
                     )
                 }
 
-                // Anchored Dice Log Popover (opened from Top HUD Dice Pill; tap outside to close)
-                if (diceLogPopoverOpen && state.activeModal == null) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clickable(
-                                indication = null,
-                                interactionSource = remember { MutableInteractionSource() }
-                            ) {
-                                diceLogPopoverOpen = false
-                            }
-                    )
-                }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = diceLogPopoverOpen && state.activeModal == null,
-                    enter = fadeIn(tween(160)) + expandVertically(tween(180)),
-                    exit = fadeOut(tween(130)) + shrinkVertically(tween(150)),
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(top = 6.dp, start = 8.dp)
-                ) {
-                    DiceLogPopoverCard(
-                        recentRolls = state.recentRolls,
-                        rollCounts = state.rollCounts,
-                        players = state.players,
-                        onClose = { diceLogPopoverOpen = false }
-                    )
-                }
-
                 // Centered Obsidian & Hairline Bronze Stone Dice Basin
                 if (state.diceOverlay != null) {
                     WalnutDiceTrayOverlay(overlay = state.diceOverlay)
@@ -746,220 +714,6 @@ fun GameScreen(
 }
 
 @Composable
-private fun DiceLogPopoverCard(
-    recentRolls: List<DiceRollRecord>,
-    rollCounts: Map<Int, Int>,
-    players: List<PlayerState>,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val totalRolls = rollCounts.values.sum()
-    Surface(
-        modifier = modifier
-            .width(164.dp)
-            .testTag("dice_log_window"),
-        shape = AncientShapes.Panel,
-        color = ObsidianMattePanel.copy(alpha = 0.97f),
-        border = BorderStroke(1.1.dp, BronzeHairlineBright),
-        shadowElevation = 14.dp
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onClose)
-                    .padding(horizontal = 9.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    AncientGlyphIcon(
-                        glyph = AncientGlyph.DICE,
-                        tint = BronzeGoldTrim,
-                        size = 12.dp
-                    )
-                    Text(
-                        text = "DICE LOG",
-                        color = Amber300,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 0.7.sp,
-                        maxLines = 1
-                    )
-                }
-                AncientGlyphIcon(
-                    glyph = AncientGlyph.CLOSE,
-                    tint = Slate400,
-                    size = 11.dp,
-                    contentDescription = "Close dice log"
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(BronzeHairlineDim)
-            )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 7.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                if (recentRolls.isEmpty()) {
-                    Text(
-                        text = "No rolls yet",
-                        color = Slate400,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(vertical = 3.dp, horizontal = 2.dp)
-                    )
-                } else {
-                    recentRolls.forEachIndexed { idx, record ->
-                        val pal = players.paletteFor(record.rollerId)
-                        val isLatest = idx == 0
-                        val isSeven = record.sum == 7
-                        val isHot = record.sum == 6 || record.sum == 8
-                        val sumColor = when {
-                            isSeven -> Rose400
-                            isHot -> Amber300
-                            else -> Slate100
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(AncientShapes.Small)
-                                .background(
-                                    when {
-                                        isLatest && isSeven -> Rose950.copy(alpha = 0.85f)
-                                        isLatest -> ObsidianMatteSelected
-                                        else -> ObsidianMatteDeep
-                                    }
-                                )
-                                .border(
-                                    width = if (isLatest) 0.8.dp else 0.dp,
-                                    color = if (isLatest && isSeven) Rose400.copy(alpha = 0.6f)
-                                    else if (isLatest) BronzeHairline
-                                    else Color.Transparent,
-                                    shape = AncientShapes.Small
-                                )
-                                .padding(horizontal = 6.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(pal.color)
-                                )
-                                DieFaceCanvas(value = record.die1, isRed = false, size = 12.dp)
-                                DieFaceCanvas(value = record.die2, isRed = true, size = 12.dp)
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Text(
-                                    text = "${record.sum}",
-                                    color = sumColor,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                                if (isSeven) {
-                                    AncientGlyphIcon(
-                                        glyph = AncientGlyph.ROBBER,
-                                        tint = Rose400,
-                                        size = 10.dp
-                                    )
-                                } else {
-                                    Text(
-                                        text = "•".repeat(PIPS[record.sum] ?: 1),
-                                        color = if (isHot) Rose400 else Slate400,
-                                        fontSize = 7.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = (-0.5).sp
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    // Mini 2..12 Roll Distribution Sparkline
-                    if (totalRolls > 0) {
-                        Spacer(modifier = Modifier.height(2.dp))
-                        val maxCount = (rollCounts.values.maxOrNull() ?: 1).coerceAtLeast(1)
-                        val expectedWeights = listOf(1, 2, 3, 4, 5, 6, 5, 4, 3, 2, 1)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(22.dp)
-                                .clip(AncientShapes.Micro)
-                                .background(ObsidianMatteDeep)
-                                .border(0.8.dp, BronzeHairlineDim, AncientShapes.Micro)
-                                .padding(horizontal = 3.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.spacedBy(2.dp),
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            (2..12).forEachIndexed { idx, num ->
-                                val cnt = rollCounts[num] ?: 0
-                                val barFraction = (cnt.toFloat() / maxCount.toFloat()).coerceIn(0f, 1f)
-                                val expectedFraction = expectedWeights[idx] / 6f
-                                val barColor = when (num) {
-                                    7 -> Rose400
-                                    6, 8 -> Amber400
-                                    else -> TerracottaBronze
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(18.dp),
-                                    contentAlignment = Alignment.BottomCenter
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height((18f * expectedFraction).dp)
-                                            .background(Slate700.copy(alpha = 0.32f))
-                                    )
-                                    if (cnt > 0) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height((18f * barFraction).coerceAtLeast(2.5f).dp)
-                                                .background(barColor)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text("2", color = Slate400, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
-                            Text("7 ($totalRolls rolls)", color = Slate400, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
-                            Text("12", color = Slate400, fontSize = 7.5.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
 private fun ZoomControlButton(
     glyph: AncientGlyph,
     contentDescription: String,
@@ -989,8 +743,6 @@ private fun ZoomControlButton(
 private fun TopGameHud(
     state: AppUiState,
     viewModel: GameViewModel,
-    diceLogOpen: Boolean,
-    onToggleDiceLog: () -> Unit,
     onPlayerChipPositioned: (Int, Offset) -> Unit
 ) {
     val cur = state.players.getOrNull(state.currentPlayer)
@@ -1040,58 +792,6 @@ private fun TopGameHud(
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
-                        )
-                    }
-
-                    // Interactive Dice Pill (tap to open/close Dice Log Popover)
-                    val lastRoll = state.lastRoll
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 28.dp)
-                            .clip(AncientShapes.Small)
-                            .background(if (diceLogOpen) ObsidianMatteSelected else ObsidianMatteRaised)
-                            .border(
-                                width = 1.dp,
-                                color = if (diceLogOpen) BronzeHairlineBright else BronzeHairlineDim,
-                                shape = AncientShapes.Small
-                            )
-                            .clickable(onClick = onToggleDiceLog)
-                            .testTag("btn_toggle_dice_log")
-                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (lastRoll != null) {
-                            DieFaceCanvas(value = lastRoll.first, isRed = false, size = 14.dp)
-                            DieFaceCanvas(value = lastRoll.second, isRed = true, size = 14.dp)
-                            state.lastEventDie?.let { ev ->
-                                EventDieCanvas(face = ev, size = 14.dp)
-                            }
-                            Text(
-                                text = "${lastRoll.first + lastRoll.second}",
-                                color = Amber300,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        } else {
-                            AncientGlyphIcon(
-                                glyph = AncientGlyph.DICE,
-                                tint = BronzeGoldTrim,
-                                size = 12.dp,
-                                contentDescription = "Toggle dice log"
-                            )
-                            Text(
-                                text = "Rolls",
-                                color = Slate200,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                        AncientGlyphIcon(
-                            glyph = if (diceLogOpen) AncientGlyph.CHEVRON_UP else AncientGlyph.CHEVRON_DOWN,
-                            tint = if (diceLogOpen) Amber300 else Slate400,
-                            size = 10.dp,
-                            contentDescription = if (diceLogOpen) "Close dice log" else "Open dice log"
                         )
                     }
                 }
@@ -1176,22 +876,16 @@ private fun TopGameHud(
                     val pal = state.players.paletteFor(p.id)
                     val active = p.id == state.currentPlayer && state.phase != GamePhase.GAMEOVER
                     val pulsed = state.hudPulsePlayerId == p.id
-                    val vp = remember(
-                        p,
-                        state.localSeatId, state.phase, state.players, state.buildings,
-                        state.longestRoadOwner, state.largestArmyOwner, state.metropolises, state.merchant
-                    ) {
-                        ExpansionRulesEngine.calcTotalVP(
-                            pid = p.id,
-                            includeSecret = p.id == state.localSeatId || state.phase == GamePhase.GAMEOVER,
-                            players = state.players,
-                            buildings = state.buildings,
-                            longestRoadOwner = state.longestRoadOwner,
-                            largestArmyOwner = state.largestArmyOwner,
-                            metropolises = state.metropolises,
-                            merchant = state.merchant
-                        )
-                    }
+                    val vp = ExpansionRulesEngine.calcTotalVP(
+                        pid = p.id,
+                        includeSecret = p.id == state.localSeatId || state.phase == GamePhase.GAMEOVER,
+                        players = state.players,
+                        buildings = state.buildings,
+                        longestRoadOwner = state.longestRoadOwner,
+                        largestArmyOwner = state.largestArmyOwner,
+                        metropolises = state.metropolises,
+                        merchant = state.merchant
+                    )
                     val borderColor = when {
                         pulsed -> BronzeGoldTrim
                         active -> BronzeHairlineBright
@@ -1337,12 +1031,10 @@ private fun TopGameHud(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    val knightStat = remember(state.board.expansionMode, p.id, p.knights, state.knights) {
-                                        if (state.board.expansionMode.hasCitiesAndKnights) {
-                                            ExpansionRulesEngine.computePlayerActiveKnightStrength(p.id, state.knights)
-                                        } else {
-                                            p.knights
-                                        }
+                                    val knightStat = if (state.board.expansionMode.hasCitiesAndKnights) {
+                                        ExpansionRulesEngine.computePlayerActiveKnightStrength(p.id, state.knights)
+                                    } else {
+                                        p.knights
                                     }
                                     AncientGlyphIcon(
                                         glyph = if (state.board.expansionMode.hasCitiesAndKnights) AncientGlyph.SHIELD else AncientGlyph.SWORD,
@@ -1545,49 +1237,34 @@ private fun BottomPlayerDock(
     val myTurn = state.phase == GamePhase.PLAY && state.isLocalPlayersTurn && !state.busy
     val canAct = myTurn && state.hasRolled && state.uiMode !in blockingModes && state.freeRoadsLeft == 0
 
-    val cityCost = if (state.medicineDiscountActive) BUILD_COST_CITY_MEDICINE else BUILD_COST_CITY
-
-    val canRoad = remember(canAct, p.roadsLeft, p.res, localPid, state.board, state.buildings, state.roads, state.ships, state.knights) {
-        canAct && p.roadsLeft > 0 &&
+    val canRoad = canAct && p.roadsLeft > 0 &&
             CatanRulesEngine.canAfford(p, BUILD_COST_ROAD) &&
             CatanRulesEngine.getValidRoadEdges(localPid, null, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
-    }
 
-    val canSettle = remember(canAct, p.settlementsLeft, p.res, localPid, state.board, state.buildings, state.roads, state.ships, state.knights) {
-        canAct && p.settlementsLeft > 0 &&
+    val canSettle = canAct && p.settlementsLeft > 0 &&
             CatanRulesEngine.canAfford(p, BUILD_COST_SETTLEMENT) &&
             CatanRulesEngine.getValidSettlementVertices(localPid, false, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
-    }
 
-    val canCity = remember(canAct, p.citiesLeft, p.res, cityCost, localPid, state.buildings) {
-        canAct && p.citiesLeft > 0 &&
+    val cityCost = if (state.medicineDiscountActive) BUILD_COST_CITY_MEDICINE else BUILD_COST_CITY
+    val canCity = canAct && p.citiesLeft > 0 &&
             CatanRulesEngine.canAfford(p, cityCost) &&
             CatanRulesEngine.getValidCityVertices(localPid, state.buildings).isNotEmpty()
-    }
 
-    val canShip = remember(isSeafarers, canAct, p.shipsLeft, p.res, localPid, state.board, state.buildings, state.roads, state.ships, state.knights, state.pirateHex) {
-        isSeafarers && canAct && p.shipsLeft > 0 &&
+    val canShip = isSeafarers && canAct && p.shipsLeft > 0 &&
             CatanRulesEngine.canAfford(p, BUILD_COST_SHIP) &&
             ExpansionRulesEngine.getValidShipEdges(localPid, null, state.board, state.buildings, state.roads, state.ships, state.knights, state.pirateHex).isNotEmpty()
-    }
 
-    val canSailShip = remember(isSeafarers, canAct, state.shipMovedThisTurn, localPid, state.turnNumber, state.board, state.buildings, state.ships, state.pirateHex) {
-        isSeafarers && canAct && !state.shipMovedThisTurn &&
+    val canSailShip = isSeafarers && canAct && !state.shipMovedThisTurn &&
             ExpansionRulesEngine.getMovableShipEdges(localPid, state.turnNumber, state.board, state.buildings, state.ships, state.pirateHex).isNotEmpty()
-    }
 
-    val canRecruitKnight = remember(isCK, canAct, p.res, localPid, state.board, state.buildings, state.roads, state.ships, state.knights) {
-        isCK && canAct &&
+    val canRecruitKnight = isCK && canAct &&
             ExpansionRulesEngine.canRecruitBasicKnight(localPid, state.knights) &&
             CatanRulesEngine.canAfford(p, BUILD_COST_KNIGHT) &&
             ExpansionRulesEngine.getValidKnightPlacementVertices(localPid, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
-    }
 
-    val canCityWall = remember(isCK, canAct, state.engineerFreeWallActive, p.res, localPid, state.buildings, state.cityWalls) {
-        isCK && canAct &&
+    val canCityWall = isCK && canAct &&
             (state.engineerFreeWallActive || CatanRulesEngine.canAfford(p, BUILD_COST_CITY_WALL)) &&
             ExpansionRulesEngine.getValidCityWallVertices(localPid, state.buildings, state.cityWalls).isNotEmpty()
-    }
 
     val hasAlchemistPreRoll = isCK && myTurn && !state.hasRolled &&
             p.progressCards.contains(ProgressCardType.ALCHEMIST)

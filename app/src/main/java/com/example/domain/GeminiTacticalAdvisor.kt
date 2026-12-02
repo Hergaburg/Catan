@@ -6,6 +6,7 @@ import com.example.model.Building
 import com.example.model.BuildingType
 import com.example.model.EdgeTerrain
 import com.example.model.GameBoard
+import com.example.model.KnightPiece
 import com.example.model.MetropolisClaim
 import com.example.model.MerchantPiece
 import com.example.model.PIPS
@@ -25,7 +26,7 @@ import org.json.JSONObject
 
 private const val TAG = "GeminiTacticalAdvisor"
 private const val MODEL_NAME = "gemini-3.5-flash-lite"
-private const val CALL_TIMEOUT_MS = 10_000L
+private const val CALL_TIMEOUT_MS = 30_000L
 
 sealed interface GeminiCallResult<out T> {
     data class Success<T>(val value: T) : GeminiCallResult<T>
@@ -157,7 +158,7 @@ object GeminiTacticalAdvisor {
             modelName = MODEL_NAME,
             generationConfig = generationConfig {
                 temperature = 0.25f
-                maxOutputTokens = 300
+                maxOutputTokens = 160
                 responseMimeType = "application/json"
                 responseSchema = tradeBatchSchema
             }
@@ -447,7 +448,6 @@ object GeminiTacticalAdvisor {
                     ?: combined.firstOrNull { it.hexId == hexId }
                     ?: return@parseRobberDecisionJson null
                 val cleanVictim = victimId?.takeIf { it in match.validVictims }
-                    ?: match.validVictims.firstOrNull()
                 GeminiRobberDecision(
                     movePirate = match.isPirate,
                     hexId = match.hexId,
@@ -513,8 +513,8 @@ object GeminiTacticalAdvisor {
         val sb = StringBuilder(460)
         sb.append("Catan table trade (goal=").append(vpTarget).append("VP). ")
             .append(difficultyDirective(difficulty)).append('\n')
-        sb.append("Human P").append(humanId).append(" (").append(vps[humanId]).append("VP, ")
-            .append(human.totalCards).append(" cards) offers: gives ")
+        sb.append("Human P").append(humanId).append(" (").append(vps[humanId]).append("VP, hand=")
+            .append(formatHandCompact(human.res)).append(") offers: gives ")
             .append(formatBundleCompact(activeGives)).append(" for ")
             .append(formatBundleCompact(activeReqs)).append(".\n")
         sb.append("Rivals:\n")
@@ -526,7 +526,7 @@ object GeminiTacticalAdvisor {
                 .append(" canAccept=").append(canGiveReq)
                 .append('\n')
         }
-        sb.append("Decide ACCEPT (only if canAccept=true and helps AI without handing leader the win), COUNTER (1:1 swap offering a resource AI holds for any resource AI wants), or REJECT for each rival.")
+        sb.append("Decide ACCEPT (only if canAccept=true and helps AI without handing leader the win), COUNTER (1:1 swap both sides can afford), or REJECT for each rival.")
 
         return executeStructuredCall(tradeModel, sb.toString()) { jsonStr ->
             parseTradeBatchJson(
@@ -577,6 +577,7 @@ object GeminiTacticalAdvisor {
                     val validCounter = askFromHuman != null &&
                         giveToHuman != null &&
                         askFromHuman != giveToHuman &&
+                        (human.res[askFromHuman] ?: 0) >= 1 &&
                         (rival.res[giveToHuman] ?: 0) >= 1 &&
                         !(mapOf(askFromHuman to 1) == playerGives && mapOf(giveToHuman to 1) == playerRequests)
                     if (validCounter) {
@@ -670,8 +671,6 @@ object GeminiTacticalAdvisor {
         if (code !in validCodes) return null
         val r1 = parseResourceOrNull(obj.optString("resource1"))
         val r2 = parseResourceOrNull(obj.optString("resource2"))
-        if (code == "PLAY_YOP" && (r1 == null || r2 == null)) return null
-        if (code == "PLAY_MONOPOLY" && r1 == null) return null
         return GeminiTurnActionDecision(actionCode = code, resource1 = r1, resource2 = r2)
     }
 
@@ -702,7 +701,7 @@ object GeminiTacticalAdvisor {
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Gemini tactical decision timed out after ${CALL_TIMEOUT_MS / 1000}s", e)
-            GeminiCallResult.Error("Gemini timed out after ${CALL_TIMEOUT_MS / 1000}s.")
+            GeminiCallResult.Error("Gemini timed out after 30s.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

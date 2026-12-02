@@ -27,34 +27,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.FilterQuality
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.ImageBitmapConfig
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.LayoutDirection
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionRulesEngine
 import com.example.model.BoardPieceAnim
@@ -90,7 +83,6 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
 import kotlin.math.pow
-import kotlin.math.roundToInt
 import kotlin.math.sin
 
 data class BoardViewportTransform(
@@ -327,6 +319,7 @@ fun HexBoardCanvas(
 
     Box(
         modifier = baseModifier
+            .clipToBounds()
             .background(
                 Brush.radialGradient(
                     colors = listOf(
@@ -530,14 +523,6 @@ private fun rememberBoardPulseState(): State<Float> {
     )
 }
 
-private class CachedBoardTerrain(
-    val bitmap: ImageBitmap,
-    val worldLeft: Float,
-    val worldTop: Float,
-    val worldW: Float,
-    val worldH: Float
-)
-
 @Composable
 private fun StaticBoardTerrainLayer(
     board: GameBoard,
@@ -553,52 +538,38 @@ private fun StaticBoardTerrainLayer(
     val bWUnits = (board.maxX - board.minX).coerceAtLeast(1f)
     val bHUnits = (board.maxY - board.minY).coerceAtLeast(1f)
 
-    // Pre-render all static procedural hexes, parchment, coastlines & harbors ONCE per board/fog state
-    // into an offscreen bitmap so panning, zooming, camera shake, and robber moves use 1 GPU blit.
-    val cachedTerrain = remember(board, isPreview) {
-        val padWorld = 52f
-        val worldLeft = bMinX - padWorld
-        val worldTop = bMinY - padWorld
-        val worldW = bWUnits + padWorld * 2f
-        val worldH = bHUnits + padWorld * 2f
-        val maxDim = if (isPreview) 960 else 1440
-        val bmpScale = maxDim.toFloat() / maxOf(worldW, worldH)
-        val bmpW = (worldW * bmpScale).roundToInt().coerceAtLeast(64)
-        val bmpH = (worldH * bmpScale).roundToInt().coerceAtLeast(64)
-        try {
-            val bitmap = ImageBitmap(bmpW, bmpH, ImageBitmapConfig.Argb8888)
-            val canvas = ComposeCanvas(bitmap)
-            val drawScope = CanvasDrawScope()
-            drawScope.draw(
-                density = Density(1f),
-                layoutDirection = LayoutDirection.Ltr,
-                canvas = canvas,
-                size = Size(bmpW.toFloat(), bmpH.toFloat())
-            ) {
-                withTransform({
-                    scale(scaleX = bmpScale, scaleY = bmpScale, pivot = Offset.Zero)
-                    translate(left = -worldLeft, top = -worldTop)
-                }) {
-                    drawAncientCartographyAndRealmBorder(
-                        board = board,
-                        labelPaint = labelPaint,
-                        drawShorelines = !board.expansionMode.hasSeafarers
-                    )
-                    if (board.expansionMode.hasSeafarers) {
-                        board.hexes.forEach { hex ->
-                            if (hex.isVisibleWater) {
-                                drawPainterlyHex(
-                                    hex = hex,
-                                    isRobbed = false,
-                                    tokenLift = 0f,
-                                    numberPaint = numberPaint
-                                )
-                            }
-                        }
-                        drawIslandCoastShorelines(board)
-                    }
-                    board.hexes.forEach { hex ->
-                        if (board.expansionMode.hasSeafarers && hex.isVisibleWater) return@forEach
+    // Render static cartography, hexes, coastlines, and harbors at 1.0x inside a GPU RenderNode.
+    // Zoom, pan, and shake are applied purely on the GPU layer transform (TransformOrigin.Center),
+    // matching DynamicBoardOverlayLayer exactly while staying strictly clipped by the parent Box.
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                scaleX = zoomScale
+                scaleY = zoomScale
+                translationX = panOffset.x + shakeOffsetPx.x
+                translationY = panOffset.y + shakeOffsetPx.y
+            }
+    ) {
+        val baseScale = min(size.width / bWUnits, size.height / bHUnits)
+        val boardW = bWUnits * baseScale
+        val boardH = bHUnits * baseScale
+        val originX = (size.width - boardW) / 2f
+        val originY = (size.height - boardH) / 2f
+
+        withTransform({
+            translate(left = originX, top = originY)
+            scale(scaleX = baseScale, scaleY = baseScale, pivot = Offset.Zero)
+            translate(left = -bMinX, top = -bMinY)
+        }) {
+            drawAncientCartographyAndRealmBorder(
+                board = board,
+                labelPaint = labelPaint,
+                drawShorelines = !board.expansionMode.hasSeafarers
+            )
+            if (board.expansionMode.hasSeafarers) {
+                board.hexes.forEach { hex ->
+                    if (hex.isVisibleWater) {
                         drawPainterlyHex(
                             hex = hex,
                             isRobbed = false,
@@ -606,70 +577,26 @@ private fun StaticBoardTerrainLayer(
                             numberPaint = numberPaint
                         )
                     }
-                    drawHarbors(board, labelPaint)
-                    if (isPreview) {
-                        val dh = board.hexes[board.desertHexId]
-                        drawRobberFigurine(dh.cx, dh.cy - 2f, 0.92f)
-                        board.initialPirateHexId?.let { pHexId ->
-                            val ph = board.hexes.getOrNull(pHexId)
-                            if (ph != null) drawPirateFigurine(ph.cx, ph.cy, 0.92f)
-                        }
-                    }
                 }
+                drawIslandCoastShorelines(board)
             }
-            CachedBoardTerrain(
-                bitmap = bitmap,
-                worldLeft = worldLeft,
-                worldTop = worldTop,
-                worldW = worldW,
-                worldH = worldH
-            )
-        } catch (_: OutOfMemoryError) {
-            null
-        }
-    }
-
-    Canvas(
-        modifier = Modifier
-            .fillMaxSize()
-            .graphicsLayer()
-    ) {
-        val baseScale = min(size.width / bWUnits, size.height / bHUnits)
-        val totalScale = baseScale * zoomScale
-        val boardW = bWUnits * totalScale
-        val boardH = bHUnits * totalScale
-        val originX = (size.width - boardW) / 2f + panOffset.x + shakeOffsetPx.x
-        val originY = (size.height - boardH) / 2f + panOffset.y + shakeOffsetPx.y
-
-        if (cachedTerrain != null) {
-            val dstLeft = (originX + (cachedTerrain.worldLeft - bMinX) * totalScale).roundToInt()
-            val dstTop = (originY + (cachedTerrain.worldTop - bMinY) * totalScale).roundToInt()
-            val dstW = (cachedTerrain.worldW * totalScale).roundToInt().coerceAtLeast(1)
-            val dstH = (cachedTerrain.worldH * totalScale).roundToInt().coerceAtLeast(1)
-            drawImage(
-                image = cachedTerrain.bitmap,
-                dstOffset = IntOffset(dstLeft, dstTop),
-                dstSize = IntSize(dstW, dstH),
-                filterQuality = FilterQuality.Medium
-            )
-        } else {
-            withTransform({
-                translate(left = originX, top = originY)
-                scale(scaleX = totalScale, scaleY = totalScale, pivot = Offset.Zero)
-                translate(left = -bMinX, top = -bMinY)
-            }) {
-                drawAncientCartographyAndRealmBorder(board, labelPaint, drawShorelines = !board.expansionMode.hasSeafarers)
-                if (board.expansionMode.hasSeafarers) {
-                    board.hexes.forEach { hex ->
-                        if (hex.isVisibleWater) drawPainterlyHex(hex, false, 0f, numberPaint)
-                    }
-                    drawIslandCoastShorelines(board)
+            board.hexes.forEach { hex ->
+                if (board.expansionMode.hasSeafarers && hex.isVisibleWater) return@forEach
+                drawPainterlyHex(
+                    hex = hex,
+                    isRobbed = false,
+                    tokenLift = 0f,
+                    numberPaint = numberPaint
+                )
+            }
+            drawHarbors(board, labelPaint)
+            if (isPreview) {
+                val dh = board.hexes[board.desertHexId]
+                drawRobberFigurine(dh.cx, dh.cy - 2f, 0.92f)
+                board.initialPirateHexId?.let { pHexId ->
+                    val ph = board.hexes.getOrNull(pHexId)
+                    if (ph != null) drawPirateFigurine(ph.cx, ph.cy, 0.92f)
                 }
-                board.hexes.forEach { hex ->
-                    if (board.expansionMode.hasSeafarers && hex.isVisibleWater) return@forEach
-                    drawPainterlyHex(hex, false, 0f, numberPaint)
-                }
-                drawHarbors(board, labelPaint)
             }
         }
     }
@@ -775,7 +702,11 @@ private fun DynamicBoardOverlayLayer(
     val bWUnits = (board.maxX - board.minX).coerceAtLeast(1f)
     val bHUnits = (board.maxY - board.minY).coerceAtLeast(1f)
 
-    Canvas(modifier = Modifier.fillMaxSize()) {
+    Canvas(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+    ) {
         val baseScale = min(size.width / bWUnits, size.height / bHUnits)
         val totalScale = baseScale * zoomScale
         val boardW = bWUnits * totalScale
@@ -783,11 +714,12 @@ private fun DynamicBoardOverlayLayer(
         val originX = (size.width - boardW) / 2f + panOffset.x + shakeOffsetPx.x
         val originY = (size.height - boardH) / 2f + panOffset.y + shakeOffsetPx.y
 
-        withTransform({
-            translate(left = originX, top = originY)
-            scale(scaleX = totalScale, scaleY = totalScale, pivot = Offset.Zero)
-            translate(left = -bMinX, top = -bMinY)
-        }) {
+        clipRect {
+            withTransform({
+                translate(left = originX, top = originY)
+                scale(scaleX = totalScale, scaleY = totalScale, pivot = Offset.Zero)
+                translate(left = -bMinX, top = -bMinY)
+            }) {
             val pulseProgress = pulseState?.value ?: 0f
             val nowMs = animClockMs
 
@@ -1306,6 +1238,7 @@ private fun DynamicBoardOverlayLayer(
                         drawBlockedBadge(v.x, v.y - 25f, "ARMY +2", labelPaint)
                     }
                 }
+            }
             }
         }
     }

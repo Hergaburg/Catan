@@ -264,8 +264,7 @@ class GameViewModel : ViewModel() {
         val freeRoadsLeft: Int,
         val restoreUiMode: UiMode,
         val refundedResources: Map<ResourceType, Int> = emptyMap(),
-        val revokedResources: Map<ResourceType, Int> = emptyMap(),
-        val medicineDiscountActive: Boolean = false
+        val revokedResources: Map<ResourceType, Int> = emptyMap()
     )
 
     private val _state = MutableStateFlow(AppUiState())
@@ -280,7 +279,6 @@ class GameViewModel : ViewModel() {
     private var pillageDeferred: CompletableDeferred<Int>? = null
     private var multiHumanWaitDeferred: CompletableDeferred<Unit>? = null
     private var activeTurnJob: Job? = null
-    private var tradeEvalJob: Job? = null
     private val undoStack = ArrayDeque<UndoSnapshot>()
     private var animIdCounter = 1L
     private var humanTradeIdCounter = 1
@@ -1101,8 +1099,6 @@ class GameViewModel : ViewModel() {
             }
             return
         }
-        tradeEvalJob?.cancel()
-        tradeEvalJob = null
         SoundSynthesizer.sfxModalClose()
         emitHaptic(TactilePulse.STONE_TAP)
         _state.update {
@@ -1433,8 +1429,7 @@ class GameViewModel : ViewModel() {
                 canUndo = undoStack.isNotEmpty(),
                 lastUndoLabel = undoStack.lastOrNull()?.actionLabel,
                 awardClaimAnim = if (lrChanged && st.awardClaimAnim?.awardType == AwardType.LONGEST_ROAD) null else st.awardClaimAnim,
-                highlightedRoadEdges = if (lrChanged) emptySet() else st.highlightedRoadEdges,
-                medicineDiscountActive = snap.medicineDiscountActive
+                highlightedRoadEdges = if (lrChanged) emptySet() else st.highlightedRoadEdges
             )
         }
 
@@ -2203,8 +2198,7 @@ class GameViewModel : ViewModel() {
                         setupLastSettlement = s.setupLastSettlement,
                         freeRoadsLeft = s.freeRoadsLeft,
                         restoreUiMode = UiMode.IDLE,
-                        refundedResources = cost,
-                        medicineDiscountActive = s.medicineDiscountActive
+                        refundedResources = cost
                     )
                 )
                 placeCityInternal(pid, vid)
@@ -4025,8 +4019,7 @@ class GameViewModel : ViewModel() {
                 )
             }
             try {
-                tradeEvalJob?.cancel()
-                tradeEvalJob = viewModelScope.launch {
+                viewModelScope.launch {
                     val snapshot = _state.value
                     val geminiBatch = runGeminiDecision("Table Trade") {
                         GeminiTacticalAdvisor.evaluateTableTradeBatch(
@@ -4092,7 +4085,6 @@ class GameViewModel : ViewModel() {
                             difficulty = snapshot.activeAiDifficulty
                         )
                     }
-                    if (_state.value.activeModal !is ActiveModal.Trade || _state.value.currentPlayer != pid) return@launch
                     _state.update {
                         it.copy(
                             rivalTradeStatus = RivalTradeStatus.TableEvaluated(round),
@@ -7095,12 +7087,6 @@ class GameViewModel : ViewModel() {
             goldPickDeferred?.complete(Unit)
             goldPickDeferred = null
         }
-        val pillageCities = s.pendingHumanPillage[seatId]
-        if (!pillageCities.isNullOrEmpty() && pillageDeferred != null) {
-            val fallbackCity = ExpansionAiEngine.chooseBarbarianPillageCity(pillageCities, _state.value.board)
-            pillageDeferred?.complete(fallbackCity)
-            pillageDeferred = null
-        }
         if (_state.value.currentPlayer == seatId && !_state.value.busy) {
             runAITurn()
         }
@@ -7506,18 +7492,7 @@ class GameViewModel : ViewModel() {
                     val rivalId = (payload["rivalId"] as? Number)?.toInt() ?: return
                     val give = parseResMap(payload["give"])
                     val get = parseResMap(payload["get"])
-                    val evaluated = (_state.value.rivalTradeStatus as? RivalTradeStatus.TableEvaluated)?.round?.responses
-                    val matching = evaluated?.firstOrNull {
-                        it.rivalId == rivalId &&
-                            it.decision != RivalTradeDecision.REJECT &&
-                            it.playerGives == give &&
-                            it.playerReceives == get
-                    }
-                    if (matching != null) {
-                        acceptRivalTradeProposal(matching)
-                    } else {
-                        sendCounterOfferToRival(rivalId, give, get)
-                    }
+                    sendCounterOfferToRival(rivalId, give, get)
                 }
                 "PROPOSE_HUMAN_TRADE" -> {
                     val give = parseResMap(payload["give"])

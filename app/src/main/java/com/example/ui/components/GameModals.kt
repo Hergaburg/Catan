@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -189,12 +188,7 @@ fun GameModalHost(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianMatteDeep.copy(alpha = 0.84f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                if (canDismiss) viewModel.closeModal()
-            }
+            .clickable(enabled = canDismiss) { viewModel.closeModal() }
             .padding(12.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -1141,7 +1135,6 @@ private fun TradeModalContent(
                         RivalTableResponseSlab(
                             proposal = prop,
                             players = state.players,
-                            humanCanAfford = CatanRulesEngine.canAfford(p, prop.playerGives),
                             isCountering = counterTargetRivalId == prop.rivalId,
                             onAcceptProposal = { viewModel.acceptRivalTradeProposal(prop) },
                             onCounterRival = {
@@ -1168,7 +1161,7 @@ private fun TradeModalContent(
     val submitEnabled = when {
         isBankTab -> canBankTrade
         isHumanTab -> canHumanTrade
-        else -> canAiTrade && state.rivalTradeStatus !is RivalTradeStatus.Evaluating
+        else -> canAiTrade
     }
     Button(
         onClick = {
@@ -1410,7 +1403,6 @@ private fun HumanTradeResponseModalContent(
 private fun RivalTableResponseSlab(
     proposal: RivalTradeProposal,
     players: List<PlayerState>,
-    humanCanAfford: Boolean,
     isCountering: Boolean,
     onAcceptProposal: () -> Unit,
     onCounterRival: () -> Unit
@@ -1489,25 +1481,18 @@ private fun RivalTableResponseSlab(
             ) {
                 Button(
                     onClick = onAcceptProposal,
-                    enabled = humanCanAfford,
                     modifier = Modifier
                         .weight(1.45f)
                         .testTag("accept_counter_offer_button_${proposal.rivalId}"),
                     shape = AncientShapes.Button,
-                    border = BorderStroke(1.dp, if (humanCanAfford) decisionColor else BronzeHairlineDim),
+                    border = BorderStroke(1.dp, decisionColor),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (proposal.decision == RivalTradeDecision.ACCEPT) Emerald500 else Amber400,
-                        contentColor = Slate950,
-                        disabledContainerColor = ObsidianMatteRaised,
-                        disabledContentColor = Slate400
+                        contentColor = Slate950
                     )
                 ) {
                     Text(
-                        text = if (humanCanAfford) {
-                            "Accept: Give $propGiveText ↔ Get $propGetText"
-                        } else {
-                            "Need $propGiveText ↔ Get $propGetText"
-                        },
+                        text = "Accept: Give $propGiveText ↔ Get $propGetText",
                         fontWeight = FontWeight.Black,
                         fontSize = 10.5.sp
                     )
@@ -2682,30 +2667,30 @@ private fun DetailsModalContent(state: AppUiState) {
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             GlyphRow(
-                glyph = if (state.longestRoadOwner == localPid) AncientGlyph.TROPHY else AncientGlyph.ROAD,
-                tint = if (state.longestRoadOwner == localPid) BronzeGoldTrim else Slate400,
+                glyph = if (state.longestRoadOwner == 0) AncientGlyph.TROPHY else AncientGlyph.ROAD,
+                tint = if (state.longestRoadOwner == 0) BronzeGoldTrim else Slate400,
                 iconSize = 12.dp,
                 spacing = 4.dp
             ) {
                 Text(
-                    text = "${if (expansion.hasSeafarers) "Trade Route" else "Road"}: ${p.longestRoadLen}" + if (state.longestRoadOwner == localPid) " (+2 VP)" else "",
-                    color = if (state.longestRoadOwner == localPid) Amber200 else Slate200,
+                    text = "${if (expansion.hasSeafarers) "Trade Route" else "Road"}: ${p.longestRoadLen}" + if (state.longestRoadOwner == 0) " (+2 VP)" else "",
+                    color = if (state.longestRoadOwner == 0) Amber200 else Slate200,
                     fontSize = 11.5.sp,
-                    fontWeight = if (state.longestRoadOwner == localPid) FontWeight.Bold else FontWeight.Normal
+                    fontWeight = if (state.longestRoadOwner == 0) FontWeight.Bold else FontWeight.Normal
                 )
             }
             if (!expansion.hasCitiesAndKnights) {
                 GlyphRow(
                     glyph = AncientGlyph.SWORD,
-                    tint = if (state.largestArmyOwner == localPid) BronzeGoldTrim else Slate400,
+                    tint = if (state.largestArmyOwner == 0) BronzeGoldTrim else Slate400,
                     iconSize = 12.dp,
                     spacing = 4.dp
                 ) {
                     Text(
-                        text = "Knights: ${p.knights}" + if (state.largestArmyOwner == localPid) " (+2 VP)" else "",
-                        color = if (state.largestArmyOwner == localPid) Amber200 else Slate200,
+                        text = "Knights: ${p.knights}" + if (state.largestArmyOwner == 0) " (+2 VP)" else "",
+                        color = if (state.largestArmyOwner == 0) Amber200 else Slate200,
                         fontSize = 11.5.sp,
-                        fontWeight = if (state.largestArmyOwner == localPid) FontWeight.Bold else FontWeight.Normal
+                        fontWeight = if (state.largestArmyOwner == 0) FontWeight.Bold else FontWeight.Normal
                     )
                 }
             } else {
@@ -2898,7 +2883,7 @@ private fun MenuModalContent(
                 fontSize = 10.sp
             )
         }
-        if (state.players.any { !it.isHuman }) {
+        run {
             val geminiOn = state.geminiAiEnabled
             val (statusText, statusColor) = when (val gStatus = state.geminiAiStatus) {
                 GeminiAiStatus.Disabled -> "OFF (Local Engine)" to Slate400

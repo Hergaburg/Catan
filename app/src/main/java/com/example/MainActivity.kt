@@ -53,8 +53,8 @@ fun HexIslandFrontierApp(
 
     LaunchedEffect(context) {
         viewModel.attachSaveStore(File(context.filesDir, "catan_saves"))
-        viewModel.attachLanContext(context.applicationContext)
-        viewModel.attachOnlineContext(context.applicationContext)
+        viewModel.attachLanContext(context)
+        viewModel.attachOnlineContext(context)
         if (Firebase.auth.currentUser == null) {
             GoogleAuthHelper.attemptAutoSignIn(
                 context = context,
@@ -86,10 +86,8 @@ fun HexIslandFrontierApp(
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_PAUSE -> {
+                Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
                     SoundSynthesizer.onAppBackgrounded()
-                }
-                Lifecycle.Event.ON_STOP -> {
                     viewModel.autoSaveNow()
                 }
                 Lifecycle.Event.ON_RESUME -> {
