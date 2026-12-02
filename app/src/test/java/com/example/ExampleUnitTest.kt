@@ -1,7 +1,10 @@
 package com.example
 
 import com.example.audio.SoundSynthesizer
+import kotlinx.coroutines.launch
+import com.example.domain.AiPlannedAction
 import com.example.domain.AiStrategyEngine
+import com.example.domain.AiTacticalContext
 import com.example.domain.BoardGenerator
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionAiEngine
@@ -2206,21 +2209,6 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun geminiAiToggle_updatesEnabledFlagAndLiveStatusCleanly() {
-        val vm = GameViewModel()
-        assertTrue(vm.state.value.geminiAiEnabled)
-        assertEquals(com.example.model.GeminiAiStatus.Ready, vm.state.value.geminiAiStatus)
-
-        vm.toggleGeminiAiEnabled()
-        assertFalse(vm.state.value.geminiAiEnabled)
-        assertEquals(com.example.model.GeminiAiStatus.Disabled, vm.state.value.geminiAiStatus)
-
-        vm.setGeminiAiEnabled(true)
-        assertTrue(vm.state.value.geminiAiEnabled)
-        assertEquals(com.example.model.GeminiAiStatus.Ready, vm.state.value.geminiAiStatus)
-    }
-
-    @Test
     fun fullPlayerUndo_tracksMultiStepCountAndRevertsBankTradesAndCityUpgrades() {
         val vm = GameViewModel()
         vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
@@ -2317,6 +2305,839 @@ class ExampleUnitTest {
         vm.openProgressCardsFromReveal()
         assertNull(vm.state.value.progressCardReveal)
         assertEquals(ActiveModal.ProgressCards, vm.state.value.activeModal)
+    }
+
+    @Test
+    fun knightsCommandModal_keepsModalOpenForActivateAndUpgradeAndSupportsLocateAndRecruit() {
+        val vm = GameViewModel()
+        vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+
+        val stateField = GameViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = stateField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+        val base = stateFlow.value
+
+        // Pick a road edge with two vertices: put a settlement on v1, road on edge, and an inactive Basic Knight on v2
+        val edge = base.board.edges.first { it.edgeTerrain != EdgeTerrain.SEA }
+        val settlementVid = edge.v1
+        val knightVid = edge.v2
+        // Also find an adjacent road edge from knightVid to an open vertex so recruiting a 2nd Basic Knight is legal
+        val secondEdge = base.board.vertices[knightVid].edges
+            .map { base.board.edges[it] }
+            .first { it.id != edge.id && it.edgeTerrain != EdgeTerrain.SEA }
+
+        val p0 = base.players[0].copy(
+            res = mapOf(
+                ResourceType.BRICK to 0,
+                ResourceType.LUMBER to 0,
+                ResourceType.WOOL to 2,
+                ResourceType.GRAIN to 2,
+                ResourceType.ORE to 2
+            )
+        )
+
+        stateFlow.value = base.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 0,
+            turnNumber = 2,
+            hasRolled = true,
+            uiMode = com.example.model.UiMode.IDLE,
+            players = base.players.toMutableList().apply { set(0, p0) },
+            buildings = mapOf(settlementVid to Building(owner = 0, type = BuildingType.SETTLEMENT)),
+            roads = mapOf(edge.id to 0, secondEdge.id to 0),
+            knights = mapOf(
+                knightVid to com.example.model.KnightPiece(
+                    owner = 0,
+                    strength = 1,
+                    isActive = false,
+                    builtTurn = 1,
+                    actedTurn = -1
+                )
+            )
+        )
+
+        // 1. Open unified Knights Command modal from dock (focusedVertexId = null)
+        vm.openModal(ActiveModal.KnightActions(focusedVertexId = null))
+        assertEquals(ActiveModal.KnightActions(focusedVertexId = null), vm.state.value.activeModal)
+        assertNull(vm.state.value.highlightedKnightVertex)
+
+        // 2. Activate Knight from modal -> stays in Knights Command modal, deducts 1 Grain, highlights knight
+        vm.activateKnight(knightVid)
+        assertTrue(vm.state.value.activeModal is ActiveModal.KnightActions)
+        assertEquals(knightVid, vm.state.value.highlightedKnightVertex)
+        assertTrue(vm.state.value.knights[knightVid]?.isActive == true)
+        assertEquals(1, vm.state.value.players[0].res[ResourceType.GRAIN])
+        assertEquals(1, vm.state.value.undoCount)
+
+        // 3. Promote Knight from Basic -> Strong in the same modal session -> stays open, deducts 1 Wool & 1 Ore
+        vm.promoteKnight(knightVid)
+        assertTrue(vm.state.value.activeModal is ActiveModal.KnightActions)
+        assertEquals(2, vm.state.value.knights[knightVid]?.strength)
+        assertEquals(1, vm.state.value.players[0].res[ResourceType.WOOL])
+        assertEquals(1, vm.state.value.players[0].res[ResourceType.ORE])
+        assertEquals(2, vm.state.value.undoCount)
+
+        // 4. Locate on map closes modal while keeping highlightedKnightVertex active, and clearKnightHighlight clears it
+        vm.highlightKnightOnMap(knightVid, closeModal = true)
+        assertNull(vm.state.value.activeModal)
+        assertEquals(knightVid, vm.state.value.highlightedKnightVertex)
+        vm.clearKnightHighlight()
+        assertNull(vm.state.value.highlightedKnightVertex)
+
+        // 5. Recruit Basic Knight from modal closes modal and transitions to PLACE_KNIGHT
+        vm.openModal(ActiveModal.KnightActions(focusedVertexId = null))
+        vm.startRecruitKnightFromModal()
+        assertNull(vm.state.value.activeModal)
+        assertEquals(com.example.model.UiMode.PLACE_KNIGHT, vm.state.value.uiMode)
+
+        // 6. Multi-step undo reverts Promote then Activate cleanly
+        vm.undoLastAction()
+        assertEquals(1, vm.state.value.knights[knightVid]?.strength)
+        assertTrue(vm.state.value.knights[knightVid]?.isActive == true)
+        vm.undoLastAction()
+        assertFalse(vm.state.value.knights[knightVid]?.isActive == true)
+        assertEquals(2, vm.state.value.players[0].res[ResourceType.GRAIN])
+        assertEquals(2, vm.state.value.players[0].res[ResourceType.WOOL])
+        assertEquals(2, vm.state.value.players[0].res[ResourceType.ORE])
+    }
+
+    @Test
+    fun tightBoardBounds_trimsEmptySeaMarginsWhileKeepingAllVerticesAndHarborsInside() {
+        val standardBoard = BoardGenerator.generateBoard(
+            config = BoardMode.BALANCED.toConfig(),
+            expansionMode = ExpansionMode.CITIES_AND_KNIGHTS,
+            random = Random(77)
+        )
+        // Standard 19-hex board trims the old 760x700 ocean padding significantly
+        val stdWidth = standardBoard.maxX - standardBoard.minX
+        val stdHeight = standardBoard.maxY - standardBoard.minY
+        assertTrue("Expected tighter width than VIEW_W ($stdWidth)", stdWidth < com.example.model.VIEW_W - 80f)
+        assertTrue("Expected tighter height than VIEW_H ($stdHeight)", stdHeight < com.example.model.VIEW_H - 60f)
+
+        // Every vertex and harbor medallion must sit comfortably inside the tight viewport bounds
+        standardBoard.vertices.forEach { v ->
+            assertTrue(v.x >= standardBoard.minX + 18f && v.x <= standardBoard.maxX - 18f)
+            assertTrue(v.y >= standardBoard.minY + 18f && v.y <= standardBoard.maxY - 18f)
+        }
+        standardBoard.harbors.forEach { hb ->
+            assertTrue(hb.dx >= standardBoard.minX + 26f && hb.dx <= standardBoard.maxX - 26f)
+            assertTrue(hb.dy >= standardBoard.minY + 26f && hb.dy <= standardBoard.maxY - 26f)
+        }
+
+        // Seafarers board also encloses all vertices and harbors cleanly
+        val seaBoard = BoardGenerator.generateBoard(
+            config = BoardMode.BALANCED.toConfig(),
+            expansionMode = ExpansionMode.SEAFARERS,
+            seafarersScenario = SeafarersScenario.NEW_SHORES,
+            random = Random(88)
+        )
+        seaBoard.vertices.forEach { v ->
+            assertTrue(v.x >= seaBoard.minX + 16f && v.x <= seaBoard.maxX - 16f)
+            assertTrue(v.y >= seaBoard.minY + 16f && v.y <= seaBoard.maxY - 16f)
+        }
+        seaBoard.harbors.forEach { hb ->
+            assertTrue(hb.dx >= seaBoard.minX + 22f && hb.dx <= seaBoard.maxX - 22f)
+            assertTrue(hb.dy >= seaBoard.minY + 22f && hb.dy <= seaBoard.maxY - 22f)
+        }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun mutableStateFlowOf(vm: GameViewModel): kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState> {
+        val field = GameViewModel::class.java.getDeclaredField("_state")
+        field.isAccessible = true
+        return field.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+    }
+
+    @Test
+    fun progressCardHandLimit_rule1_vpCardsAreRevealedFaceUpImmediatelyEvenOffTurnAndExemptFromLimit() {
+        val vm = GameViewModel()
+        vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+        val stateFlow = mutableStateFlowOf(vm)
+        val base = stateFlow.value
+
+        val fourOrdinary = listOf(
+            ProgressCardType.SMITH,
+            ProgressCardType.IRRIGATION,
+            ProgressCardType.MERCHANT,
+            ProgressCardType.SPY
+        )
+        val p0 = base.players[0].copy(
+            cityImprovements = mapOf(
+                CityImprovementTrack.TRADE to 2,
+                CityImprovementTrack.POLITICS to 2,
+                CityImprovementTrack.SCIENCE to 2
+            ),
+            progressCards = fourOrdinary,
+            revealedVpProgressCards = emptyList()
+        )
+        val p1 = base.players[1].copy(
+            cityImprovements = CityImprovementTrack.entries.associateWith { 0 }
+        )
+        stateFlow.value = base.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 1, // AI's turn (off-turn for human seat 0)
+            viewingPlayerId = 0,
+            turnNumber = 3,
+            hasRolled = true,
+            players = base.players.toMutableList().apply {
+                set(0, p0)
+                set(1, p1)
+            },
+            progressDecks = mapOf(
+                ProgressCardDeck.SCIENCE to listOf(ProgressCardType.MEDICINE, ProgressCardType.PRINTER),
+                ProgressCardDeck.POLITICS to listOf(ProgressCardType.WARLORD, ProgressCardType.CONSTITUTION),
+                ProgressCardDeck.TRADE to listOf(ProgressCardType.RESOURCE_MONOPOLY)
+            )
+        )
+
+        val vpBefore = ExpansionRulesEngine.calcTotalVP(
+            pid = 0,
+            includeSecret = false,
+            players = vm.state.value.players,
+            buildings = vm.state.value.buildings,
+            longestRoadOwner = null,
+            largestArmyOwner = null
+        )
+
+        // Draw Printer (VP card) off-turn while already holding 4 ordinary cards
+        kotlinx.coroutines.runBlocking {
+            vm.resolveEventDie(EventDieFace.SCIENCE_GATE, redDie = 2, rollerName = p1.name, rolledByLocal = false)
+        }
+
+        val afterPrinter = vm.state.value
+        assertEquals(4, afterPrinter.players[0].ordinaryProgressCards.size)
+        assertEquals(fourOrdinary, afterPrinter.players[0].progressCards)
+        assertEquals(listOf(ProgressCardType.PRINTER), afterPrinter.players[0].revealedVpProgressCards)
+        assertNull("VP card must never trigger overflow modal", afterPrinter.activeModal)
+        assertTrue(afterPrinter.pendingProgressCardDiscards.isEmpty())
+
+        val vpAfterPrinter = ExpansionRulesEngine.calcTotalVP(
+            pid = 0,
+            includeSecret = false,
+            players = afterPrinter.players,
+            buildings = afterPrinter.buildings,
+            longestRoadOwner = null,
+            largestArmyOwner = null
+        )
+        assertEquals(vpBefore + 1, vpAfterPrinter)
+
+        // Verify opponents can see revealedVpProgressCards face up while secret hand stays masked
+        val maskedForOpponent = com.example.network.LanProtocol.maskStateForRecipient(afterPrinter, recipientSeatId = 1)
+        assertEquals(listOf(ProgressCardType.PRINTER), maskedForOpponent.players[0].revealedVpProgressCards)
+        assertEquals(4, maskedForOpponent.players[0].progressCards.size)
+
+        // Draw Constitution (second VP card) off-turn -> also revealed face up, +1 VP, no overflow
+        kotlinx.coroutines.runBlocking {
+            vm.resolveEventDie(EventDieFace.POLITICS_GATE, redDie = 2, rollerName = p1.name, rolledByLocal = false)
+        }
+        val afterConstitution = vm.state.value
+        assertEquals(4, afterConstitution.players[0].ordinaryProgressCards.size)
+        assertEquals(
+            listOf(ProgressCardType.PRINTER, ProgressCardType.CONSTITUTION),
+            afterConstitution.players[0].revealedVpProgressCards
+        )
+        assertNull(afterConstitution.activeModal)
+    }
+
+    @Test
+    fun progressCardHandLimit_rule2_offTurnFifthOrdinaryCardPromptsImmediateSelectionAndReturnsToDeckBottom() {
+        val vm = GameViewModel()
+        vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+        val stateFlow = mutableStateFlowOf(vm)
+        val base = stateFlow.value
+
+        val fourOrdinary = listOf(
+            ProgressCardType.SMITH,       // Science
+            ProgressCardType.IRRIGATION,  // Science
+            ProgressCardType.MERCHANT,    // Trade
+            ProgressCardType.SPY          // Politics
+        )
+        val p0 = base.players[0].copy(
+            cityImprovements = mapOf(
+                CityImprovementTrack.TRADE to 2,
+                CityImprovementTrack.POLITICS to 0,
+                CityImprovementTrack.SCIENCE to 0
+            ),
+            progressCards = fourOrdinary
+        )
+        val p1 = base.players[1].copy(
+            cityImprovements = CityImprovementTrack.entries.associateWith { 0 }
+        )
+        stateFlow.value = base.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 1, // Another player's turn!
+            viewingPlayerId = 0,
+            turnNumber = 4,
+            hasRolled = true,
+            players = base.players.toMutableList().apply {
+                set(0, p0)
+                set(1, p1)
+            },
+            progressDecks = mapOf(
+                ProgressCardDeck.TRADE to listOf(ProgressCardType.COMMERCIAL_HARBOR, ProgressCardType.RESOURCE_MONOPOLY),
+                ProgressCardDeck.SCIENCE to listOf(ProgressCardType.CRANE, ProgressCardType.MEDICINE),
+                ProgressCardDeck.POLITICS to listOf(ProgressCardType.WARLORD)
+            )
+        )
+
+        kotlinx.coroutines.runBlocking {
+            val drawJob = launch {
+                vm.resolveEventDie(EventDieFace.TRADE_GATE, redDie = 2, rollerName = p1.name, rolledByLocal = false)
+            }
+            kotlinx.coroutines.yield()
+
+            // Off-turn human now views all 5 cards and is immediately prompted to select 1 to return
+            val prompting = vm.state.value
+            assertEquals(5, prompting.players[0].ordinaryProgressCards.size)
+            assertEquals(ProgressCardType.RESOURCE_MONOPOLY, prompting.players[0].progressCards.last())
+            val modal = prompting.activeModal as? ActiveModal.ProgressCardOverflow
+            assertNotNull("Expected immediate off-turn ProgressCardOverflow modal", modal)
+            assertEquals(ProgressCardType.RESOURCE_MONOPOLY, modal?.newlyDrawnCard)
+            assertFalse(modal?.isEndTurnCheck == true)
+
+            // Cannot dismiss mandatory overflow modal
+            vm.closeModal()
+            assertTrue(vm.state.value.activeModal is ActiveModal.ProgressCardOverflow)
+
+            // Select an existing Science card (index 0: SMITH) to return face down to the bottom of the Science deck
+            vm.returnOverflowProgressCard(0)
+            drawJob.join()
+
+            val afterReturn = vm.state.value
+            assertNull(afterReturn.activeModal)
+            assertTrue(afterReturn.pendingProgressCardDiscards.isEmpty())
+            assertEquals(4, afterReturn.players[0].ordinaryProgressCards.size)
+            assertTrue(afterReturn.players[0].progressCards.contains(ProgressCardType.RESOURCE_MONOPOLY))
+            assertFalse(afterReturn.players[0].progressCards.contains(ProgressCardType.SMITH))
+            // Bottom of Science deck is index 0 (draws pop lastIndex)
+            assertEquals(ProgressCardType.SMITH, afterReturn.progressDecks[ProgressCardDeck.SCIENCE]?.first())
+            assertEquals(
+                listOf(ProgressCardType.SMITH, ProgressCardType.CRANE, ProgressCardType.MEDICINE),
+                afterReturn.progressDecks[ProgressCardDeck.SCIENCE]
+            )
+        }
+    }
+
+    @Test
+    fun progressCardHandLimit_rule3_activeTurnAllowsFiveTemporarilyAndBlocksEndTurnUntilReturnedOrPlayed() {
+        val vm = GameViewModel()
+        vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+        val stateFlow = mutableStateFlowOf(vm)
+        val base = stateFlow.value
+
+        val fourOrdinary = listOf(
+            ProgressCardType.SMITH,       // Science
+            ProgressCardType.IRRIGATION,  // Science
+            ProgressCardType.MERCHANT,    // Trade
+            ProgressCardType.SPY          // Politics
+        )
+        val p0 = base.players[0].copy(
+            cityImprovements = mapOf(
+                CityImprovementTrack.TRADE to 0,
+                CityImprovementTrack.POLITICS to 0,
+                CityImprovementTrack.SCIENCE to 2
+            ),
+            progressCards = fourOrdinary
+        )
+        stateFlow.value = base.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 0, // Active player's own turn!
+            viewingPlayerId = 0,
+            turnNumber = 5,
+            hasRolled = true,
+            players = base.players.toMutableList().apply {
+                set(0, p0)
+                set(1, base.players[1].copy(cityImprovements = CityImprovementTrack.entries.associateWith { 0 }))
+            },
+            progressDecks = mapOf(
+                ProgressCardDeck.SCIENCE to listOf(ProgressCardType.INVENTOR, ProgressCardType.MEDICINE),
+                ProgressCardDeck.TRADE to listOf(ProgressCardType.COMMERCIAL_HARBOR),
+                ProgressCardDeck.POLITICS to listOf(ProgressCardType.WARLORD)
+            )
+        )
+
+        // Draw 5th ordinary card on own turn -> allowed to hold all 5 temporarily (no overflow modal yet)
+        kotlinx.coroutines.runBlocking {
+            vm.resolveEventDie(EventDieFace.SCIENCE_GATE, redDie = 2, rollerName = p0.name, rolledByLocal = true)
+        }
+
+        val holdingFive = vm.state.value
+        assertEquals(5, holdingFive.players[0].ordinaryProgressCards.size)
+        assertNull("Active player must NOT be forced to discard on draw", holdingFive.activeModal)
+        assertTrue(holdingFive.progressCardReveal?.holdsOverLimitAfterDraw == true)
+
+        // Attempting to end turn while still holding 5 ordinary cards blocks turn completion
+        vm.endTurnAction()
+        val blocked = vm.state.value
+        assertEquals(0, blocked.currentPlayer)
+        val endTurnModal = blocked.activeModal as? ActiveModal.ProgressCardOverflow
+        assertNotNull("Expected end-turn ProgressCardOverflow block", endTurnModal)
+        assertTrue(endTurnModal?.isEndTurnCheck == true)
+
+        // Cannot bypass modal via closeModal()
+        vm.closeModal()
+        assertTrue(vm.state.value.activeModal is ActiveModal.ProgressCardOverflow)
+
+        // Returning index 2 (MERCHANT) places it at index 0 (bottom) of Trade deck and completes the turn
+        vm.returnOverflowProgressCard(2)
+        val afterEndTurn = vm.state.value
+        assertNull(afterEndTurn.activeModal)
+        assertEquals(4, afterEndTurn.players[0].ordinaryProgressCards.size)
+        assertEquals(ProgressCardType.MERCHANT, afterEndTurn.progressDecks[ProgressCardDeck.TRADE]?.first())
+        assertEquals(1, afterEndTurn.currentPlayer)
+
+        // Now verify playing 1 of 5 cards during own turn brings hand to 4 and allows endTurnAction() directly
+        val vmPlay = GameViewModel()
+        vmPlay.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+        vmPlay.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+        val sfPlay = mutableStateFlowOf(vmPlay)
+        val basePlay = sfPlay.value
+        sfPlay.value = basePlay.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 0,
+            viewingPlayerId = 0,
+            turnNumber = 5,
+            hasRolled = true,
+            busy = false,
+            players = basePlay.players.toMutableList().apply {
+                set(0, basePlay.players[0].copy(progressCards = fourOrdinary + ProgressCardType.MEDICINE))
+            }
+        )
+        assertEquals(5, vmPlay.state.value.players[0].ordinaryProgressCards.size)
+        vmPlay.playProgressCard(1) // Play IRRIGATION -> reduces hand to 4 ordinary cards
+        assertEquals(4, vmPlay.state.value.players[0].ordinaryProgressCards.size)
+        vmPlay.endTurnAction()
+        assertNull(vmPlay.state.value.activeModal)
+        assertEquals(1, vmPlay.state.value.currentPlayer)
+    }
+
+    @Test
+    fun progressCardHandLimit_localSaveRoundTripsFaceUpVpAndPendingOverflow() {
+        val tempDir = java.nio.file.Files.createTempDirectory("catan_prog_limit_save").toFile()
+        try {
+            val vm1 = GameViewModel()
+            vm1.attachSaveStore(tempDir)
+            vm1.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
+            vm1.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+            val sf1 = mutableStateFlowOf(vm1)
+            val base = sf1.value
+            val p0 = base.players[0].copy(
+                progressCards = listOf(
+                    ProgressCardType.SMITH,
+                    ProgressCardType.IRRIGATION,
+                    ProgressCardType.MERCHANT,
+                    ProgressCardType.SPY,
+                    ProgressCardType.MEDICINE
+                ),
+                revealedVpProgressCards = listOf(ProgressCardType.PRINTER)
+            )
+            sf1.value = base.copy(
+                phase = GamePhase.PLAY,
+                currentPlayer = 1,
+                hasRolled = true,
+                players = base.players.toMutableList().apply { set(0, p0) },
+                pendingProgressCardDiscards = mapOf(0 to ProgressCardType.MEDICINE),
+                activeModal = ActiveModal.ProgressCardOverflow(
+                    newlyDrawnCard = ProgressCardType.MEDICINE,
+                    isEndTurnCheck = false
+                )
+            )
+            assertTrue(vm1.autoSaveNow())
+
+            val vm2 = GameViewModel()
+            vm2.attachSaveStore(tempDir)
+            assertTrue(vm2.resumeAutoSave())
+            val restored = vm2.state.value
+            assertEquals(listOf(ProgressCardType.PRINTER), restored.players[0].revealedVpProgressCards)
+            assertEquals(5, restored.players[0].ordinaryProgressCards.size)
+            assertEquals(mapOf(0 to ProgressCardType.MEDICINE), restored.pendingProgressCardDiscards)
+            assertEquals(
+                ActiveModal.ProgressCardOverflow(newlyDrawnCard = ProgressCardType.MEDICINE, isEndTurnCheck = false),
+                restored.activeModal
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun localAiOverhaul_smartHoldProtectsMajorBuildBelowLimitAndSpendsAboveLimit() {
+        val board = BoardGenerator.generateBoard(BoardMode.CLASSIC)
+        val buildings = mapOf(
+            0 to Building(owner = 0, type = BuildingType.SETTLEMENT),
+            15 to Building(owner = 1, type = BuildingType.SETTLEMENT)
+        )
+        // AI has 2 Grain, 2 Ore (1 Ore short of a City!), plus 1 Brick + 1 Lumber (could buy a low-impact Road).
+        // Total cards = 6 (safely <= 7 hand limit).
+        val aiUnderLimit = PlayerState(
+            id = 1,
+            name = "Freya",
+            isHuman = false,
+            res = mapOf(
+                ResourceType.BRICK to 1,
+                ResourceType.LUMBER to 1,
+                ResourceType.WOOL to 0,
+                ResourceType.GRAIN to 2,
+                ResourceType.ORE to 2
+            )
+        )
+        val playersUnder = listOf(PlayerState(id = 0, name = "You", isHuman = true), aiUnderLimit)
+        val snapUnder = AiTacticalContext.buildSnapshot(
+            aiId = 1,
+            vpTarget = 10,
+            board = board,
+            buildings = buildings,
+            roads = emptyMap(),
+            players = playersUnder,
+            longestRoadOwner = null,
+            largestArmyOwner = null
+        )
+
+        // Master AI should HOLD rather than wasting cards on a low-value road when 1 card from a City
+        val masterDecision = AiTacticalContext.chooseBestBuildAction(
+            ai = aiUnderLimit,
+            difficulty = AiDifficulty.MASTER,
+            snapshot = snapUnder,
+            canCityImprovement = false,
+            improvementClaimsMetropolis = false,
+            improvementUnlocksLv3 = false,
+            canKnightDefense = false,
+            knightDefenseUrgent = false,
+            canCityWall = false,
+            freeCityWall = false,
+            canCity = false,
+            canSettlement = false,
+            canShip = false,
+            shipOpensNewTarget = false,
+            canRoad = true,
+            roadOpensExpansionOrAward = false,
+            canDevCard = false,
+            cityCost = com.example.model.BUILD_COST_CITY,
+            hasValidCitySite = true,
+            hasValidSettlementSite = false,
+            largestArmyOwner = null
+        )
+        assertEquals(AiPlannedAction.HOLD, masterDecision)
+
+        // Medium AI should NOT smart-hold — it spends immediately on the road
+        val mediumDecision = AiTacticalContext.chooseBestBuildAction(
+            ai = aiUnderLimit,
+            difficulty = AiDifficulty.MEDIUM,
+            snapshot = snapUnder,
+            canCityImprovement = false,
+            improvementClaimsMetropolis = false,
+            improvementUnlocksLv3 = false,
+            canKnightDefense = false,
+            knightDefenseUrgent = false,
+            canCityWall = false,
+            freeCityWall = false,
+            canCity = false,
+            canSettlement = false,
+            canShip = false,
+            shipOpensNewTarget = false,
+            canRoad = true,
+            roadOpensExpansionOrAward = false,
+            canDevCard = false,
+            cityCost = com.example.model.BUILD_COST_CITY,
+            hasValidCitySite = true,
+            hasValidSettlementSite = false,
+            largestArmyOwner = null
+        )
+        assertEquals(AiPlannedAction.ROAD, mediumDecision)
+
+        // When over safe hand limit (8 cards > 7), even Master spends to dodge a 7-discard!
+        val aiOverLimit = aiUnderLimit.copy(
+            res = aiUnderLimit.res + (ResourceType.BRICK to 3)
+        )
+        val snapOver = AiTacticalContext.buildSnapshot(
+            aiId = 1,
+            vpTarget = 10,
+            board = board,
+            buildings = buildings,
+            roads = emptyMap(),
+            players = listOf(playersUnder[0], aiOverLimit),
+            longestRoadOwner = null,
+            largestArmyOwner = null
+        )
+        val masterOverDecision = AiTacticalContext.chooseBestBuildAction(
+            ai = aiOverLimit,
+            difficulty = AiDifficulty.MASTER,
+            snapshot = snapOver,
+            canCityImprovement = false,
+            improvementClaimsMetropolis = false,
+            improvementUnlocksLv3 = false,
+            canKnightDefense = false,
+            knightDefenseUrgent = false,
+            canCityWall = false,
+            freeCityWall = false,
+            canCity = false,
+            canSettlement = false,
+            canShip = false,
+            shipOpensNewTarget = false,
+            canRoad = true,
+            roadOpensExpansionOrAward = false,
+            canDevCard = false,
+            cityCost = com.example.model.BUILD_COST_CITY,
+            hasValidCitySite = true,
+            hasValidSettlementSite = false,
+            largestArmyOwner = null
+        )
+        assertEquals(AiPlannedAction.ROAD, masterOverDecision)
+    }
+
+    @Test
+    fun localAiOverhaul_expansionVpEmbargoDetectsMetropolisAndMerchantLeader() {
+        val board = BoardGenerator.generateBoard(BoardMode.CLASSIC.toConfig(), ExpansionMode.CITIES_AND_KNIGHTS)
+        val human = PlayerState(
+            id = 0,
+            name = "You",
+            isHuman = true,
+            res = mapOf(
+                ResourceType.BRICK to 2,
+                ResourceType.LUMBER to 2,
+                ResourceType.WOOL to 0,
+                ResourceType.GRAIN to 0,
+                ResourceType.ORE to 0
+            )
+        )
+        val ai = PlayerState(
+            id = 1,
+            name = "Freya",
+            isHuman = false,
+            res = mapOf(
+                ResourceType.BRICK to 0,
+                ResourceType.LUMBER to 0,
+                ResourceType.WOOL to 3,
+                ResourceType.GRAIN to 1,
+                ResourceType.ORE to 1
+            )
+        )
+        // Human has 3 cities (6 VP) + 2 Metropolises (+4 VP) + Merchant (+1 VP) = 11 visible VP on a 13 VP C&K match!
+        // Without expansion VP awareness, human would look like only 6 VP; with unified VP, Master embargoes.
+        val buildings = mapOf(
+            0 to Building(owner = 0, type = BuildingType.CITY),
+            2 to Building(owner = 0, type = BuildingType.CITY),
+            4 to Building(owner = 0, type = BuildingType.CITY),
+            20 to Building(owner = 1, type = BuildingType.CITY)
+        )
+        val metropolises = mapOf(
+            CityImprovementTrack.TRADE to MetropolisClaim(CityImprovementTrack.TRADE, ownerId = 0, vertexId = 0),
+            CityImprovementTrack.SCIENCE to MetropolisClaim(CityImprovementTrack.SCIENCE, ownerId = 0, vertexId = 2)
+        )
+        val merchant = MerchantPiece(ownerId = 0, hexId = 0)
+
+        val masterRound = RivalPersonaAiEngine.negotiateTableTradeWithAllAi(
+            playerGives = mapOf(ResourceType.BRICK to 1),
+            playerRequests = mapOf(ResourceType.WOOL to 1),
+            vpTarget = 13,
+            players = listOf(human, ai),
+            buildings = buildings,
+            longestRoadOwner = null,
+            largestArmyOwner = null,
+            difficulty = AiDifficulty.MASTER,
+            board = board,
+            metropolises = metropolises,
+            merchant = merchant
+        )
+        assertEquals(RivalTradeDecision.REJECT, masterRound.responses.first().decision)
+    }
+
+    @Test
+    fun localAiOverhaul_activeKnightChasesRobberWhenSafeAndDisplacesWeakerEnemy() {
+        val board = BoardGenerator.generateBoard(BoardMode.CLASSIC.toConfig(), ExpansionMode.CITIES_AND_KNIGHTS)
+        val targetHex = board.hexes.first { it.isVisibleLand && (com.example.model.PIPS[it.number] ?: 0) >= 4 }
+        val aiCityV = targetHex.vertices[0]
+        val knightV = targetHex.vertices[2]
+        val buildings = mapOf(aiCityV to Building(owner = 1, type = BuildingType.CITY))
+        val knights = mapOf(knightV to KnightPiece(owner = 1, strength = 2, isActive = true, builtTurn = 1, actedTurn = 1))
+
+        // 1. Safe Barbarian position (3) -> AI chases Robber off its producing hex
+        val safeChase = ExpansionAiEngine.chooseKnightRobberChaseVertex(
+            aiId = 1,
+            robberHex = targetHex.id,
+            turnNumber = 4,
+            difficulty = AiDifficulty.HARD,
+            barbarianPosition = 3,
+            board = board,
+            buildings = buildings,
+            knights = knights,
+            metropolises = emptyMap()
+        )
+        assertEquals(knightV, safeChase)
+
+        // 2. Imminent Barbarian raid (position 6) and this knight is the only defense -> refuses to deactivate!
+        val unsafeChase = ExpansionAiEngine.chooseKnightRobberChaseVertex(
+            aiId = 1,
+            robberHex = targetHex.id,
+            turnNumber = 4,
+            difficulty = AiDifficulty.HARD,
+            barbarianPosition = 6,
+            board = board,
+            buildings = buildings,
+            knights = knights,
+            metropolises = emptyMap()
+        )
+        assertNull(unsafeChase)
+
+        // 3. Active Strong Knight (strength 2) connected by AI's road to a weaker enemy Basic Knight (strength 1) -> displaces!
+        val edge = board.vertices[knightV].edges.first()
+        val adjV = if (board.edges[edge].v1 == knightV) board.edges[edge].v2 else board.edges[edge].v1
+        val moveKnights = mapOf(
+            knightV to KnightPiece(owner = 1, strength = 2, isActive = true, builtTurn = 1, actedTurn = 1),
+            adjV to KnightPiece(owner = 0, strength = 1, isActive = false, builtTurn = 1, actedTurn = 1)
+        )
+        val moveAction = ExpansionAiEngine.chooseKnightMoveAction(
+            aiId = 1,
+            robberHex = board.desertHexId,
+            turnNumber = 4,
+            difficulty = AiDifficulty.HARD,
+            barbarianPosition = 2,
+            board = board,
+            buildings = buildings,
+            roads = mapOf(edge to 1),
+            knights = moveKnights,
+            players = listOf(
+                PlayerState(id = 0, name = "You", isHuman = true),
+                PlayerState(id = 1, name = "Freya", isHuman = false)
+            ),
+            longestRoadOwner = null,
+            largestArmyOwner = null,
+            metropolises = emptyMap(),
+            merchant = null
+        )
+        assertEquals(knightV to adjV, moveAction)
+    }
+
+    @Test
+    fun localAiOverhaul_alchemistOptimizerAvoidsSevenWhenOverLimitAndPicksBestRoll() {
+        val board = BoardGenerator.generateBoard(BoardMode.CLASSIC.toConfig(), ExpansionMode.CITIES_AND_KNIGHTS)
+        val hexEight = board.hexes.first { it.number == 8 }
+        val aiCityV = hexEight.vertices.first()
+        val buildings = mapOf(aiCityV to Building(owner = 1, type = BuildingType.CITY))
+        val ai = PlayerState(
+            id = 1,
+            name = "Freya",
+            isHuman = false,
+            res = mapOf(
+                ResourceType.BRICK to 3,
+                ResourceType.LUMBER to 3,
+                ResourceType.WOOL to 2,
+                ResourceType.GRAIN to 1,
+                ResourceType.ORE to 1
+            ), // 10 cards (> 7 safe limit!)
+            cityImprovements = mapOf(CityImprovementTrack.SCIENCE to 2)
+        )
+        val human = PlayerState(id = 0, name = "You", isHuman = true)
+
+        val chosen = ExpansionAiEngine.chooseAlchemistDice(
+            aiId = 1,
+            difficulty = AiDifficulty.MASTER,
+            robberHex = board.desertHexId,
+            vpTarget = 13,
+            board = board,
+            buildings = buildings,
+            cityWalls = emptySet(),
+            players = listOf(human, ai),
+            longestRoadOwner = null,
+            largestArmyOwner = null,
+            metropolises = emptyMap(),
+            merchant = null
+        )
+        assertNotNull(chosen)
+        val (d1, d2) = chosen!!
+        assertTrue("Alchemist must not roll 7 when AI is over safe hand limit", d1 + d2 != 7)
+        assertTrue("Expected Alchemist to trigger one of AI's producing city hexes", d1 + d2 in board.vertices[aiCityV].hexes.mapNotNull { board.hexes[it].number })
+        // With Science Lv 2, red die d2 <= 3 triggers a Science Progress Card draw
+        assertTrue("Expected red die d2 <= 3 to maximize Progress Card draw chance, got d2=$d2", d2 <= 3)
+    }
+
+    @Test
+    fun localAiOverhaul_progressCardImpactRankingAndBoardAwareReturn() {
+        val board = BoardGenerator.generateBoard(BoardMode.CLASSIC.toConfig(), ExpansionMode.CITIES_AND_KNIGHTS)
+        val cityV = board.hexes.first { it.isVisibleLand }.vertices.first()
+        val buildings = mapOf(cityV to Building(owner = 1, type = BuildingType.CITY))
+        val players = listOf(
+            PlayerState(id = 0, name = "You", isHuman = true),
+            PlayerState(
+                id = 1,
+                name = "Freya",
+                isHuman = false,
+                progressCards = listOf(
+                    ProgressCardType.ENGINEER,       // Dead card because cityV is ALREADY walled!
+                    ProgressCardType.DIPLOMAT,
+                    ProgressCardType.MERCHANT,       // Grants +1 VP immediately!
+                    ProgressCardType.RESOURCE_MONOPOLY,
+                    ProgressCardType.BISHOP
+                )
+            )
+        )
+
+        // 1. Impact ranking should pick MERCHANT (+1 VP) over weaker cards in hand
+        val played = ExpansionAiEngine.chooseProgressCardToPlay(
+            ai = players[1],
+            difficulty = AiDifficulty.MASTER,
+            board = board,
+            buildings = buildings,
+            roads = emptyMap(),
+            ships = emptyMap(),
+            knights = emptyMap(),
+            cityWalls = setOf(cityV),
+            players = players,
+            metropolises = emptyMap(),
+            merchant = null,
+            longestRoadOwner = null,
+            largestArmyOwner = null
+        )
+        assertEquals(ProgressCardType.MERCHANT, played)
+
+        // 2. Board-aware 4-card hand-limit return should discard dead ENGINEER (idx 0) since all cities are already walled
+        val returnIdx = ExpansionAiEngine.chooseProgressCardToReturn(
+            ai = players[1],
+            board = board,
+            buildings = buildings,
+            roads = emptyMap(),
+            ships = emptyMap(),
+            knights = emptyMap(),
+            cityWalls = setOf(cityV),
+            players = players,
+            metropolises = emptyMap(),
+            merchant = null
+        )
+        assertEquals(0, returnIdx)
+        assertEquals(ProgressCardType.ENGINEER, players[1].progressCards[returnIdx])
+    }
+
+    @Test
+    fun localAiOverhaul_ckRound2SetupPrioritizesCommodityProducingCitySpot() {
+        val board = BoardGenerator.generateBoard(BoardMode.CLASSIC.toConfig(), ExpansionMode.CITIES_AND_KNIGHTS)
+        // Pick two interior vertices with identical or comparable pips, comparing a vertex touching
+        // multiple commodity hexes (Forest/Pasture/Mountains) vs one touching only Hills/Fields/Desert.
+        val validVerts = board.vertices.map { it.id }
+        val commodityHeavyV = validVerts.maxByOrNull { vid ->
+            board.vertices[vid].hexes.count { board.hexes[it].terrain.commodity != null } * 10 +
+                board.vertices[vid].hexes.sumOf { com.example.model.PIPS[board.hexes[it].number] ?: 0 }
+        }!!
+        val nonCommodityV = validVerts.first { vid ->
+            board.vertices[vid].hexes.none { board.hexes[it].terrain.commodity != null }
+        }
+
+        val picked = AiStrategyEngine.chooseSettlementVertex(
+            aiId = 1,
+            validVertices = listOf(nonCommodityV, commodityHeavyV),
+            isSetup = true,
+            difficulty = AiDifficulty.MASTER,
+            board = board,
+            buildings = emptyMap(),
+            roads = emptyMap(),
+            isRound2 = true,
+            isCitiesAndKnights = true,
+            rng = Random(7)
+        )
+        assertEquals(commodityHeavyV, picked)
     }
 }
 

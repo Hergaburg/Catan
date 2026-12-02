@@ -158,6 +158,7 @@ fun HexBoardCanvas(
     rolledHighlight: RolledHexHighlight? = null,
     highlightedRoadEdges: Set<Int> = emptySet(),
     highlightedArmyOwner: Int? = null,
+    highlightedKnightVertex: Int? = null,
     zoomScale: Float = 1f,
     panOffset: Offset = Offset.Zero,
     shakeOffsetPx: Offset = Offset.Zero,
@@ -500,6 +501,7 @@ fun HexBoardCanvas(
                 rolledHighlight = rolledHighlight,
                 highlightedRoadEdges = highlightedRoadEdges,
                 highlightedArmyOwner = highlightedArmyOwner,
+                highlightedKnightVertex = highlightedKnightVertex,
                 zoomScale = zoomScale,
                 panOffset = panOffset,
                 shakeOffsetPx = shakeOffsetPx,
@@ -629,6 +631,7 @@ private fun DynamicBoardOverlayLayer(
     rolledHighlight: RolledHexHighlight?,
     highlightedRoadEdges: Set<Int>,
     highlightedArmyOwner: Int?,
+    highlightedKnightVertex: Int?,
     zoomScale: Float,
     panOffset: Offset,
     shakeOffsetPx: Offset,
@@ -639,7 +642,8 @@ private fun DynamicBoardOverlayLayer(
     val needsPulse = uiMode != UiMode.IDLE ||
         rolledHighlight != null ||
         highlightedRoadEdges.isNotEmpty() ||
-        highlightedArmyOwner != null
+        highlightedArmyOwner != null ||
+        highlightedKnightVertex != null
     val pulseState: State<Float>? = if (needsPulse) rememberBoardPulseState() else null
 
     // Native 60/120 FPS vsynced Robber flight Animatable (read in Draw phase only — zero recomposition)
@@ -906,6 +910,28 @@ private fun DynamicBoardOverlayLayer(
 
             knights.forEach { (vid, knight) ->
                 val v = board.vertices.getOrNull(vid) ?: return@forEach
+                if (vid == highlightedKnightVertex) {
+                    val beaconPulse = pulseProgress
+                    val outerRadius = 22f + beaconPulse * 11f
+                    val innerRadius = 17f + beaconPulse * 2.5f
+                    drawCircle(
+                        color = Color(0xFFFBBF24).copy(alpha = 0.24f - beaconPulse * 0.14f),
+                        radius = outerRadius + 5f,
+                        center = Offset(v.x, v.y)
+                    )
+                    drawCircle(
+                        color = Color(0xFFFDE68A).copy(alpha = 0.92f - beaconPulse * 0.35f),
+                        radius = outerRadius,
+                        center = Offset(v.x, v.y),
+                        style = Stroke(width = 3.2f)
+                    )
+                    drawCircle(
+                        color = Color(0xFF38BDF8).copy(alpha = 0.88f),
+                        radius = innerRadius,
+                        center = Offset(v.x, v.y),
+                        style = Stroke(width = 2.4f)
+                    )
+                }
                 val kAnim = activeAnimForVertex(vid, BoardPieceAnimKind.KNIGHT_DROP, BoardPieceAnimKind.KNIGHT_FLIP)
                 val kPal = players.paletteFor(knight.owner)
                 if (kAnim != null && kAnim.first.kind == BoardPieceAnimKind.KNIGHT_FLIP) {
@@ -1309,22 +1335,22 @@ private fun DrawScope.drawAncientCartographyAndRealmBorder(
     )
 
     // Outer hammered copper nautical border & stepped corner brackets
-    val pad = 16f
+    val pad = 5f
     val leftX = board.minX + pad
     val topY = board.minY + pad
     val rightX = board.maxX - pad
     val botY = board.maxY - pad
     drawRect(
-        color = copperTrim.copy(alpha = 0.38f),
+        color = copperTrim.copy(alpha = 0.36f),
         topLeft = Offset(leftX, topY),
         size = Size((rightX - leftX).coerceAtLeast(10f), (botY - topY).coerceAtLeast(10f)),
-        style = Stroke(width = 1.6f)
+        style = Stroke(width = 1.5f)
     )
     drawRect(
-        color = copperBright.copy(alpha = 0.24f),
-        topLeft = Offset(leftX + 6f, topY + 6f),
-        size = Size((rightX - leftX - 12f).coerceAtLeast(10f), (botY - topY - 12f).coerceAtLeast(10f)),
-        style = Stroke(width = 0.9f)
+        color = copperBright.copy(alpha = 0.22f),
+        topLeft = Offset(leftX + 4f, topY + 4f),
+        size = Size((rightX - leftX - 8f).coerceAtLeast(10f), (botY - topY - 8f).coerceAtLeast(10f)),
+        style = Stroke(width = 0.8f)
     )
     val corners = listOf(
         Triple(leftX, topY, 1f to 1f),
@@ -1335,17 +1361,17 @@ private fun DrawScope.drawAncientCartographyAndRealmBorder(
     corners.forEach { (cx0, cy0, dir) ->
         val (dx, dy) = dir
         val bracket = Path().apply {
-            moveTo(cx0, cy0 + dy * 28f)
+            moveTo(cx0, cy0 + dy * 20f)
             lineTo(cx0, cy0)
-            lineTo(cx0 + dx * 28f, cy0)
-            moveTo(cx0 + dx * 6f, cy0 + dy * 18f)
-            lineTo(cx0 + dx * 6f, cy0 + dy * 6f)
-            lineTo(cx0 + dx * 18f, cy0 + dy * 6f)
+            lineTo(cx0 + dx * 20f, cy0)
+            moveTo(cx0 + dx * 4f, cy0 + dy * 13f)
+            lineTo(cx0 + dx * 4f, cy0 + dy * 4f)
+            lineTo(cx0 + dx * 13f, cy0 + dy * 4f)
         }
         drawPath(
             path = bracket,
-            color = copperBright.copy(alpha = 0.65f),
-            style = Stroke(width = 2.2f, cap = StrokeCap.Square)
+            color = copperBright.copy(alpha = 0.62f),
+            style = Stroke(width = 2.0f, cap = StrokeCap.Square)
         )
     }
 

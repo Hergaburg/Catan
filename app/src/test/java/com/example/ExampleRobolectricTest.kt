@@ -2,15 +2,16 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
-import com.example.domain.GeminiRobberDecision
-import com.example.domain.GeminiTacticalAdvisor
+import com.example.domain.AiStrategyEngine
+import com.example.domain.BoardGenerator
+import com.example.domain.CatanRulesEngine
+import com.example.domain.RivalPersonaAiEngine
+import com.example.model.AiDifficulty
+import com.example.model.BoardMode
 import com.example.model.PlayerState
 import com.example.model.ResourceType
 import com.example.model.RivalTradeDecision
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
-import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,73 +30,64 @@ class ExampleRobolectricTest {
     }
 
     @Test
-    fun `gemini setup json parser accepts legal candidate and rejects out of bounds`() {
-        val valid = GeminiTacticalAdvisor.parseSetupDecisionJson(
-            jsonStr = """{"vertexId": 14, "preferShip": true}""",
-            validCandidates = setOf(5, 14, 22)
+    fun `local deterministic ai picks legal setup vertex and robber target offline`() {
+        val board = BoardGenerator.generateBoard(BoardMode.BALANCED.toConfig())
+        val validVertices = CatanRulesEngine.getValidSettlementVertices(
+            pid = 1,
+            isSetup = true,
+            board = board,
+            buildings = emptyMap(),
+            roads = emptyMap()
         )
-        assertNotNull(valid)
-        assertEquals(14, valid?.vertexId)
-        assertTrue(valid?.preferShip == true)
+        assertTrue(validVertices.isNotEmpty())
 
-        val invalid = GeminiTacticalAdvisor.parseSetupDecisionJson(
-            jsonStr = """{"vertexId": 99, "preferShip": false}""",
-            validCandidates = setOf(5, 14, 22)
+        val pickedVertex = AiStrategyEngine.chooseSettlementVertex(
+            aiId = 1,
+            validVertices = validVertices,
+            isSetup = true,
+            difficulty = AiDifficulty.HARD,
+            board = board,
+            buildings = emptyMap(),
+            roads = emptyMap()
         )
-        assertNull(invalid)
+        assertTrue(pickedVertex in validVertices)
+
+        val players = listOf(
+            PlayerState(id = 0, name = "You", isHuman = true),
+            PlayerState(id = 1, name = "Astrid", isHuman = false)
+        )
+        val robberHex = AiStrategyEngine.chooseRobberHex(
+            aiId = 1,
+            robberHex = board.desertHexId,
+            vpTarget = 10,
+            difficulty = AiDifficulty.HARD,
+            board = board,
+            buildings = emptyMap(),
+            players = players,
+            longestRoadOwner = null,
+            largestArmyOwner = null
+        )
+        assertTrue(robberHex != board.desertHexId)
+        assertTrue(board.hexes.any { it.id == robberHex })
     }
 
     @Test
-    fun `gemini robber json parser handles victim and minus one cleanly`() {
-        val withVictim = GeminiTacticalAdvisor.parseRobberDecisionJson(
-            jsonStr = """{"movePirate": false, "hexId": 7, "victimId": 2}"""
-        ) { hexId, movePirate, victimId ->
-            if (hexId == 7) GeminiRobberDecision(movePirate, hexId, victimId) else null
-        }
-        assertNotNull(withVictim)
-        assertFalse(withVictim?.movePirate == true)
-        assertEquals(7, withVictim?.hexId)
-        assertEquals(2, withVictim?.victimId)
-
-        val noVictim = GeminiTacticalAdvisor.parseRobberDecisionJson(
-            jsonStr = """{"movePirate": true, "hexId": 12, "victimId": -1}"""
-        ) { hexId, movePirate, victimId ->
-            if (hexId == 12) GeminiRobberDecision(movePirate, hexId, victimId) else null
-        }
-        assertNotNull(noVictim)
-        assertTrue(noVictim?.movePirate == true)
-        assertNull(noVictim?.victimId)
-    }
-
-    @Test
-    fun `gemini trade batch parser enforces affordability on accept and counter`() {
+    fun `local deterministic table trade engine enforces rival resource availability`() {
         val human = PlayerState(
             id = 0,
             name = "You",
             isHuman = true,
             res = mapOf(
                 ResourceType.BRICK to 2,
-                ResourceType.LUMBER to 0,
+                ResourceType.LUMBER to 1,
                 ResourceType.WOOL to 1,
                 ResourceType.GRAIN to 0,
                 ResourceType.ORE to 0
             )
         )
-        val rivalCanAccept = PlayerState(
+        val rivalWithoutOre = PlayerState(
             id = 1,
             name = "Astrid",
-            isHuman = false,
-            res = mapOf(
-                ResourceType.BRICK to 0,
-                ResourceType.LUMBER to 0,
-                ResourceType.WOOL to 0,
-                ResourceType.GRAIN to 0,
-                ResourceType.ORE to 2
-            )
-        )
-        val rivalCannotAccept = PlayerState(
-            id = 2,
-            name = "Bjorn",
             isHuman = false,
             res = mapOf(
                 ResourceType.BRICK to 0,
@@ -105,66 +97,18 @@ class ExampleRobolectricTest {
                 ResourceType.ORE to 0
             )
         )
-
-        val json = """
-            {
-              "decisions": [
-                {"rivalId": 1, "decision": "ACCEPT", "askFromHuman": "NONE", "giveToHuman": "NONE"},
-                {"rivalId": 2, "decision": "ACCEPT", "askFromHuman": "NONE", "giveToHuman": "NONE"}
-              ]
-            }
-        """.trimIndent()
-
-        val parsed = GeminiTacticalAdvisor.parseTradeBatchJson(
-            jsonStr = json,
-            human = human,
-            aiRivals = listOf(rivalCanAccept, rivalCannotAccept),
+        val round = RivalPersonaAiEngine.negotiateTableTradeWithAllAi(
             playerGives = mapOf(ResourceType.BRICK to 1),
-            playerRequests = mapOf(ResourceType.ORE to 1)
+            playerRequests = mapOf(ResourceType.ORE to 1),
+            vpTarget = 10,
+            players = listOf(human, rivalWithoutOre),
+            buildings = emptyMap(),
+            longestRoadOwner = null,
+            largestArmyOwner = null,
+            difficulty = AiDifficulty.MEDIUM
         )
-        assertNotNull(parsed)
-        assertEquals(RivalTradeDecision.ACCEPT, parsed?.get(1)?.decision)
-        // Rival 2 has no ORE, so illegal ACCEPT must be downgraded to REJECT
-        assertEquals(RivalTradeDecision.REJECT, parsed?.get(2)?.decision)
-
-        // Valid 1:1 counter vs unaffordable counter
-        val counterJson = """
-            {
-              "decisions": [
-                {"rivalId": 2, "decision": "COUNTER", "askFromHuman": "WOOL", "giveToHuman": "LUMBER"},
-                {"rivalId": 1, "decision": "COUNTER", "askFromHuman": "GRAIN", "giveToHuman": "ORE"}
-              ]
-            }
-        """.trimIndent()
-        val parsedCounter = GeminiTacticalAdvisor.parseTradeBatchJson(
-            jsonStr = counterJson,
-            human = human,
-            aiRivals = listOf(rivalCanAccept, rivalCannotAccept),
-            playerGives = mapOf(ResourceType.BRICK to 1),
-            playerRequests = mapOf(ResourceType.ORE to 1)
-        )
-        assertEquals(RivalTradeDecision.COUNTER, parsedCounter?.get(2)?.decision)
-        assertEquals(mapOf(ResourceType.WOOL to 1), parsedCounter?.get(2)?.counterPlayerGives)
-        assertEquals(mapOf(ResourceType.LUMBER to 1), parsedCounter?.get(2)?.counterPlayerReceives)
-        // Human has 0 GRAIN so Rival 1's counter must be coerced to REJECT
-        assertEquals(RivalTradeDecision.REJECT, parsedCounter?.get(1)?.decision)
-    }
-
-    @Test
-    fun `gemini turn action parser validates action codes and resources`() {
-        val valid = GeminiTacticalAdvisor.parseTurnActionJson(
-            jsonStr = """{"actionCode": "PLAY_YOP", "resource1": "ORE", "resource2": "GRAIN"}""",
-            validCodes = setOf("PLAY_YOP", "HOLD_DEV")
-        )
-        assertNotNull(valid)
-        assertEquals("PLAY_YOP", valid?.actionCode)
-        assertEquals(ResourceType.ORE, valid?.resource1)
-        assertEquals(ResourceType.GRAIN, valid?.resource2)
-
-        val invalid = GeminiTacticalAdvisor.parseTurnActionJson(
-            jsonStr = """{"actionCode": "CHEAT_WIN", "resource1": "NONE", "resource2": "NONE"}""",
-            validCodes = setOf("CITY", "SETTLEMENT", "HOLD")
-        )
-        assertNull(invalid)
+        assertEquals(1, round.responses.size)
+        // Rival 1 holds zero ORE, so they cannot ACCEPT an offer asking for ORE
+        assertTrue(round.responses.first().decision != RivalTradeDecision.ACCEPT)
     }
 }

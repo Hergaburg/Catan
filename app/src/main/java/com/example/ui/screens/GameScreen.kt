@@ -74,7 +74,6 @@ import com.example.model.BUILD_COST_SHIP
 import com.example.model.CommodityType
 import com.example.model.DevCardType
 import com.example.model.GamePhase
-import com.example.model.GeminiAiStatus
 import com.example.model.PlayMode
 import com.example.model.PlayerState
 import com.example.model.ProgressCardType
@@ -228,6 +227,7 @@ fun GameScreen(
                     rolledHighlight = state.rolledHighlight,
                     highlightedRoadEdges = state.highlightedRoadEdges,
                     highlightedArmyOwner = state.highlightedArmyOwner,
+                    highlightedKnightVertex = state.highlightedKnightVertex,
                     zoomScale = zoomScale,
                     panOffset = panOffset,
                     shakeOffsetPx = Offset.Zero,
@@ -445,6 +445,82 @@ fun GameScreen(
                                     color = Color.White,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Black
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    val locatedVid = state.highlightedKnightVertex
+                    val locatedKnight = if (locatedVid != null && state.activeModal == null) state.knights[locatedVid] else null
+                    if (locatedVid != null && locatedKnight != null) {
+                        Row(
+                            modifier = Modifier
+                                .align(Alignment.TopCenter)
+                                .padding(top = 8.dp, start = 12.dp, end = 12.dp)
+                                .clip(AncientShapes.Panel)
+                                .background(ObsidianMattePanel.copy(alpha = 0.96f))
+                                .border(1.5.dp, Color(0xFF38BDF8), AncientShapes.Panel)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AncientGlyphIcon(
+                                glyph = AncientGlyph.COMPASS,
+                                tint = Color(0xFF38BDF8),
+                                size = 14.dp,
+                                contentDescription = null
+                            )
+                            Text(
+                                text = stringResource(
+                                    R.string.knights_locating_banner,
+                                    locatedKnight.tierName,
+                                    locatedKnight.strength
+                                ),
+                                color = Color(0xFFE0F2FE),
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .widthIn(min = 48.dp)
+                                    .clip(AncientShapes.Small)
+                                    .background(ObsidianMatteSelected)
+                                    .border(1.dp, BronzeGoldTrim, AncientShapes.Small)
+                                    .clickable {
+                                        viewModel.openModal(ActiveModal.KnightActions(focusedVertexId = locatedVid))
+                                    }
+                                    .testTag("locate_knight_reopen_button")
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.knights_open_command),
+                                    color = Amber200,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .widthIn(min = 48.dp)
+                                    .clip(AncientShapes.Small)
+                                    .background(ObsidianMatteRaised)
+                                    .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
+                                    .clickable { viewModel.clearKnightHighlight() }
+                                    .testTag("locate_knight_dismiss_button")
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.knights_done_locating),
+                                    color = Slate200,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
                         }
@@ -792,8 +868,8 @@ private fun TopGameHud(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+                .padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             // Top Utility Strip
             Row(
@@ -811,7 +887,7 @@ private fun TopGameHud(
                             .clip(AncientShapes.Small)
                             .background(ObsidianMatteSelected)
                             .border(1.dp, BronzeHairline, AncientShapes.Small)
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = turnBadgeText,
@@ -840,21 +916,6 @@ private fun TopGameHud(
                         onClick = { viewModel.toggleAiSpeed() },
                         tag = "btn_speed"
                     )
-                    val hasAiRivals = state.players.any { !it.isHuman }
-                    if (hasAiRivals && (state.geminiAiEnabled || state.geminiAiStatus is GeminiAiStatus.Error)) {
-                        val (aiText, aiColor) = when (state.geminiAiStatus) {
-                            GeminiAiStatus.Ready -> "AI" to Emerald400
-                            is GeminiAiStatus.Thinking -> "AI..." to Amber300
-                            is GeminiAiStatus.Error -> "AI Err" to Rose400
-                            GeminiAiStatus.Disabled -> "AI Off" to Slate400
-                        }
-                        HudSlabButton(
-                            text = aiText,
-                            textColor = aiColor,
-                            onClick = { viewModel.openModal(ActiveModal.Menu) },
-                            tag = "btn_gemini_status"
-                        )
-                    }
                     if (state.playMode == PlayMode.SOLO && state.aiTradeOffersMuted) {
                         HudSlabButton(
                             text = "Offers: Off",
@@ -939,8 +1000,8 @@ private fun TopGameHud(
                             )
                             .clickable { viewModel.openModal(ActiveModal.VictoryPoints) }
                             .testTag("hud_player_card_${p.id}")
-                            .padding(horizontal = 6.dp, vertical = 4.dp),
-                        verticalArrangement = Arrangement.spacedBy(1.5.dp)
+                            .padding(horizontal = 5.dp, vertical = 2.5.dp),
+                        verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1002,17 +1063,46 @@ private fun TopGameHud(
                                     size = 9.5.dp
                                 )
                                 val cardDeckCount = if (state.board.expansionMode.hasCitiesAndKnights) {
-                                    p.progressCards.size
+                                    p.ordinaryProgressCards.size
                                 } else {
                                     p.dev.size + p.newDev.size
                                 }
                                 Text(
                                     text = "$cardDeckCount",
-                                    color = Slate400,
+                                    color = if (state.board.expansionMode.hasCitiesAndKnights &&
+                                        cardDeckCount > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
+                                    ) Amber300 else Slate400,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1
                                 )
+                                val faceUpVpCount = p.allVpProgressCards.size
+                                if (state.board.expansionMode.hasCitiesAndKnights && faceUpVpCount > 0) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(AncientShapes.Micro)
+                                            .background(ObsidianMatteDeep)
+                                            .border(0.7.dp, Amber400.copy(alpha = 0.8f), AncientShapes.Micro)
+                                            .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                                            .testTag("hud_faceup_vp_badge_${p.id}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        AncientGlyphIcon(
+                                            glyph = AncientGlyph.TROPHY,
+                                            tint = Amber300,
+                                            size = 8.5.dp,
+                                            contentDescription = "Face-up Victory Point Progress Cards"
+                                        )
+                                        Text(
+                                            text = "+$faceUpVpCount",
+                                            color = Amber200,
+                                            fontSize = 8.5.sp,
+                                            fontWeight = FontWeight.Black,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1101,7 +1191,7 @@ private fun TopGameHud(
                         .clip(AncientShapes.Small)
                         .background(if (danger) Rose950.copy(alpha = 0.72f) else ObsidianMattePanel)
                         .border(1.dp, if (danger) Rose400 else BronzeHairlineDim, AncientShapes.Small)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
                         .testTag("barbarian_track_hud"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
@@ -1168,7 +1258,7 @@ private fun TopGameHud(
                     .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
                     .clickable { viewModel.openModal(ActiveModal.Log) }
                     .testTag("hud_event_ticker")
-                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -1212,13 +1302,13 @@ private fun HudSlabButton(
 ) {
     Row(
         modifier = Modifier
-            .heightIn(min = 28.dp)
+            .heightIn(min = 25.dp)
             .clip(AncientShapes.Small)
             .background(ObsidianMatteRaised)
             .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
             .clickable(onClick = onClick)
             .testTag(tag)
-            .padding(horizontal = 7.dp, vertical = 5.dp),
+            .padding(horizontal = 6.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -1285,10 +1375,10 @@ private fun BottomPlayerDock(
     val canSailShip = isSeafarers && canAct && !state.shipMovedThisTurn &&
             ExpansionRulesEngine.getMovableShipEdges(localPid, state.turnNumber, state.board, state.buildings, state.ships, state.pirateHex).isNotEmpty()
 
-    val canRecruitKnight = isCK && canAct &&
-            ExpansionRulesEngine.canRecruitBasicKnight(localPid, state.knights) &&
-            CatanRulesEngine.canAfford(p, BUILD_COST_KNIGHT) &&
-            ExpansionRulesEngine.getValidKnightPlacementVertices(localPid, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
+    val myKnightsCount = if (isCK) state.knights.values.count { it.owner == localPid } else 0
+    val canOpenKnights = isCK && myTurn && state.uiMode !in blockingModes && state.freeRoadsLeft == 0
+    val hasSmithUpgradePending = isCK && canAct && state.smithUpgradesLeft > 0 &&
+            state.knights.values.any { it.owner == localPid && it.strength < 3 }
 
     val canCityWall = isCK && canAct &&
             (state.engineerFreeWallActive || CatanRulesEngine.canAfford(p, BUILD_COST_CITY_WALL)) &&
@@ -1318,14 +1408,14 @@ private fun BottomPlayerDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 3.5.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
                 modifier = Modifier
                     .widthIn(max = 640.dp)
                     .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = Arrangement.spacedBy(3.5.dp)
             ) {
                 // 1. Hand Summary Strip
                 Row(
@@ -1418,7 +1508,7 @@ private fun BottomPlayerDock(
                                 .border(1.dp, BronzeHairline, AncientShapes.Small)
                                 .clickable { viewModel.openModal(ActiveModal.Details) }
                                 .testTag("btn_inventory_details")
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = "Details",
@@ -1558,14 +1648,16 @@ private fun BottomPlayerDock(
                     )
 
                     if (isCK) {
+                        val ordinaryCount = p.ordinaryProgressCards.size
+                        val overHandLimit = ordinaryCount > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
                         DockActionButton(
                             glyph = AncientGlyph.SCROLL,
-                            label = "Cards (${p.progressCards.size})",
+                            label = stringResource(R.string.progress_cards_dock_label, ordinaryCount),
                             enabled = canOpenDev,
-                            highlighted = false,
-                            bgColor = Violet900,
-                            borderColor = Violet400.copy(alpha = 0.55f),
-                            glyphTint = Violet400,
+                            highlighted = overHandLimit,
+                            bgColor = if (overHandLimit) ObsidianMatteSelected else Violet900,
+                            borderColor = if (overHandLimit) Amber400 else Violet400.copy(alpha = 0.55f),
+                            glyphTint = if (overHandLimit) Amber300 else Violet400,
                             onClick = { viewModel.openModal(ActiveModal.ProgressCards) },
                             tag = "act_progress_cards_button",
                             modifier = Modifier.weight(1.25f)
@@ -1629,15 +1721,24 @@ private fun BottomPlayerDock(
                                     modifier = Modifier.weight(1.1f)
                                 )
                             }
+                            val knightModeActive = state.uiMode == UiMode.PLACE_KNIGHT || state.uiMode == UiMode.MOVE_KNIGHT_DEST
                             DockActionButton(
                                 glyph = AncientGlyph.HELMET,
-                                label = "Knight",
-                                enabled = canRecruitKnight,
-                                highlighted = state.uiMode == UiMode.PLACE_KNIGHT,
+                                label = if (myKnightsCount > 0) "Knights ($myKnightsCount)" else "Knight",
+                                enabled = canOpenKnights,
+                                highlighted = knightModeActive || hasSmithUpgradePending,
+                                bgColor = if (myKnightsCount > 0) ObsidianMatteSelected else ObsidianMatteRaised,
+                                borderColor = if (knightModeActive || hasSmithUpgradePending) Color(0xFF60A5FA) else BronzeHairline,
                                 glyphTint = Color(0xFF60A5FA),
-                                onClick = { viewModel.toggleBuildMode(UiMode.PLACE_KNIGHT) },
+                                onClick = {
+                                    if (knightModeActive) {
+                                        viewModel.cancelBuildMode()
+                                    } else {
+                                        viewModel.openModal(ActiveModal.KnightActions(focusedVertexId = null))
+                                    }
+                                },
                                 tag = "act_knight_button",
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1.15f)
                             )
                             DockActionButton(
                                 glyph = AncientGlyph.CITY_WALL,
@@ -1691,7 +1792,7 @@ private fun DockActionButton(
 
     Row(
         modifier = modifier
-            .height(40.dp)
+            .height(37.dp)
             .alpha(if (enabled) 1f else 0.42f)
             .clip(AncientShapes.Button)
             .background(finalBg)

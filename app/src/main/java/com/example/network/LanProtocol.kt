@@ -159,7 +159,8 @@ object LanProtocol {
             if (p.id == recipientSeatId || isGameOver) {
                 p
             } else {
-                // Keep exact card counts while masking secret VP/Dev/Progress card identities
+                // Keep exact card counts while masking secret VP/Dev/Progress card identities;
+                // revealedVpProgressCards remain face-up and visible to all players.
                 p.copy(
                     dev = List(p.dev.size) { DevCardType.KNIGHT },
                     newDev = List(p.newDev.size) { DevCardType.KNIGHT },
@@ -177,6 +178,11 @@ object LanProtocol {
                 ActiveModal.GoldPicker(state.pendingHumanGoldPicks[recipientSeatId] ?: 1, "Gold Field Harvest")
             state.pendingHumanPillage.containsKey(recipientSeatId) ->
                 ActiveModal.BarbarianPillage(state.pendingHumanPillage[recipientSeatId] ?: emptyList())
+            state.pendingProgressCardDiscards.containsKey(recipientSeatId) ->
+                ActiveModal.ProgressCardOverflow(
+                    newlyDrawnCard = state.pendingProgressCardDiscards[recipientSeatId],
+                    isEndTurnCheck = false
+                )
             state.activeHumanTradeOffer != null &&
                 state.activeHumanTradeOffer.responses[recipientSeatId] == HumanTradeDecision.PENDING ->
                 ActiveModal.HumanTradeResponse(state.activeHumanTradeOffer, recipientSeatId)

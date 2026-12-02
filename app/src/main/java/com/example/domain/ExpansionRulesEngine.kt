@@ -237,6 +237,23 @@ object ExpansionRulesEngine {
     // CITIES & KNIGHTS: PROGRESS DECKS, EVENT DIE, COMMODITIES & BARBARIANS
     // =========================================================================
 
+    const val MAX_ORDINARY_PROGRESS_CARDS = 4
+
+    /**
+     * Returns an ordinary Progress Card face down to the bottom of its matching colored deck.
+     * Decks draw from [List.lastIndex] (top of deck), so index 0 is the bottom of the deck.
+     */
+    fun returnProgressCardToDeckBottom(
+        decks: Map<ProgressCardDeck, List<ProgressCardType>>,
+        card: ProgressCardType
+    ): Map<ProgressCardDeck, List<ProgressCardType>> {
+        val updated = decks.toMutableMap()
+        val existing = updated[card.deck]?.toMutableList() ?: mutableListOf()
+        existing.add(0, card)
+        updated[card.deck] = existing
+        return updated
+    }
+
     fun createProgressDecks(random: Random = Random.Default): Map<ProgressCardDeck, List<ProgressCardType>> {
         val trade = buildList {
             repeat(2) { add(ProgressCardType.COMMERCIAL_HARBOR) }
@@ -614,8 +631,8 @@ object ExpansionRulesEngine {
         if (p != null) {
             vp += p.defenderVp
             vp += p.foreignIslandVp
-            // Constitution & Printer are public Victory Point Progress Cards in C&K
-            vp += p.progressCards.count { it.isVictoryPoint }
+            // Constitution & Printer are revealed face up immediately in C&K and grant +1 VP each
+            vp += p.revealedVpProgressCards.size + p.progressCards.count { it.isVictoryPoint }
         }
         return vp
     }

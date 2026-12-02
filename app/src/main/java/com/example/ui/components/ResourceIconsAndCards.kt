@@ -450,7 +450,7 @@ fun ResourceHandCard(
                 )
                 .clickable(onClick = onClick)
                 .testTag("res_card_${resource.name.lowercase()}")
-                .padding(vertical = 6.dp, horizontal = 4.dp),
+                .padding(vertical = 4.dp, horizontal = 3.dp),
             contentAlignment = Alignment.Center
         ) {
             if (tradeRate < 4) {
@@ -460,13 +460,14 @@ fun ResourceHandCard(
                         .clip(AncientShapes.Micro)
                         .background(ObsidianMatteDeep)
                         .border(0.8.dp, BronzeHairlineBright, AncientShapes.Micro)
-                        .padding(horizontal = 3.dp, vertical = 1.dp)
+                        .padding(horizontal = 3.dp, vertical = 0.5.dp)
                 ) {
                     Text(
                         text = "$tradeRate:1",
                         color = Amber300,
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.Black
+                        fontSize = 7.5.sp,
+                        fontWeight = FontWeight.Black,
+                        lineHeight = 9.sp
                     )
                 }
             }
@@ -483,8 +484,9 @@ fun ResourceHandCard(
                     Text(
                         text = "+$harvestGlowCount",
                         color = Slate950,
-                        fontSize = 8.sp,
-                        fontWeight = FontWeight.Black
+                        fontSize = 7.5.sp,
+                        fontWeight = FontWeight.Black,
+                        lineHeight = 9.sp
                     )
                 }
             }
@@ -493,21 +495,22 @@ fun ResourceHandCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                Spacer(modifier = Modifier.height(2.dp))
-                ResourceEmblem(resource = resource, size = 25.dp)
+                ResourceEmblem(resource = resource, size = 21.dp)
                 Text(
                     text = resource.displayName.uppercase(),
                     color = Amber200,
-                    fontSize = 8.5.sp,
+                    fontSize = 8.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.4.sp,
+                    letterSpacing = 0.3.sp,
+                    lineHeight = 10.sp,
                     maxLines = 1
                 )
                 Text(
                     text = count.toString(),
                     color = Color.White,
-                    fontSize = 15.sp,
-                    fontWeight = FontWeight.Black
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Black,
+                    lineHeight = 16.sp
                 )
             }
         }

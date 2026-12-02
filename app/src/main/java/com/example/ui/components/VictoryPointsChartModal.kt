@@ -135,7 +135,7 @@ fun VictoryPointsModalContent(
             val laVp = if (state.largestArmyOwner == p.id) 2 else 0
             val metroVp = state.metropolises.values.count { it.ownerId == p.id } * 2
             val merchantVp = if (state.merchant?.ownerId == p.id) 1 else 0
-            val progVp = p.progressCards.count { it.isVictoryPoint }
+            val progVp = p.allVpProgressCards.size
             val expBonus = p.defenderVp + p.foreignIslandVp + merchantVp + progVp
             val canSeeSecrets = p.id == state.localSeatId || revealAllSecrets
             val vpCards = if (canSeeSecrets) {

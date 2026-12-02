@@ -52,7 +52,6 @@ import com.example.model.CityImprovementTrack
 import com.example.model.CommodityType
 import com.example.model.DevCardType
 import com.example.model.GamePhase
-import com.example.model.GeminiAiStatus
 import com.example.model.HarborType
 import com.example.model.HumanTradeOffer
 import com.example.model.PlayerState
@@ -110,6 +109,7 @@ fun GameModalHost(
             modal !is ActiveModal.Monopoly &&
             modal !is ActiveModal.GoldPicker &&
             modal !is ActiveModal.BarbarianPillage &&
+            modal !is ActiveModal.ProgressCardOverflow &&
             modal !is ActiveModal.AlchemistDice &&
             modal !is ActiveModal.TradeMonopoly &&
             modal !is ActiveModal.ResourceMonopoly &&
@@ -138,6 +138,7 @@ fun GameModalHost(
         is ActiveModal.CityImprovements -> AncientGlyph.METROPOLIS
         is ActiveModal.KnightActions -> AncientGlyph.HELMET
         is ActiveModal.ProgressCards -> AncientGlyph.SCROLL
+        is ActiveModal.ProgressCardOverflow -> AncientGlyph.SCROLL
         is ActiveModal.AlchemistDice -> AncientGlyph.DICE
         is ActiveModal.TradeMonopoly -> AncientGlyph.GOLD_COIN
         is ActiveModal.ResourceMonopoly -> AncientGlyph.WHEAT_PLENTY
@@ -172,8 +173,9 @@ fun GameModalHost(
         }
         is ActiveModal.GoldPicker -> modal.reason
         is ActiveModal.CityImprovements -> "City Improvements & Metropolises"
-        is ActiveModal.KnightActions -> "Knight Orders"
+        is ActiveModal.KnightActions -> "Knights Command"
         is ActiveModal.ProgressCards -> "Progress Cards"
+        is ActiveModal.ProgressCardOverflow -> "Progress Card Limit (4 Max)"
         is ActiveModal.AlchemistDice -> "Alchemist — Set Dice"
         is ActiveModal.TradeMonopoly -> "Trade Monopoly"
         is ActiveModal.ResourceMonopoly -> "Resource Monopoly"
@@ -284,8 +286,14 @@ fun GameModalHost(
                         is ActiveModal.Victory -> VictoryModalContent(state, modal.winnerId, viewModel)
                         is ActiveModal.GoldPicker -> GoldPickerModalContent(modal.remainingPicks, modal.reason, viewModel)
                         is ActiveModal.CityImprovements -> CityImprovementFlipchartModalContent(state, modal.initialTrack, viewModel)
-                        is ActiveModal.KnightActions -> KnightActionsModalContent(state, modal.vertexId, viewModel)
+                        is ActiveModal.KnightActions -> KnightActionsModalContent(state, modal.focusedVertexId, viewModel)
                         is ActiveModal.ProgressCards -> ProgressCardsModalContent(state, viewModel)
+                        is ActiveModal.ProgressCardOverflow -> ProgressCardOverflowModalContent(
+                            state = state,
+                            newlyDrawnCard = modal.newlyDrawnCard,
+                            isEndTurnCheck = modal.isEndTurnCheck,
+                            viewModel = viewModel
+                        )
                         is ActiveModal.AlchemistDice -> AlchemistDiceModalContent(viewModel)
                         is ActiveModal.TradeMonopoly -> TradeMonopolyModalContent(viewModel)
                         is ActiveModal.ResourceMonopoly -> ResourceMonopolyModalContent(viewModel)
@@ -1111,7 +1119,7 @@ private fun TradeModalContent(
                         size = 15.dp
                     )
                     Text(
-                        text = "Evaluating table offer with Gemini Flash-Lite...",
+                        text = "Evaluating table offer...",
                         color = Amber200,
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.Bold
@@ -2881,48 +2889,6 @@ private fun MenuModalContent(
                 text = "AI rivals always keep trading with each other, and you can propose trades anytime on your turn.",
                 color = Slate400,
                 fontSize = 10.sp
-            )
-        }
-        run {
-            val geminiOn = state.geminiAiEnabled
-            val (statusText, statusColor) = when (val gStatus = state.geminiAiStatus) {
-                GeminiAiStatus.Disabled -> "OFF (Local Engine)" to Slate400
-                GeminiAiStatus.Ready -> "READY (${state.geminiCallCount} calls)" to Emerald400
-                is GeminiAiStatus.Thinking -> "THINKING (${gStatus.label})" to Amber300
-                is GeminiAiStatus.Error -> "ERROR: ${gStatus.message}" to Rose400
-            }
-            Button(
-                onClick = { viewModel.toggleGeminiAiEnabled() },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("menu_gemini_ai_toggle"),
-                shape = AncientShapes.Button,
-                border = BorderStroke(
-                    1.dp,
-                    when {
-                        state.geminiAiStatus is GeminiAiStatus.Error -> Rose400
-                        geminiOn -> Emerald400
-                        else -> BronzeHairlineDim
-                    }
-                ),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (geminiOn) ObsidianMatteSelected else ObsidianMatteDeep,
-                    contentColor = if (geminiOn) Amber200 else Slate300
-                )
-            ) {
-                Text(
-                    text = if (geminiOn) "Gemini Tactical AI: ON (Tap to Disable)" else "Gemini Tactical AI: OFF (Tap to Enable)",
-                    fontWeight = FontWeight.Black,
-                    fontSize = 12.sp
-                )
-            }
-            Text(
-                text = "Gemini Flash-Lite Status: $statusText",
-                color = statusColor,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.testTag("menu_gemini_status_text")
             )
         }
         Button(

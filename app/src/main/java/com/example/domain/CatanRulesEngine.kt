@@ -441,8 +441,8 @@ object CatanRulesEngine {
 
     /**
      * Classifies an AI turn table offer by strategic importance:
-     * - CRITICAL_BUILD: 1 card away from building a City or Settlement.
-     * - ROUTINE_BUILD: 1-2 cards away from a Dev Card/Road, or 2 cards away from a City/Settlement.
+     * - CRITICAL_BUILD: 1 card away from building a City, Settlement, or Barbarian-urgent Knight.
+     * - ROUTINE_BUILD: 1-2 cards away from a Ship/Knight/Wall/Dev Card/Road, or 2 cards away from a City/Settlement.
      * - SPECULATIVE: Generic surplus rebalancing fallback (AI-to-AI only; never interrupts human).
      */
     fun computeAiTurnTableOfferClassified(
@@ -450,9 +450,18 @@ object CatanRulesEngine {
         board: GameBoard,
         buildings: Map<Int, Building>,
         roads: Map<Int, Int>,
-        devDeckNotEmpty: Boolean
+        devDeckNotEmpty: Boolean,
+        ships: Map<Int, com.example.model.ShipPiece> = emptyMap(),
+        knights: Map<Int, com.example.model.KnightPiece> = emptyMap(),
+        cityWalls: Set<Int> = emptySet(),
+        barbarianPosition: Int = 0,
+        metropolises: Map<com.example.model.CityImprovementTrack, com.example.model.MetropolisClaim> = emptyMap()
     ): com.example.model.AiTurnTableOfferCandidate? {
         if (ai.totalCards < 2) return null
+
+        val profile = AiTacticalContext.computeProductionProfile(ai.id, board, buildings)
+        val isCK = board.expansionMode.hasCitiesAndKnights
+        val isSeafarers = board.expansionMode.hasSeafarers
 
         data class BuildTarget(
             val cost: Map<ResourceType, Int>,
@@ -461,23 +470,50 @@ object CatanRulesEngine {
         )
 
         val candidateTargets = buildList {
+            if (isCK) {
+                val needDefense = ExpansionAiEngine.shouldPrioritizeBarbarianDefense(
+                    aiId = ai.id,
+                    difficulty = AiDifficulty.HARD,
+                    barbarianPosition = barbarianPosition,
+                    buildings = buildings,
+                    knights = knights,
+                    metropolises = metropolises
+                )
+                val hasInactiveKnight = knights.values.any { it.owner == ai.id && !it.isActive }
+                if (needDefense && hasInactiveKnight) {
+                    add(BuildTarget(com.example.model.BUILD_COST_ACTIVATE_KNIGHT, "Knight Activation", isMajor = true))
+                } else if (needDefense && ExpansionRulesEngine.canRecruitBasicKnight(ai.id, knights) &&
+                    ExpansionRulesEngine.getValidKnightPlacementVertices(ai.id, board, buildings, roads, ships, knights).isNotEmpty()
+                ) {
+                    add(BuildTarget(com.example.model.BUILD_COST_KNIGHT, "Knight", isMajor = true))
+                }
+            }
             if (ai.citiesLeft > 0 && getValidCityVertices(ai.id, buildings).isNotEmpty()) {
                 add(BuildTarget(BUILD_COST_CITY, "City", isMajor = true))
             }
-            if (ai.settlementsLeft > 0 && getValidSettlementVertices(ai.id, false, board, buildings, roads).isNotEmpty()) {
+            if (ai.settlementsLeft > 0 && getValidSettlementVertices(ai.id, false, board, buildings, roads, ships, knights).isNotEmpty()) {
                 add(BuildTarget(BUILD_COST_SETTLEMENT, "Settlement", isMajor = true))
             }
-            if (devDeckNotEmpty) {
+            if (isCK && ai.totalCards >= 5 &&
+                ExpansionRulesEngine.getValidCityWallVertices(ai.id, buildings, cityWalls).isNotEmpty()
+            ) {
+                add(BuildTarget(com.example.model.BUILD_COST_CITY_WALL, "City Wall", isMajor = false))
+            }
+            if (isSeafarers && ai.shipsLeft > 0 &&
+                ExpansionRulesEngine.getValidShipEdges(ai.id, null, board, buildings, roads, ships, knights).isNotEmpty()
+            ) {
+                add(BuildTarget(com.example.model.BUILD_COST_SHIP, "Ship", isMajor = false))
+            }
+            if (!isCK && devDeckNotEmpty) {
                 add(BuildTarget(BUILD_COST_DEV, "Dev Card", isMajor = false))
             }
-            if (ai.roadsLeft > 0 && getValidRoadEdges(ai.id, null, board, buildings, roads).isNotEmpty()) {
+            if (ai.roadsLeft > 0 && getValidRoadEdges(ai.id, null, board, buildings, roads, ships, knights).isNotEmpty()) {
                 add(BuildTarget(BUILD_COST_ROAD, "Road", isMajor = false))
             }
         }
 
         for (target in candidateTargets) {
             val cost = target.cost
-            // Skip if AI can already afford this target outright
             if (canAfford(ai, cost)) continue
 
             val missing = mutableMapOf<ResourceType, Int>()
@@ -490,22 +526,27 @@ object CatanRulesEngine {
             val totalMissing = missing.values.sum()
             if (totalMissing !in 1..2) continue
 
-            val reqRes = missing.entries.first().key
+            // Request the scarcest-produced missing resource first
+            val reqRes = missing.keys.maxByOrNull { r ->
+                AiTacticalContext.resourceScarcityWeight(r, profile)
+            } ?: missing.keys.first()
             val reqQty = 1
 
-            // Find a resource the AI has in surplus above what this target cost requires
+            // Offer the most surplus / easiest-to-regenerate resource above this target's reserve
             val surplusEntry = ResourceType.entries
                 .filter { it != reqRes }
                 .map { r ->
                     val have = ai.res[r] ?: 0
                     val reserve = cost[r] ?: 0
-                    r to (have - reserve)
+                    val spare = have - reserve
+                    val ease = 2.0f - AiTacticalContext.resourceScarcityWeight(r, profile)
+                    Triple(r, spare, spare * 3.0f + ease)
                 }
-                .filter { (_, spare) -> spare >= 1 }
-                .maxByOrNull { (_, spare) -> spare }
+                .filter { (_, spare, _) -> spare >= 1 }
+                .maxByOrNull { (_, _, score) -> score }
 
             if (surplusEntry != null) {
-                val (offerRes, spareCount) = surplusEntry
+                val (offerRes, spareCount, _) = surplusEntry
                 val offerQty = if (spareCount >= 3) 2 else 1
                 val priority = if (target.isMajor && totalMissing == 1) {
                     com.example.model.AiTableOfferPriority.CRITICAL_BUILD
@@ -521,13 +562,16 @@ object CatanRulesEngine {
             }
         }
 
-        // Fallback: if AI has >= 5 cards and at least 3 of a single resource, offer 1 of that surplus for a missing resource
+        // Fallback: if AI has >= 5 cards and at least 3 of a single resource, offer 1 of that surplus for its scarcest missing resource
         val heavySurplus = ResourceType.entries
             .filter { (ai.res[it] ?: 0) >= 3 }
-            .maxByOrNull { ai.res[it] ?: 0 }
+            .maxByOrNull { r ->
+                val held = ai.res[r] ?: 0
+                held * 3.0f + (2.0f - AiTacticalContext.resourceScarcityWeight(r, profile))
+            }
         val scarceRes = ResourceType.entries
             .filter { it != heavySurplus && (ai.res[it] ?: 0) == 0 }
-            .firstOrNull()
+            .maxByOrNull { AiTacticalContext.resourceScarcityWeight(it, profile) }
         if (heavySurplus != null && scarceRes != null) {
             return com.example.model.AiTurnTableOfferCandidate(
                 offers = mapOf(heavySurplus to 1),
@@ -542,7 +586,7 @@ object CatanRulesEngine {
 
     /**
      * Evaluates whether another AI at the table wants to accept the active AI's open table broadcast offer.
-     * Respects victory point threat blocking (won't trade with a proposer within 2 VP of winning).
+     * Respects expansion-aware victory point threat blocking (won't trade with a leader near winning).
      */
     fun evaluateOtherAiTableAcceptance(
         proposerId: Int,
@@ -553,9 +597,20 @@ object CatanRulesEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
         vpTarget: Int,
-        difficulty: AiDifficulty = AiDifficulty.MEDIUM
+        difficulty: AiDifficulty = AiDifficulty.MEDIUM,
+        metropolises: Map<com.example.model.CityImprovementTrack, com.example.model.MetropolisClaim> = emptyMap(),
+        merchant: com.example.model.MerchantPiece? = null
     ): PlayerState? {
-        val proposerVp = calcVP(proposerId, false, players, buildings, longestRoadOwner, largestArmyOwner)
+        val proposerVp = ExpansionRulesEngine.calcTotalVP(
+            pid = proposerId,
+            includeSecret = false,
+            players = players,
+            buildings = buildings,
+            longestRoadOwner = longestRoadOwner,
+            largestArmyOwner = largestArmyOwner,
+            metropolises = metropolises,
+            merchant = merchant
+        )
         val embargoMargin = when (difficulty) {
             AiDifficulty.EASY -> 0
             AiDifficulty.MEDIUM -> 2

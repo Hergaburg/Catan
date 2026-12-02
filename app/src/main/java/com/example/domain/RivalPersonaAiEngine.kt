@@ -3,17 +3,24 @@ package com.example.domain
 import com.example.model.AiDifficulty
 import com.example.model.AiTableTradeBroadcast
 import com.example.model.Building
+import com.example.model.CityImprovementTrack
+import com.example.model.GameBoard
+import com.example.model.KnightPiece
+import com.example.model.MerchantPiece
+import com.example.model.MetropolisClaim
 import com.example.model.PlayerState
 import com.example.model.RIVAL_PERSONAS
 import com.example.model.ResourceType
 import com.example.model.RivalPersona
 import com.example.model.RivalTradeDecision
 import com.example.model.RivalTradeProposal
+import com.example.model.ShipPiece
 import com.example.model.TableTradeRoundResult
 
 /**
  * Pure local deterministic AI open-table trade evaluator.
- * Zero network calls, zero external AI APIs, zero token usage.
+ * Evaluates offers using each rival's live build goal, production scarcity, expansion-aware
+ * VP standings, and subtle seat archetype — zero network calls, zero cheating.
  */
 object RivalPersonaAiEngine {
 
@@ -23,8 +30,6 @@ object RivalPersonaAiEngine {
 
     /**
      * Evaluates a human player's open-table trade offer across ALL seated AI opponents locally.
-     * Each rival returns ACCEPT, COUNTER, or REJECT based on their actual hand, preferred
-     * resources, Victory Point standings, and the match's locked [difficulty] tier.
      */
     fun negotiateTableTradeWithAllAi(
         playerGives: Map<ResourceType, Int>,
@@ -34,7 +39,15 @@ object RivalPersonaAiEngine {
         buildings: Map<Int, Building>,
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
-        difficulty: AiDifficulty = AiDifficulty.MEDIUM
+        difficulty: AiDifficulty = AiDifficulty.MEDIUM,
+        board: GameBoard? = null,
+        roads: Map<Int, Int> = emptyMap(),
+        ships: Map<Int, ShipPiece> = emptyMap(),
+        knights: Map<Int, KnightPiece> = emptyMap(),
+        metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
+        merchant: MerchantPiece? = null,
+        barbarianPosition: Int = 0,
+        devDeckNotEmpty: Boolean = true
     ): TableTradeRoundResult {
         val human = players.firstOrNull { it.id == 0 }
             ?: return TableTradeRoundResult()
@@ -54,7 +67,15 @@ object RivalPersonaAiEngine {
                 longestRoadOwner = longestRoadOwner,
                 largestArmyOwner = largestArmyOwner,
                 difficulty = difficulty,
-                preferredIncomingResources = emptySet()
+                preferredIncomingResources = emptySet(),
+                board = board,
+                roads = roads,
+                ships = ships,
+                knights = knights,
+                metropolises = metropolises,
+                merchant = merchant,
+                barbarianPosition = barbarianPosition,
+                devDeckNotEmpty = devDeckNotEmpty
             )
         }
 
@@ -79,7 +100,15 @@ object RivalPersonaAiEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
         difficulty: AiDifficulty = AiDifficulty.MEDIUM,
-        broadcastContext: AiTableTradeBroadcast? = null
+        broadcastContext: AiTableTradeBroadcast? = null,
+        board: GameBoard? = null,
+        roads: Map<Int, Int> = emptyMap(),
+        ships: Map<Int, ShipPiece> = emptyMap(),
+        knights: Map<Int, KnightPiece> = emptyMap(),
+        metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
+        merchant: MerchantPiece? = null,
+        barbarianPosition: Int = 0,
+        devDeckNotEmpty: Boolean = true
     ): RivalTradeProposal {
         val human = players.firstOrNull { it.id == 0 }
             ?: return RivalTradeProposal(
@@ -113,7 +142,15 @@ object RivalPersonaAiEngine {
             longestRoadOwner = longestRoadOwner,
             largestArmyOwner = largestArmyOwner,
             difficulty = difficulty,
-            preferredIncomingResources = contextWanted
+            preferredIncomingResources = contextWanted,
+            board = board,
+            roads = roads,
+            ships = ships,
+            knights = knights,
+            metropolises = metropolises,
+            merchant = merchant,
+            barbarianPosition = barbarianPosition,
+            devDeckNotEmpty = devDeckNotEmpty
         )
     }
 
@@ -128,27 +165,42 @@ object RivalPersonaAiEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
         difficulty: AiDifficulty,
-        preferredIncomingResources: Set<ResourceType>
+        preferredIncomingResources: Set<ResourceType>,
+        board: GameBoard?,
+        roads: Map<Int, Int>,
+        ships: Map<Int, ShipPiece>,
+        knights: Map<Int, KnightPiece>,
+        metropolises: Map<CityImprovementTrack, MetropolisClaim>,
+        merchant: MerchantPiece?,
+        barbarianPosition: Int,
+        devDeckNotEmpty: Boolean
     ): RivalTradeProposal {
         val persona = getPersona(rival.id)
+        val archetype = AiTacticalContext.archetypeForSeat(rival.id)
         val rivalName = rival.name
 
-        val humanVp = CatanRulesEngine.calcVP(
-            pid = 0,
+        // Expansion-aware visible VP (includes Metropolises, Merchant, Defender VP, Foreign Islands)
+        val humanVp = ExpansionRulesEngine.calcTotalVP(
+            pid = human.id,
             includeSecret = false,
             players = players,
             buildings = buildings,
             longestRoadOwner = longestRoadOwner,
-            largestArmyOwner = largestArmyOwner
+            largestArmyOwner = largestArmyOwner,
+            metropolises = metropolises,
+            merchant = merchant
         )
-        val rivalVp = CatanRulesEngine.calcVP(
+        val rivalVp = ExpansionRulesEngine.calcTotalVP(
             pid = rival.id,
             includeSecret = false,
             players = players,
             buildings = buildings,
             longestRoadOwner = longestRoadOwner,
-            largestArmyOwner = largestArmyOwner
+            largestArmyOwner = largestArmyOwner,
+            metropolises = metropolises,
+            merchant = merchant
         )
+
         val embargoMargin = when (difficulty) {
             AiDifficulty.EASY -> 0
             AiDifficulty.MEDIUM -> 1
@@ -169,19 +221,79 @@ object RivalPersonaAiEngine {
         val humanCanSupply = activeGives.isNotEmpty() &&
             activeGives.all { (r, qty) -> (human.res[r] ?: 0) >= qty }
 
-        val givesScarceToRival = activeGives.keys.any { (rival.res[it] ?: 0) == 0 }
+        // Compute live build goal & production profile when board is provided
+        val prodProfile = board?.let {
+            AiTacticalContext.computeProductionProfile(rival.id, it, buildings)
+        }
+        val rivalGoal = board?.let {
+            AiTacticalContext.computeBestBuildGoal(
+                ai = rival,
+                archetype = archetype,
+                board = it,
+                buildings = buildings,
+                roads = roads,
+                ships = ships,
+                knights = knights,
+                metropolises = metropolises,
+                barbarianPosition = barbarianPosition,
+                devDeckNotEmpty = devDeckNotEmpty,
+                longestRoadOwner = longestRoadOwner,
+                largestArmyOwner = largestArmyOwner,
+                vpTarget = vpTarget,
+                selfVp = rivalVp
+            )
+        }
+        val goalCost = rivalGoal?.cost ?: emptyMap()
+        val goalMissingResources = goalCost.entries
+            .filter { (r, need) -> (rival.res[r] ?: 0) < need }
+            .map { it.key }
+            .toSet()
+
+        val givesGoalCard = activeGives.keys.any { it in goalMissingResources }
+        val takesGoalReservedCard = activeRequests.entries.any { (r, qty) ->
+            val need = goalCost[r] ?: 0
+            need > 0 && ((rival.res[r] ?: 0) - qty) < need
+        }
+
+        val givesScarceToRival = activeGives.keys.any { r ->
+            (rival.res[r] ?: 0) == 0 ||
+                (prodProfile != null && AiTacticalContext.resourceScarcityWeight(r, prodProfile) >= 1.32f)
+        }
         val givesPreferredToRival = activeGives.keys.any {
             (it in persona.preferredResources && (rival.res[it] ?: 0) <= 1) ||
-                it in preferredIncomingResources
+                it in preferredIncomingResources ||
+                it in goalMissingResources
         }
         val givesRequestedBroadcastCard = preferredIncomingResources.isNotEmpty() &&
             activeGives.keys.any { it in preferredIncomingResources }
         val takesPrizedFromRival = activeRequests.entries.any { (r, qty) ->
-            r in persona.preferredResources && ((rival.res[r] ?: 0) - qty) <= 0
+            (r in persona.preferredResources && ((rival.res[r] ?: 0) - qty) <= 0) ||
+                (difficulty >= AiDifficulty.HARD && takesGoalReservedCard)
         }
         val rivalHasSurplus = activeRequests.entries.all { (r, qty) ->
-            (rival.res[r] ?: 0) > qty
+            val goalReserve = if (difficulty >= AiDifficulty.HARD) (goalCost[r] ?: 0) else 0
+            (rival.res[r] ?: 0) - qty >= maxOf(1, goalReserve)
         }
+
+        // Compute net goal + scarcity utility delta for Hard/Master accuracy
+        val utilityDelta = if (prodProfile != null) {
+            var gain = 0f
+            activeGives.forEach { (r, qty) ->
+                val scarcity = AiTacticalContext.resourceScarcityWeight(r, prodProfile)
+                val goalNeed = ((goalCost[r] ?: 0) - (rival.res[r] ?: 0)).coerceAtLeast(0)
+                val goalFulfilled = minOf(qty, goalNeed)
+                gain += qty * scarcity + goalFulfilled * 0.75f
+            }
+            var loss = 0f
+            activeRequests.forEach { (r, qty) ->
+                val scarcity = AiTacticalContext.resourceScarcityWeight(r, prodProfile)
+                val heldAfter = (rival.res[r] ?: 0) - qty
+                val goalNeed = goalCost[r] ?: 0
+                val goalBreak = (goalNeed - heldAfter).coerceAtLeast(0).coerceAtMost(qty)
+                loss += qty * scarcity + goalBreak * 0.90f
+            }
+            gain - loss + archetype.tradeOpenness
+        } else 0f
 
         val baseSupplyValid = rivalCanSupply && humanCanSupply && !embargoed
         val shouldAccept = baseSupplyValid && when (difficulty) {
@@ -191,16 +303,23 @@ object RivalPersonaAiEngine {
             AiDifficulty.MEDIUM -> {
                 (totalGiveQty > totalReqQty) ||
                     (totalGiveQty == totalReqQty && givesRequestedBroadcastCard && (!takesPrizedFromRival || rivalHasSurplus)) ||
-                    (totalGiveQty == totalReqQty && (givesScarceToRival || givesPreferredToRival) && !takesPrizedFromRival) ||
+                    (totalGiveQty == totalReqQty && (givesGoalCard || givesScarceToRival || givesPreferredToRival) && !takesPrizedFromRival) ||
                     (totalGiveQty == totalReqQty && rivalHasSurplus && givesScarceToRival)
             }
             AiDifficulty.HARD -> {
-                (totalGiveQty > totalReqQty && !takesPrizedFromRival) ||
-                    (totalGiveQty == totalReqQty && rivalHasSurplus && (givesScarceToRival || givesRequestedBroadcastCard) && !takesPrizedFromRival)
+                (totalGiveQty > totalReqQty && !takesPrizedFromRival && (prodProfile == null || utilityDelta >= 0.15f)) ||
+                    (totalGiveQty == totalReqQty && !takesPrizedFromRival &&
+                        ((givesGoalCard && (rivalHasSurplus || utilityDelta >= 0.35f)) ||
+                            (rivalHasSurplus && (givesScarceToRival || givesRequestedBroadcastCard))))
             }
             AiDifficulty.MASTER -> {
-                (totalGiveQty > totalReqQty && (givesScarceToRival || givesPreferredToRival) && !takesPrizedFromRival) ||
-                    (totalGiveQty == totalReqQty && rivalHasSurplus && givesScarceToRival && givesPreferredToRival && !takesPrizedFromRival)
+                val completesGoalNow = rivalGoal != null && rivalGoal.missingCards == 1 && givesGoalCard && !takesGoalReservedCard
+                (completesGoalNow && totalGiveQty >= totalReqQty && (prodProfile == null || utilityDelta >= 0.25f)) ||
+                    (totalGiveQty > totalReqQty && (givesGoalCard || givesScarceToRival || givesPreferredToRival) &&
+                        !takesPrizedFromRival && (prodProfile == null || utilityDelta >= 0.45f)) ||
+                    (totalGiveQty == totalReqQty && rivalHasSurplus && givesScarceToRival &&
+                        (givesGoalCard || givesPreferredToRival) && !takesPrizedFromRival &&
+                        (prodProfile == null || utilityDelta >= 0.35f))
             }
         }
 
@@ -261,7 +380,10 @@ object RivalPersonaAiEngine {
             availableRequested = availableRequested,
             embargoed = embargoed,
             difficulty = difficulty,
-            preferredIncomingResources = preferredIncomingResources
+            preferredIncomingResources = preferredIncomingResources,
+            goalMissingResources = goalMissingResources,
+            goalCost = goalCost,
+            prodProfile = prodProfile
         )
 
         return counterProposal ?: RivalTradeProposal(
@@ -279,13 +401,8 @@ object RivalPersonaAiEngine {
     }
 
     /**
-     * Builds a counter-offer anchored directly to the human's original offer:
-     * 1. `counterReceives` is always a non-empty subset of what the human actually requested and the rival holds.
-     * 2. `counterGives` either:
-     *    - Scales down proportionally when the rival can only partially fulfill the human's request,
-     *    - Swaps an unwanted offered resource for one the rival actually needs from the human's hand, or
-     *    - Keeps the human's original offered cards and asks for +1 sweetening card from the human's hand.
-     * 3. Guarantees affordability for both sides, disjoint give/receive types, and strictly different terms.
+     * Builds a counter-offer anchored directly to the human's original offer and the rival's
+     * active build goal + production scarcity.
      */
     private fun buildContextAwareCounter(
         rival: PlayerState,
@@ -296,19 +413,22 @@ object RivalPersonaAiEngine {
         availableRequested: Map<ResourceType, Int>,
         embargoed: Boolean,
         difficulty: AiDifficulty,
-        preferredIncomingResources: Set<ResourceType>
+        preferredIncomingResources: Set<ResourceType>,
+        goalMissingResources: Set<ResourceType>,
+        goalCost: Map<ResourceType, Int>,
+        prodProfile: PlayerProductionProfile?
     ): RivalTradeProposal? {
         val rivalName = rival.name
         val totalGiveQty = activeGives.values.sum().coerceAtLeast(1)
         val totalReqQty = activeRequests.values.sum().coerceAtLeast(1)
 
-        // Anchor counterReceives to what the human actually asked for and the rival holds
         val counterReceives: Map<ResourceType, Int> = run {
             val filtered = availableRequested.toMutableMap()
-            // On Hard/Master, if the rival holds multiple requested types and one would strip their last prized card, trim that one if another remains
             if ((difficulty == AiDifficulty.HARD || difficulty == AiDifficulty.MASTER) && filtered.size > 1) {
                 val nonPrized = filtered.filter { (r, qty) ->
-                    !(r in persona.preferredResources && (rival.res[r] ?: 0) - qty <= 0)
+                    val protectedByGoal = (goalCost[r] ?: 0) > 0 && ((rival.res[r] ?: 0) - qty) < (goalCost[r] ?: 0)
+                    val protectedByPersona = r in persona.preferredResources && (rival.res[r] ?: 0) - qty <= 0
+                    !protectedByGoal && !protectedByPersona
                 }
                 if (nonPrized.isNotEmpty()) {
                     filtered.clear()
@@ -325,24 +445,31 @@ object RivalPersonaAiEngine {
         fun rivalDesireScore(r: ResourceType): Int {
             val held = rival.res[r] ?: 0
             var score = 0
+            if (r in goalMissingResources) score += 8
             if (r in preferredIncomingResources) score += 6
+            if (prodProfile != null) {
+                val pips = prodProfile.resourcePips[r] ?: 0
+                if (pips == 0) score += 4
+                else if (pips <= 2) score += 2
+                else if (pips >= 8) score -= 2
+            }
             if (held == 0) score += 4
             else if (held == 1) score += 1
             else if (held >= 3) score -= 3
-            if (r in persona.preferredResources) score += 3
+            if (r in persona.preferredResources) score += 2
             return score
         }
 
-        // All resources human holds that do not overlap with what rival is giving
         val humanEligibleTypes = ResourceType.entries
             .filter { it !in counterReceives && (human.res[it] ?: 0) > 0 }
             .sortedByDescending { rivalDesireScore(it) }
         if (humanEligibleTypes.isEmpty()) return null
 
         val humanOfferedClean = activeGives.filterKeys { it !in counterReceives && (human.res[it] ?: 0) > 0 }
-        val rivalLikesOriginalOffer = humanOfferedClean.keys.any { rivalDesireScore(it) >= 3 }
+        val rivalLikesOriginalOffer = humanOfferedClean.keys.any { rivalDesireScore(it) >= 4 }
         val takesPrizedFromRival = counterReceives.entries.any { (r, qty) ->
-            r in persona.preferredResources && ((rival.res[r] ?: 0) - qty) <= 0
+            (r in persona.preferredResources && ((rival.res[r] ?: 0) - qty) <= 0) ||
+                ((goalCost[r] ?: 0) > 0 && ((rival.res[r] ?: 0) - qty) < (goalCost[r] ?: 0))
         }
         val needsPremium = embargoed || takesPrizedFromRival ||
             difficulty == AiDifficulty.MASTER ||
@@ -354,13 +481,12 @@ object RivalPersonaAiEngine {
         var counterGives: Map<ResourceType, Int>? = null
         var strategyTag = "SWEETEN"
 
-        // Case 1: Partial fulfillment (rival holds fewer cards than human asked for, e.g. human asked 2:2, rival has 1)
+        // Case 1: Partial fulfillment
         if (isPartialFulfillment) {
             val scaledTarget = ((totalGiveQty * counterReceiveQty) / totalReqQty).coerceAtLeast(1)
             val desiredTotal = if (needsPremium) scaledTarget + 1 else scaledTarget
             val built = mutableMapOf<ResourceType, Int>()
 
-            // Start with human's offered resources up to scaledTarget if the rival wants them
             if (rivalLikesOriginalOffer && humanOfferedClean.isNotEmpty()) {
                 var remaining = scaledTarget
                 for ((r, origQty) in humanOfferedClean.entries.sortedByDescending { rivalDesireScore(it.key) }) {
@@ -372,7 +498,6 @@ object RivalPersonaAiEngine {
                     }
                 }
             }
-            // Fill any remaining up to desiredTotal with what the rival actually wants from the human
             var remaining = desiredTotal - built.values.sum()
             for (r in humanEligibleTypes) {
                 if (remaining <= 0) break
@@ -390,7 +515,7 @@ object RivalPersonaAiEngine {
             }
         }
 
-        // Case 2: Swap unwanted payment (rival doesn't want what human offered, e.g. already has plenty)
+        // Case 2: Swap unwanted payment for a resource the rival actually needs
         if (counterGives == null && !rivalLikesOriginalOffer) {
             val bestNotOffered = humanEligibleTypes.firstOrNull { it !in activeGives }
             if (bestNotOffered != null && rivalDesireScore(bestNotOffered) >= 1) {
@@ -402,7 +527,6 @@ object RivalPersonaAiEngine {
                 }
                 val built = mutableMapOf<ResourceType, Int>()
                 var remaining = askTotal
-                // Prioritize resources not in original offer first so the swap is clear
                 val swapOrder = humanEligibleTypes.sortedWith(
                     compareByDescending<ResourceType> { rivalDesireScore(it) }
                         .thenByDescending { if (it !in activeGives) 1 else 0 }
@@ -423,14 +547,13 @@ object RivalPersonaAiEngine {
             }
         }
 
-        // Case 3: Sweeten original offer (keep what human offered and ask for +1 card the rival needs)
+        // Case 3: Sweeten original offer with +1 card the rival needs
         if (counterGives == null) {
             val built = mutableMapOf<ResourceType, Int>()
             humanOfferedClean.forEach { (r, qty) ->
                 val cap = minOf(qty, human.res[r] ?: 0)
                 if (cap > 0) built[r] = cap
             }
-            // Add +1 of the highest-utility card the human still has spare
             val extraRes = humanEligibleTypes.firstOrNull { r ->
                 (human.res[r] ?: 0) > (built[r] ?: 0)
             }
@@ -439,7 +562,6 @@ object RivalPersonaAiEngine {
                 counterGives = built.filterValues { it > 0 }
                 strategyTag = "SWEETEN"
             } else if (bestDesiredFromHuman !in activeGives && (human.res[bestDesiredFromHuman] ?: 0) > 0) {
-                // Human can't add +1 on top of original offer; swap to the single best resource they hold
                 val swapQty = minOf(human.res[bestDesiredFromHuman] ?: 0, totalGiveQty.coerceAtLeast(1))
                 if (swapQty > 0) {
                     counterGives = mapOf(bestDesiredFromHuman to swapQty)
@@ -450,7 +572,6 @@ object RivalPersonaAiEngine {
 
         val finalGives = counterGives?.filterValues { it > 0 } ?: return null
 
-        // Enforce strict invariants
         if (finalGives.isEmpty() || counterReceives.isEmpty()) return null
         if (finalGives.keys.intersect(counterReceives.keys).isNotEmpty()) return null
         if (!CatanRulesEngine.canAfford(human, finalGives)) return null

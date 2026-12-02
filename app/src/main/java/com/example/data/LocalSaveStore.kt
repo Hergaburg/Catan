@@ -96,6 +96,7 @@ data class SavedMatchPayload(
     val pendingHumanDiscards: Map<Int, Int> = emptyMap(),
     val pendingHumanGoldPicks: Map<Int, Int> = emptyMap(),
     val pendingHumanPillage: Map<Int, List<Int>> = emptyMap(),
+    val pendingProgressCardDiscards: Map<Int, ProgressCardType?> = emptyMap(),
     val activeHumanTradeOffer: HumanTradeOffer? = null
 )
 
@@ -273,6 +274,7 @@ internal object SaveJsonCodec {
                     "commodities" to CommodityType.entries.associate { c -> c.name to (p.commodities[c] ?: 0) },
                     "cityImprovements" to CityImprovementTrack.entries.associate { t -> t.name to (p.cityImprovements[t] ?: 0) },
                     "progressCards" to p.progressCards.map { it.name },
+                    "revealedVpProgressCards" to p.revealedVpProgressCards.map { it.name },
                     "defenderVp" to p.defenderVp,
                     "foreignIslandVp" to p.foreignIslandVp,
                     "claimedIslands" to p.claimedIslands.toList(),
@@ -356,6 +358,7 @@ internal object SaveJsonCodec {
                 "pendingHumanDiscards" to state.pendingHumanDiscards.entries.associate { (k, v) -> k.toString() to v },
                 "pendingHumanGoldPicks" to state.pendingHumanGoldPicks.entries.associate { (k, v) -> k.toString() to v },
                 "pendingHumanPillage" to state.pendingHumanPillage.entries.associate { (k, v) -> k.toString() to v },
+                "pendingProgressCardDiscards" to state.pendingProgressCardDiscards.entries.associate { (k, v) -> k.toString() to v?.name },
                 "activeHumanTradeOffer" to state.activeHumanTradeOffer?.let { offer ->
                     linkedMapOf(
                         "id" to offer.id,
@@ -394,6 +397,11 @@ internal object SaveJsonCodec {
             is ActiveModal.BarbarianPillage -> linkedMapOf(
                 "type" to "BARBARIAN_PILLAGE",
                 "cityVertices" to modal.cityVertices
+            )
+            is ActiveModal.ProgressCardOverflow -> linkedMapOf(
+                "type" to "PROGRESS_CARD_OVERFLOW",
+                "newlyDrawnCard" to modal.newlyDrawnCard?.name,
+                "isEndTurnCheck" to modal.isEndTurnCheck
             )
             is ActiveModal.TradeMonopoly -> linkedMapOf("type" to "TRADE_MONOPOLY")
             is ActiveModal.ResourceMonopoly -> linkedMapOf("type" to "RESOURCE_MONOPOLY")
@@ -475,9 +483,14 @@ internal object SaveJsonCodec {
             val commMap = CommodityType.entries.associateWith { c -> commObj.intOr(c.name, 0) }
             val impObj = pObj["cityImprovements"] as? Map<String, Any?> ?: emptyMap()
             val impMap = CityImprovementTrack.entries.associateWith { t -> impObj.intOr(t.name, 0) }
-            val progList = (pObj["progressCards"] as? List<Any?>)?.mapNotNull {
+            val rawProgList = (pObj["progressCards"] as? List<Any?>)?.mapNotNull {
                 (it as? String)?.let { name -> enumValueOrNull<ProgressCardType>(name) }
             } ?: emptyList()
+            val explicitRevealedVp = (pObj["revealedVpProgressCards"] as? List<Any?>)?.mapNotNull {
+                (it as? String)?.let { name -> enumValueOrNull<ProgressCardType>(name) }
+            } ?: emptyList()
+            val (legacyVpInHand, ordinaryProgList) = rawProgList.partition { it.isVictoryPoint }
+            val revealedVpList = explicitRevealedVp + legacyVpInHand
             val claimed = (pObj["claimedIslands"] as? List<Any?>)
                 ?.mapNotNull { (it as? Number)?.toInt() }
                 ?.toSet() ?: emptySet()
@@ -499,7 +512,8 @@ internal object SaveJsonCodec {
                 longestRoadLen = pObj.intOr("longestRoadLen", 0),
                 commodities = commMap,
                 cityImprovements = impMap,
-                progressCards = progList,
+                progressCards = ordinaryProgList,
+                revealedVpProgressCards = revealedVpList,
                 defenderVp = pObj.intOr("defenderVp", 0),
                 foreignIslandVp = pObj.intOr("foreignIslandVp", 0),
                 claimedIslands = claimed,
@@ -647,6 +661,10 @@ internal object SaveJsonCodec {
                     ?: emptyList()
                 if (cities.isNotEmpty()) ActiveModal.BarbarianPillage(cities) else null
             }
+            "PROGRESS_CARD_OVERFLOW" -> ActiveModal.ProgressCardOverflow(
+                newlyDrawnCard = (pendingModalObj["newlyDrawnCard"] as? String)?.let { enumValueOrNull<ProgressCardType>(it) },
+                isEndTurnCheck = pendingModalObj.boolOr("isEndTurnCheck", false)
+            )
             "TRADE_MONOPOLY" -> ActiveModal.TradeMonopoly
             "RESOURCE_MONOPOLY" -> ActiveModal.ResourceMonopoly
             else -> null
@@ -688,6 +706,12 @@ internal object SaveJsonCodec {
             val pid = k.toIntOrNull() ?: return@mapNotNull null
             val verts = (v as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
             pid to verts
+        }?.toMap() ?: emptyMap()
+
+        val pendingProgressDiscards = (matchObj["pendingProgressCardDiscards"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+            val pid = k.toIntOrNull() ?: return@mapNotNull null
+            val card = (v as? String)?.let { enumValueOrNull<ProgressCardType>(it) }
+            pid to card
         }?.toMap() ?: emptyMap()
 
         val tradeOfferObj = matchObj["activeHumanTradeOffer"] as? Map<String, Any?>
@@ -786,6 +810,7 @@ internal object SaveJsonCodec {
             pendingHumanDiscards = pendingDiscards,
             pendingHumanGoldPicks = pendingGold,
             pendingHumanPillage = pendingPillage,
+            pendingProgressCardDiscards = pendingProgressDiscards,
             activeHumanTradeOffer = activeHumanTradeOffer
         )
     }

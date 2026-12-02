@@ -84,6 +84,13 @@ enum class TerrainType(val resource: ResourceType?) {
     val isWater: Boolean get() = this == SEA
     val isLand: Boolean get() = this != SEA
     val producesResourceOrGold: Boolean get() = resource != null || this == GOLD
+    val commodity: CommodityType?
+        get() = when (this) {
+            PASTURE -> CommodityType.CLOTH
+            MOUNTAINS -> CommodityType.COIN
+            FOREST -> CommodityType.PAPER
+            else -> null
+        }
 }
 
 enum class HarborType(val resource: ResourceType?) {
@@ -418,6 +425,7 @@ data class PlayerState(
     val commodities: Map<CommodityType, Int> = CommodityType.entries.associateWith { 0 },
     val cityImprovements: Map<CityImprovementTrack, Int> = CityImprovementTrack.entries.associateWith { 0 },
     val progressCards: List<ProgressCardType> = emptyList(),
+    val revealedVpProgressCards: List<ProgressCardType> = emptyList(),
     val defenderVp: Int = 0,
     val foreignIslandVp: Int = 0,
     val claimedIslands: Set<Int> = emptySet(),
@@ -434,6 +442,12 @@ data class PlayerState(
 
     val totalCards: Int
         get() = totalResources + totalCommodities
+
+    val ordinaryProgressCards: List<ProgressCardType>
+        get() = progressCards.filter { !it.isVictoryPoint }
+
+    val allVpProgressCards: List<ProgressCardType>
+        get() = revealedVpProgressCards + progressCards.filter { it.isVictoryPoint }
 }
 
 enum class GamePhase {
@@ -617,7 +631,8 @@ data class ProgressCardRevealState(
     val redDie: Int,
     val playerTrackLevel: Int,
     val rollerName: String,
-    val rolledByLocal: Boolean
+    val rolledByLocal: Boolean,
+    val holdsOverLimitAfterDraw: Boolean = false
 )
 
 enum class AwardType(
@@ -752,13 +767,6 @@ sealed class RivalTradeStatus {
     data class TableEvaluated(val round: TableTradeRoundResult) : RivalTradeStatus()
 }
 
-sealed interface GeminiAiStatus {
-    data object Disabled : GeminiAiStatus
-    data object Ready : GeminiAiStatus
-    data class Thinking(val label: String) : GeminiAiStatus
-    data class Error(val message: String) : GeminiAiStatus
-}
-
 enum class AiTableOfferPriority {
     CRITICAL_BUILD,
     ROUTINE_BUILD,
@@ -829,8 +837,12 @@ sealed class ActiveModal {
         val reason: String = "Gold Field Harvest"
     ) : ActiveModal()
     data class CityImprovements(val initialTrack: CityImprovementTrack? = null) : ActiveModal()
-    data class KnightActions(val vertexId: Int) : ActiveModal()
+    data class KnightActions(val focusedVertexId: Int? = null) : ActiveModal()
     data object ProgressCards : ActiveModal()
+    data class ProgressCardOverflow(
+        val newlyDrawnCard: ProgressCardType? = null,
+        val isEndTurnCheck: Boolean = false
+    ) : ActiveModal()
     data object AlchemistDice : ActiveModal()
     data object TradeMonopoly : ActiveModal()
     data object ResourceMonopoly : ActiveModal()

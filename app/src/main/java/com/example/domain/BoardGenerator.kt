@@ -427,10 +427,16 @@ object BoardGenerator {
         }
 
         val desertHexId = hexes.firstOrNull { it.terrain == TerrainType.DESERT }?.id ?: 18
+        val immutableVertices = vertices.map { it.toImmutable() }
+        val (minX, maxX, minY, maxY) = computeTightBoardBounds(
+            vertices = immutableVertices,
+            harbors = harbors,
+            isSeafarers = false
+        )
 
         return GameBoard(
             hexes = hexes.map { it.toImmutable() },
-            vertices = vertices.map { it.toImmutable() },
+            vertices = immutableVertices,
             edges = edges.map { e ->
                 val edgeTerrain = if (e.hexes.size == 1) EdgeTerrain.COASTAL else EdgeTerrain.LAND
                 BoardEdge(id = e.id, v1 = e.v1, v2 = e.v2, hexes = e.hexes.toList(), edgeTerrain = edgeTerrain)
@@ -442,10 +448,10 @@ object BoardGenerator {
             randomizerConfig = config,
             expansionMode = expansionMode,
             seafarersScenario = SeafarersScenario.NEW_SHORES,
-            minX = 0f,
-            maxX = VIEW_W,
-            minY = 0f,
-            maxY = VIEW_H,
+            minX = minX,
+            maxX = maxX,
+            minY = minY,
+            maxY = maxY,
             islandCoastLoops = if (coastLoop.isNotEmpty()) listOf(coastLoop) else emptyList(),
             initialPirateHexId = null
         )
@@ -548,29 +554,17 @@ object BoardGenerator {
             preferredEdgeIds = null
         )
 
-        // Dynamic viewport bounds covering all 37 hexes AND outer coastal harbors cleanly
-        val pad = 42f
-        val harborMargin = 28f
-        val minX = minOf(
-            (vertices.minOfOrNull { it.x } ?: 0f) - pad,
-            (harbors.minOfOrNull { it.dx - harborMargin } ?: Float.MAX_VALUE)
-        )
-        val maxX = maxOf(
-            (vertices.maxOfOrNull { it.x } ?: VIEW_W) + pad,
-            (harbors.maxOfOrNull { it.dx + harborMargin } ?: Float.MIN_VALUE)
-        )
-        val minY = minOf(
-            (vertices.minOfOrNull { it.y } ?: 0f) - pad,
-            (harbors.minOfOrNull { it.dy - harborMargin } ?: Float.MAX_VALUE)
-        )
-        val maxY = maxOf(
-            (vertices.maxOfOrNull { it.y } ?: VIEW_H) + pad,
-            (harbors.maxOfOrNull { it.dy + harborMargin } ?: Float.MIN_VALUE)
+        // Tight dynamic viewport bounds covering all 37 hexes AND outer coastal harbors cleanly
+        val immutableVertices = vertices.map { it.toImmutable() }
+        val (minX, maxX, minY, maxY) = computeTightBoardBounds(
+            vertices = immutableVertices,
+            harbors = harbors,
+            isSeafarers = true
         )
 
         return GameBoard(
             hexes = hexes.map { it.toImmutable() },
-            vertices = vertices.map { it.toImmutable() },
+            vertices = immutableVertices,
             edges = builtEdges,
             harbors = harbors,
             coastLoop = islandLoops.firstOrNull() ?: emptyList(),
@@ -905,19 +899,59 @@ object BoardGenerator {
             expansionMode = expansionMode,
             seafarersScenario = seafarersScenario
         )
+        val (minX, maxX, minY, maxY) = computeTightBoardBounds(
+            vertices = updatedVertices,
+            harbors = updatedHarbors,
+            isSeafarers = expansionMode.hasSeafarers
+        )
         return if (expansionMode.hasSeafarers) {
-            val withTopo = recomputeSeafarersTopology(restored)
-            val pad = 42f
-            val harborMargin = 28f
-            withTopo.copy(
-                minX = minOf((updatedVertices.minOfOrNull { it.x } ?: 0f) - pad, (updatedHarbors.minOfOrNull { it.dx - harborMargin } ?: Float.MAX_VALUE)),
-                maxX = maxOf((updatedVertices.maxOfOrNull { it.x } ?: VIEW_W) + pad, (updatedHarbors.maxOfOrNull { it.dx + harborMargin } ?: Float.MIN_VALUE)),
-                minY = minOf((updatedVertices.minOfOrNull { it.y } ?: 0f) - pad, (updatedHarbors.minOfOrNull { it.dy - harborMargin } ?: Float.MAX_VALUE)),
-                maxY = maxOf((updatedVertices.maxOfOrNull { it.y } ?: VIEW_H) + pad, (updatedHarbors.maxOfOrNull { it.dy + harborMargin } ?: Float.MIN_VALUE))
+            recomputeSeafarersTopology(restored).copy(
+                minX = minX,
+                maxX = maxX,
+                minY = minY,
+                maxY = maxY
             )
         } else {
-            restored
+            restored.copy(
+                minX = minX,
+                maxX = maxX,
+                minY = minY,
+                maxY = maxY
+            )
         }
+    }
+
+    private data class TightBounds(
+        val minX: Float,
+        val maxX: Float,
+        val minY: Float,
+        val maxY: Float
+    )
+
+    private fun computeTightBoardBounds(
+        vertices: List<BoardVertex>,
+        harbors: List<HarborAnchor>,
+        isSeafarers: Boolean
+    ): TightBounds {
+        val vertexPad = if (isSeafarers) 18f else 20f
+        val harborMargin = if (isSeafarers) 24f else 28f
+        val minX = minOf(
+            (vertices.minOfOrNull { it.x } ?: 0f) - vertexPad,
+            (harbors.minOfOrNull { it.dx - harborMargin } ?: Float.MAX_VALUE)
+        )
+        val maxX = maxOf(
+            (vertices.maxOfOrNull { it.x } ?: VIEW_W) + vertexPad,
+            (harbors.maxOfOrNull { it.dx + harborMargin } ?: Float.MIN_VALUE)
+        )
+        val minY = minOf(
+            (vertices.minOfOrNull { it.y } ?: 0f) - vertexPad,
+            (harbors.minOfOrNull { it.dy - harborMargin } ?: Float.MAX_VALUE)
+        )
+        val maxY = maxOf(
+            (vertices.maxOfOrNull { it.y } ?: VIEW_H) + vertexPad,
+            (harbors.maxOfOrNull { it.dy + harborMargin } ?: Float.MIN_VALUE)
+        )
+        return TightBounds(minX = minX, maxX = maxX, minY = minY, maxY = maxY)
     }
 
     private fun assignConnectedIslandIds(hexes: List<HexTile>): List<HexTile> {

@@ -47,7 +47,6 @@ import com.example.model.AiSpeed
 import com.example.model.AncientGlyph
 import com.example.model.ExpansionMode
 import com.example.model.GamePhase
-import com.example.model.GeminiAiStatus
 import com.example.model.LanStatus
 import com.example.model.OnlineConnectionStatus
 import com.example.model.PlayMode
@@ -644,98 +643,6 @@ fun SetupScreen(
                                 fontWeight = FontWeight.Medium,
                                 lineHeight = 14.sp
                             )
-                        }
-
-                        // Hybrid Gemini Tactical AI Toggle + Live Status
-                        Column(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            val geminiEnabled = state.geminiAiEnabled
-                            val (statusLabel, statusColor) = when (val st = state.geminiAiStatus) {
-                                GeminiAiStatus.Disabled -> "OFF" to Slate400
-                                GeminiAiStatus.Ready -> "READY" to Emerald400
-                                is GeminiAiStatus.Thinking -> "THINKING" to Amber300
-                                is GeminiAiStatus.Error -> "ERROR" to Rose400
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                SectionLabel("GEMINI TACTICAL AI")
-                                Text(
-                                    text = "FLASH-LITE HYBRID • $statusLabel",
-                                    color = statusColor,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clip(AncientShapes.Button)
-                                    .background(if (geminiEnabled) ObsidianMatteSelected else ObsidianMatteDeep)
-                                    .border(
-                                        width = 1.dp,
-                                        color = if (geminiEnabled) BronzeGoldTrim else BronzeHairlineDim,
-                                        shape = AncientShapes.Button
-                                    )
-                                    .clickable { viewModel.toggleGeminiAiEnabled() }
-                                    .padding(horizontal = 12.dp, vertical = 10.dp)
-                                    .testTag("opt_gemini_ai_toggle"),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Text(
-                                        text = if (geminiEnabled) "Gemini AI Opponents: Enabled" else "Gemini AI Opponents: Off (Local Engine)",
-                                        color = if (geminiEnabled) Amber200 else Slate300,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
-                                    Text(
-                                        text = "Handles setup, robber/pirate, table trades, and build priority across all difficulties.",
-                                        color = Slate400,
-                                        fontSize = 10.sp,
-                                        lineHeight = 13.sp
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Box(
-                                    modifier = Modifier
-                                        .clip(AncientShapes.Small)
-                                        .background(if (geminiEnabled) Emerald500 else ObsidianMatteRaised)
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (geminiEnabled) Emerald400 else BronzeHairlineDim,
-                                            shape = AncientShapes.Small
-                                        )
-                                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = if (geminiEnabled) "ON" else "OFF",
-                                        color = if (geminiEnabled) ObsidianMatteDeep else Slate300,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Black
-                                    )
-                                }
-                            }
-                            val errStatus = state.geminiAiStatus as? GeminiAiStatus.Error
-                            if (errStatus != null) {
-                                Text(
-                                    text = "Last status: ${errStatus.message}",
-                                    color = Rose400,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    lineHeight = 13.sp
-                                )
-                            }
                         }
 
                         // Victory Point Target (auto-adjusted per expansion, still customizable)

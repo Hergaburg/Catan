@@ -5,14 +5,13 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.SoundSynthesizer
 import com.example.data.LocalSaveStore
+import com.example.domain.AiPlannedAction
 import com.example.domain.AiStrategyEngine
+import com.example.domain.AiTacticalContext
 import com.example.domain.BoardGenerator
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionAiEngine
 import com.example.domain.ExpansionRulesEngine
-import com.example.domain.GeminiCallResult
-import com.example.domain.GeminiTacticalAdvisor
-import com.example.domain.GeminiTurnActionOption
 import com.example.domain.RivalPersonaAiEngine
 import com.example.model.AI_NAME_POOL
 import com.example.model.ActiveModal
@@ -53,7 +52,6 @@ import com.example.model.FlyingResourceCardAnim
 import com.example.model.FlyingStealCardAnim
 import com.example.model.GameBoard
 import com.example.model.GamePhase
-import com.example.model.GeminiAiStatus
 import com.example.model.HudVpDeltaPop
 import com.example.model.HumanTradeDecision
 import com.example.model.HumanTradeOffer
@@ -126,9 +124,6 @@ data class AppUiState(
     val aiSpeed: AiSpeed = AiSpeed.NORMAL,
     val aiDifficulty: AiDifficulty = AiDifficulty.MEDIUM,
     val activeAiDifficulty: AiDifficulty = AiDifficulty.MEDIUM,
-    val geminiAiEnabled: Boolean = true,
-    val geminiAiStatus: GeminiAiStatus = GeminiAiStatus.Ready,
-    val geminiCallCount: Int = 0,
     val vpTarget: Int = 10,
     val expansionMode: ExpansionMode = ExpansionMode.BASE,
     val seafarersScenario: SeafarersScenario = SeafarersScenario.NEW_SHORES,
@@ -218,6 +213,7 @@ data class AppUiState(
     val merchant: MerchantPiece? = null,
     val progressDecks: Map<ProgressCardDeck, List<ProgressCardType>> = emptyMap(),
     val selectedKnightVertex: Int? = null,
+    val highlightedKnightVertex: Int? = null,
     val craneDiscountActive: Boolean = false,
     val medicineDiscountActive: Boolean = false,
     val smithUpgradesLeft: Int = 0,
@@ -233,6 +229,7 @@ data class AppUiState(
     val pendingHumanDiscards: Map<Int, Int> = emptyMap(),
     val pendingHumanGoldPicks: Map<Int, Int> = emptyMap(),
     val pendingHumanPillage: Map<Int, List<Int>> = emptyMap(),
+    val pendingProgressCardDiscards: Map<Int, ProgressCardType?> = emptyMap(),
     val activeHumanTradeOffer: HumanTradeOffer? = null,
     val lanState: LanSessionUiState = LanSessionUiState(),
     val onlineState: OnlineSessionUiState = OnlineSessionUiState()
@@ -300,6 +297,7 @@ class GameViewModel : ViewModel() {
     private var aiTableTradeDeferred: CompletableDeferred<HumanTableTradeDecision>? = null
     private var goldPickDeferred: CompletableDeferred<Unit>? = null
     private var pillageDeferred: CompletableDeferred<Int>? = null
+    private var progressDiscardDeferred: CompletableDeferred<Unit>? = null
     private var multiHumanWaitDeferred: CompletableDeferred<Unit>? = null
     private var activeTurnJob: Job? = null
     private val undoStack = ArrayDeque<UndoSnapshot>()
@@ -387,6 +385,7 @@ class GameViewModel : ViewModel() {
         h = 31 * h + s.pendingHumanDiscards.hashCode()
         h = 31 * h + s.pendingHumanGoldPicks.hashCode()
         h = 31 * h + s.pendingHumanPillage.hashCode()
+        h = 31 * h + s.pendingProgressCardDiscards.hashCode()
         h = 31 * h + (s.activeHumanTradeOffer?.hashCode() ?: 0)
         h = 31 * h + (s.activeModal?.hashCode() ?: 0)
         h = 31 * h + s.board.hexes.hashCode()
@@ -542,6 +541,8 @@ class GameViewModel : ViewModel() {
         goldPickDeferred = null
         pillageDeferred?.cancel()
         pillageDeferred = null
+        progressDiscardDeferred?.cancel()
+        progressDiscardDeferred = null
         undoStack.clear()
 
         val activePlayerIsHuman = payload.players.getOrNull(payload.currentPlayer)?.isHuman == true
@@ -649,6 +650,7 @@ class GameViewModel : ViewModel() {
                 merchant = payload.merchant,
                 progressDecks = payload.progressDecks,
                 selectedKnightVertex = null,
+                highlightedKnightVertex = null,
                 craneDiscountActive = payload.craneDiscountActive,
                 medicineDiscountActive = payload.medicineDiscountActive,
                 smithUpgradesLeft = payload.smithUpgradesLeft,
@@ -662,6 +664,7 @@ class GameViewModel : ViewModel() {
                 pendingHumanDiscards = payload.pendingHumanDiscards,
                 pendingHumanGoldPicks = payload.pendingHumanGoldPicks,
                 pendingHumanPillage = payload.pendingHumanPillage,
+                pendingProgressCardDiscards = payload.pendingProgressCardDiscards,
                 activeHumanTradeOffer = payload.activeHumanTradeOffer
             )
         }
@@ -669,7 +672,9 @@ class GameViewModel : ViewModel() {
         val activePlayer = payload.players.getOrNull(payload.currentPlayer)
         val blockingModal = payload.pendingModal is ActiveModal.DiscardSeven ||
             payload.pendingModal is ActiveModal.GoldPicker ||
-            payload.pendingModal is ActiveModal.BarbarianPillage
+            payload.pendingModal is ActiveModal.BarbarianPillage ||
+            payload.pendingModal is ActiveModal.ProgressCardOverflow ||
+            payload.pendingProgressCardDiscards.isNotEmpty()
         if (payload.phase != GamePhase.GAMEOVER &&
             activePlayer != null &&
             !activePlayer.isHuman &&
@@ -896,52 +901,6 @@ class GameViewModel : ViewModel() {
         broadcastLanLobbyIfHosting()
     }
 
-    fun setGeminiAiEnabled(enabled: Boolean) {
-        SoundSynthesizer.sfxStoneButtonClick()
-        emitHaptic(TactilePulse.STONE_TAP)
-        _state.update { s ->
-            s.copy(
-                geminiAiEnabled = enabled,
-                geminiAiStatus = if (enabled) GeminiAiStatus.Ready else GeminiAiStatus.Disabled
-            )
-        }
-    }
-
-    fun toggleGeminiAiEnabled() {
-        setGeminiAiEnabled(!_state.value.geminiAiEnabled)
-    }
-
-    private suspend fun <T> runGeminiDecision(
-        label: String,
-        block: suspend () -> GeminiCallResult<T>
-    ): T? {
-        if (!_state.value.geminiAiEnabled) return null
-        _state.update { it.copy(geminiAiStatus = GeminiAiStatus.Thinking(label)) }
-        return when (val result = block()) {
-            is GeminiCallResult.Success -> {
-                _state.update { s ->
-                    s.copy(
-                        geminiAiStatus = if (s.geminiAiEnabled) GeminiAiStatus.Ready else GeminiAiStatus.Disabled,
-                        geminiCallCount = s.geminiCallCount + 1
-                    )
-                }
-                result.value
-            }
-            is GeminiCallResult.Error -> {
-                _state.update { s ->
-                    s.copy(
-                        geminiAiStatus = if (s.geminiAiEnabled) {
-                            GeminiAiStatus.Error(result.message)
-                        } else {
-                            GeminiAiStatus.Disabled
-                        }
-                    )
-                }
-                null
-            }
-        }
-    }
-
     fun toggleAiSpeed() {
         SoundSynthesizer.sfxStoneButtonClick()
         emitHaptic(TactilePulse.STONE_TAP)
@@ -1085,6 +1044,7 @@ class GameViewModel : ViewModel() {
         _state.update {
             it.copy(
                 activeModal = modal,
+                highlightedKnightVertex = if (modal is ActiveModal.KnightActions) modal.focusedVertexId else null,
                 tradeFeedbackMsg = "",
                 saveStatusMessage = "",
                 rivalTradeStatus = RivalTradeStatus.Idle
@@ -1101,6 +1061,7 @@ class GameViewModel : ViewModel() {
             current is ActiveModal.Monopoly ||
             current is ActiveModal.GoldPicker ||
             current is ActiveModal.BarbarianPillage ||
+            current is ActiveModal.ProgressCardOverflow ||
             current is ActiveModal.TradeMonopoly ||
             current is ActiveModal.ResourceMonopoly ||
             current is ActiveModal.HumanTradeResponse
@@ -1129,6 +1090,7 @@ class GameViewModel : ViewModel() {
         _state.update {
             it.copy(
                 activeModal = null,
+                highlightedKnightVertex = null,
                 tradeFeedbackMsg = "",
                 saveStatusMessage = "",
                 rivalTradeStatus = RivalTradeStatus.Idle
@@ -1155,6 +1117,8 @@ class GameViewModel : ViewModel() {
         aiTableTradeDeferred?.cancel()
         goldPickDeferred?.cancel()
         pillageDeferred?.cancel()
+        progressDiscardDeferred?.cancel()
+        progressDiscardDeferred = null
         multiHumanWaitDeferred?.cancel()
         undoStack.clear()
         val s = _state.value
@@ -1192,6 +1156,7 @@ class GameViewModel : ViewModel() {
                 pendingHumanDiscards = emptyMap(),
                 pendingHumanGoldPicks = emptyMap(),
                 pendingHumanPillage = emptyMap(),
+                pendingProgressCardDiscards = emptyMap(),
                 activeHumanTradeOffer = null,
                 playMode = when (it.playMode) {
                     PlayMode.LAN_CLIENT -> PlayMode.LAN_HOST
@@ -1225,6 +1190,8 @@ class GameViewModel : ViewModel() {
         aiTableTradeDeferred = null
         goldPickDeferred?.cancel()
         pillageDeferred?.cancel()
+        progressDiscardDeferred?.cancel()
+        progressDiscardDeferred = null
         multiHumanWaitDeferred?.cancel()
         undoStack.clear()
         val s = _state.value
@@ -1317,8 +1284,6 @@ class GameViewModel : ViewModel() {
             it.copy(
                 isInGame = true,
                 activeAiDifficulty = lockedDifficulty,
-                geminiAiStatus = if (s.geminiAiEnabled) GeminiAiStatus.Ready else GeminiAiStatus.Disabled,
-                geminiCallCount = 0,
                 board = matchBoard,
                 players = players,
                 phase = GamePhase.SETUP,
@@ -1332,6 +1297,7 @@ class GameViewModel : ViewModel() {
                 pendingHumanDiscards = emptyMap(),
                 pendingHumanGoldPicks = emptyMap(),
                 pendingHumanPillage = emptyMap(),
+                pendingProgressCardDiscards = emptyMap(),
                 activeHumanTradeOffer = null,
                 turnNumber = 1,
                 hasRolled = false,
@@ -1393,6 +1359,7 @@ class GameViewModel : ViewModel() {
                     emptyMap()
                 },
                 selectedKnightVertex = null,
+                highlightedKnightVertex = null,
                 craneDiscountActive = false,
                 medicineDiscountActive = false,
                 smithUpgradesLeft = 0,
@@ -1515,6 +1482,7 @@ class GameViewModel : ViewModel() {
                 shipMovedThisTurn = snap.shipMovedThisTurn,
                 selectedMoveShipEdge = snap.selectedMoveShipEdge,
                 selectedKnightVertex = snap.selectedKnightVertex,
+                highlightedKnightVertex = null,
                 craneDiscountActive = snap.craneDiscountActive,
                 medicineDiscountActive = snap.medicineDiscountActive,
                 smithUpgradesLeft = snap.smithUpgradesLeft,
@@ -2686,7 +2654,8 @@ class GameViewModel : ViewModel() {
             it.copy(
                 uiMode = if (it.uiMode == targetMode) UiMode.IDLE else targetMode,
                 selectedMoveShipEdge = null,
-                selectedKnightVertex = null
+                selectedKnightVertex = null,
+                highlightedKnightVertex = null
             )
         }
     }
@@ -2713,7 +2682,8 @@ class GameViewModel : ViewModel() {
                 it.copy(
                     uiMode = UiMode.IDLE,
                     selectedMoveShipEdge = null,
-                    selectedKnightVertex = null
+                    selectedKnightVertex = null,
+                    highlightedKnightVertex = null
                 )
             }
         }
@@ -2828,12 +2798,7 @@ class GameViewModel : ViewModel() {
             val track = eventDie.track
             val localLv = localPlayer.cityImprovements[track] ?: 0
             if (ExpansionRulesEngine.doesCityGateTrigger(d2, localLv)) {
-                val nonVpCount = localPlayer.progressCards.count { !it.isVictoryPoint }
-                if (nonVpCount < 4) {
-                    "CITY GATE TRIGGERED — YOUR ${track.displayName.uppercase()} LV $localLv!"
-                } else {
-                    "YOUR ${track.displayName.uppercase()} LV $localLv MATCHED (HAND FULL)"
-                }
+                "CITY GATE TRIGGERED — YOUR ${track.displayName.uppercase()} LV $localLv!"
             } else {
                 null
             }
@@ -2890,7 +2855,7 @@ class GameViewModel : ViewModel() {
         _state.update { it.copy(diceOverlay = null) }
     }
 
-    private suspend fun resolveEventDie(
+    internal suspend fun resolveEventDie(
         eventDie: EventDieFace,
         redDie: Int,
         rollerName: String = "",
@@ -2916,34 +2881,61 @@ class GameViewModel : ViewModel() {
             CityImprovementTrack.SCIENCE -> ProgressCardDeck.SCIENCE
         }
         val winners = mutableListOf<String>()
+        val vpRevealedEvents = mutableListOf<Triple<Int, String, ProgressCardType>>()
+        val offTurnOverflows = linkedMapOf<Int, ProgressCardType>()
         var localDrawnCard: ProgressCardType? = null
         var localTrackLevel = 0
-        val localSeat = _state.value.localSeatId
+        var localOrdinaryCountAfter = 0
+        val curSnapshot = _state.value
+        val localSeat = curSnapshot.localSeatId
+        val activePlayerId = curSnapshot.currentPlayer
         _state.update { st ->
             val decks = st.progressDecks.toMutableMap()
             val deck = decks[deckKey]?.toMutableList() ?: mutableListOf()
             val updatedPlayers = st.players.map { p ->
                 val lv = p.cityImprovements[track] ?: 0
-                val nonVpCount = p.progressCards.count { !it.isVictoryPoint }
-                if (ExpansionRulesEngine.doesCityGateTrigger(redDie, lv) && deck.isNotEmpty() && nonVpCount < 4) {
+                if (ExpansionRulesEngine.doesCityGateTrigger(redDie, lv) && deck.isNotEmpty()) {
                     val drawn = deck.removeAt(deck.lastIndex)
-                    if (p.id == localSeat) {
-                        localDrawnCard = drawn
-                        localTrackLevel = lv
-                        winners.add("You (${drawn.displayName})")
+                    if (drawn.isVictoryPoint) {
+                        // Rule 1: VP Progress Cards (Printer, Constitution) are revealed face up immediately
+                        // in the player's play area, award +1 VP even off-turn, and never consume hand capacity.
+                        vpRevealedEvents.add(Triple(p.id, p.name, drawn))
+                        if (p.id == localSeat) {
+                            localDrawnCard = drawn
+                            localTrackLevel = lv
+                            localOrdinaryCountAfter = p.ordinaryProgressCards.size
+                            winners.add("You (${drawn.displayName} +1 VP)")
+                        } else {
+                            winners.add("${p.name} (${drawn.displayName} +1 VP)")
+                        }
+                        p.copy(revealedVpProgressCards = p.revealedVpProgressCards + drawn)
                     } else {
-                        winners.add(p.name)
+                        val nextHand = p.progressCards + drawn
+                        val ordinaryAfter = nextHand.count { !it.isVictoryPoint }
+                        if (p.id == localSeat) {
+                            localDrawnCard = drawn
+                            localTrackLevel = lv
+                            localOrdinaryCountAfter = ordinaryAfter
+                            winners.add("You (${drawn.displayName})")
+                        } else {
+                            winners.add(p.name)
+                        }
+                        if (p.id != activePlayerId && ordinaryAfter > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS) {
+                            offTurnOverflows[p.id] = drawn
+                        }
+                        p.copy(progressCards = nextHand)
                     }
-                    p.copy(progressCards = p.progressCards + drawn)
                 } else {
                     p
                 }
             }
             decks[deckKey] = deck
+            val showRevealOverlay = localDrawnCard != null && !offTurnOverflows.containsKey(localSeat)
             st.copy(
                 players = updatedPlayers,
                 progressDecks = decks,
-                progressCardReveal = localDrawnCard?.let { drawnCard ->
+                progressCardReveal = if (showRevealOverlay) {
+                    val drawnCard = localDrawnCard!!
                     ProgressCardRevealState(
                         id = animIdCounter++,
                         card = drawnCard,
@@ -2951,22 +2943,218 @@ class GameViewModel : ViewModel() {
                         redDie = redDie,
                         playerTrackLevel = localTrackLevel,
                         rollerName = rollerName,
-                        rolledByLocal = rolledByLocal
+                        rolledByLocal = rolledByLocal,
+                        holdsOverLimitAfterDraw = !drawnCard.isVictoryPoint &&
+                            localOrdinaryCountAfter > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
                     )
-                } ?: st.progressCardReveal
+                } else {
+                    st.progressCardReveal
+                }
             )
+        }
+        for ((vpPid, vpName, vpCard) in vpRevealedEvents) {
+            spawnHudVpDelta(vpPid, +1, "+1 VP", vpCard.glyph)
+            addLog("$vpName drew ${vpCard.displayName} and revealed it face up for +1 VP!", vpCard.glyph)
         }
         if (winners.isNotEmpty()) {
             SoundSynthesizer.sfxDevCard()
             if (localDrawnCard != null) emitHaptic(TactilePulse.BRONZE_CONFIRM)
             addLog("${eventDie.displayName} (Red $redDie): Progress Card drawn by ${winners.joinToString(", ")}!", eventDie.glyph)
+        }
+        if (offTurnOverflows.isNotEmpty()) {
+            resolveOffTurnProgressCardOverflows(offTurnOverflows)
+        }
+        if (winners.isNotEmpty()) {
             return if (localDrawnCard != null) {
-                "${eventDie.displayName} (Red $redDie): You drew ${localDrawnCard!!.displayName} (${track.displayName} Lv $localTrackLevel)!"
+                if (localDrawnCard!!.isVictoryPoint) {
+                    "${eventDie.displayName} (Red $redDie): You revealed ${localDrawnCard!!.displayName} face up (+1 VP)!"
+                } else {
+                    "${eventDie.displayName} (Red $redDie): You drew ${localDrawnCard!!.displayName} (${track.displayName} Lv $localTrackLevel)!"
+                }
             } else {
                 "${eventDie.displayName} (Red $redDie): Drawn by ${winners.joinToString(", ")}"
             }
         }
         return "${eventDie.displayName} (Red $redDie): No City Gate triggered"
+    }
+
+    private suspend fun resolveOffTurnProgressCardOverflows(overflows: Map<Int, ProgressCardType?>) {
+        if (overflows.isEmpty()) return
+        val activeAtStart = _state.value.currentPlayer
+
+        // 1. Resolve AI off-turn overflows immediately by returning a card face down to the bottom of its matching deck
+        val humanOverflows = linkedMapOf<Int, ProgressCardType?>()
+        for ((pid, newlyDrawn) in overflows) {
+            val p = _state.value.players.getOrNull(pid) ?: continue
+            if (p.ordinaryProgressCards.size <= ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS) continue
+            if (!p.isHuman) {
+                enforceAiProgressCardHandLimit(pid)
+            } else {
+                humanOverflows[pid] = newlyDrawn
+            }
+        }
+        if (humanOverflows.isEmpty()) return
+
+        // 2. Prompt affected off-turn human players to view all 5 cards and return 1 face down to its deck bottom
+        if (_state.value.playMode == PlayMode.PASS_AND_PLAY) {
+            for ((pid, newlyDrawn) in humanOverflows) {
+                val pNow = _state.value.players.getOrNull(pid) ?: continue
+                if (pNow.ordinaryProgressCards.size <= ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS) continue
+                triggerPassAndPlayHandoffIfNeeded(
+                    targetPid = pid,
+                    reason = "Progress Card Limit: ${pNow.name}",
+                    subtitle = "You hold ${pNow.ordinaryProgressCards.size} cards (max 4) — select 1 to return to its deck bottom"
+                )
+                val def = CompletableDeferred<Unit>()
+                progressDiscardDeferred = def
+                _state.update { st ->
+                    st.copy(
+                        pendingProgressCardDiscards = mapOf(pid to newlyDrawn),
+                        activeModal = ActiveModal.ProgressCardOverflow(
+                            newlyDrawnCard = newlyDrawn,
+                            isEndTurnCheck = false
+                        ),
+                        progressCardReveal = null
+                    )
+                }
+                def.await()
+            }
+            if (_state.value.players.getOrNull(activeAtStart)?.isHuman == true) {
+                triggerPassAndPlayHandoffIfNeeded(
+                    targetPid = activeAtStart,
+                    reason = "Return to ${_state.value.players[activeAtStart].name}",
+                    subtitle = "Continue your turn"
+                )
+            }
+        } else {
+            val def = CompletableDeferred<Unit>()
+            progressDiscardDeferred = def
+            _state.update { st ->
+                val localOverflowCard = humanOverflows[st.localSeatId]
+                val showLocalNow = humanOverflows.containsKey(st.localSeatId)
+                st.copy(
+                    pendingProgressCardDiscards = st.pendingProgressCardDiscards + humanOverflows,
+                    activeModal = if (showLocalNow) {
+                        ActiveModal.ProgressCardOverflow(
+                            newlyDrawnCard = localOverflowCard,
+                            isEndTurnCheck = false
+                        )
+                    } else {
+                        st.activeModal
+                    },
+                    progressCardReveal = if (showLocalNow) null else st.progressCardReveal
+                )
+            }
+            broadcastLanMatchStateNow()
+            def.await()
+        }
+    }
+
+    private fun enforceAiProgressCardHandLimit(pid: Int) {
+        while (true) {
+            val stNow = _state.value
+            val ai = stNow.players.getOrNull(pid) ?: return
+            if (ai.ordinaryProgressCards.size <= ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS) return
+            val dropIdx = ExpansionAiEngine.chooseProgressCardToReturn(
+                ai = ai,
+                board = stNow.board,
+                buildings = stNow.buildings,
+                roads = stNow.roads,
+                ships = stNow.ships,
+                knights = stNow.knights,
+                cityWalls = stNow.cityWalls,
+                players = stNow.players,
+                metropolises = stNow.metropolises,
+                merchant = stNow.merchant,
+                longestRoadOwner = stNow.longestRoadOwner,
+                largestArmyOwner = stNow.largestArmyOwner
+            )
+            if (dropIdx !in ai.progressCards.indices) return
+            val returned = ai.progressCards[dropIdx]
+            _state.update { st ->
+                val p = st.players[pid]
+                if (dropIdx !in p.progressCards.indices) return@update st
+                val nextHand = p.progressCards.toMutableList().apply { removeAt(dropIdx) }
+                val nextPlayers = st.players.toMutableList().apply { set(pid, p.copy(progressCards = nextHand)) }
+                val nextDecks = ExpansionRulesEngine.returnProgressCardToDeckBottom(st.progressDecks, returned)
+                st.copy(players = nextPlayers, progressDecks = nextDecks)
+            }
+            addLog(
+                "${ai.name} returned 1 Progress Card face down to the bottom of the ${returned.deck.displayName} deck.",
+                AncientGlyph.SCROLL
+            )
+        }
+    }
+
+    fun returnOverflowProgressCard(indexInHand: Int) {
+        val s = _state.value
+        if (s.playMode.isRemoteClient) {
+            sendRemoteClientAction("RETURN_PROGRESS_CARD", mapOf("idx" to indexInHand))
+            return
+        }
+        val actorPid = currentActorSeat(s)
+        val isPendingOffTurn = s.pendingProgressCardDiscards.containsKey(actorPid)
+        val activeOverflowModal = s.activeModal as? ActiveModal.ProgressCardOverflow
+        val isEndTurnBlock = activeOverflowModal?.isEndTurnCheck == true &&
+            actorPid == s.currentPlayer &&
+            !isPendingOffTurn
+        if (!isPendingOffTurn && !isEndTurnBlock) return
+
+        val p = s.players.getOrNull(actorPid) ?: return
+        if (indexInHand !in p.progressCards.indices) return
+        val returnedCard = p.progressCards[indexInHand]
+        if (returnedCard.isVictoryPoint) return
+
+        val isLocal = isLocalHudPlayer(actorPid, s)
+        SoundSynthesizer.sfxDiscardFan()
+        if (isLocal) emitHaptic(TactilePulse.STONE_TAP)
+
+        var remainingOrdinary = 0
+        _state.update { st ->
+            val pNow = st.players[actorPid]
+            if (indexInHand !in pNow.progressCards.indices) return@update st
+            val nextHand = pNow.progressCards.toMutableList().apply { removeAt(indexInHand) }
+            remainingOrdinary = nextHand.count { !it.isVictoryPoint }
+            val nextPlayers = st.players.toMutableList().apply {
+                set(actorPid, pNow.copy(progressCards = nextHand))
+            }
+            val nextDecks = ExpansionRulesEngine.returnProgressCardToDeckBottom(st.progressDecks, returnedCard)
+            val resolvedForActor = remainingOrdinary <= ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
+            val nextPending = if (resolvedForActor) {
+                st.pendingProgressCardDiscards - actorPid
+            } else {
+                st.pendingProgressCardDiscards + (actorPid to null)
+            }
+            val nextModal = when {
+                !resolvedForActor && isLocalHudPlayer(actorPid, st) ->
+                    ActiveModal.ProgressCardOverflow(newlyDrawnCard = null, isEndTurnCheck = isEndTurnBlock)
+                resolvedForActor && (isLocalHudPlayer(actorPid, st) || isEndTurnBlock) -> null
+                else -> st.activeModal
+            }
+            st.copy(
+                players = nextPlayers,
+                progressDecks = nextDecks,
+                pendingProgressCardDiscards = nextPending,
+                activeModal = nextModal
+            )
+        }
+
+        addLog(
+            "${actorLabel(actorPid)} returned 1 Progress Card face down to the bottom of the ${returnedCard.deck.displayName} deck.",
+            AncientGlyph.SCROLL
+        )
+
+        if (_state.value.pendingProgressCardDiscards.isEmpty() && progressDiscardDeferred != null) {
+            val def = progressDiscardDeferred
+            progressDiscardDeferred = null
+            def?.complete(Unit)
+        } else if (isEndTurnBlock && remainingOrdinary <= ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS) {
+            SoundSynthesizer.sfxTurnEnd()
+            if (isLocal) emitHaptic(TactilePulse.STONE_TAP)
+            advanceToNextTurn()
+        } else if (!s.playMode.isLan && !s.playMode.isOnline) {
+            autoSaveNow()
+        }
     }
 
     private suspend fun resolveBarbarianRaid() {
@@ -2983,6 +3171,10 @@ class GameViewModel : ViewModel() {
             }
             val topStr = contributions.values.maxOrNull() ?: 0
             val topPlayers = contributions.filterValues { it == topStr && topStr > 0 }.keys.toList()
+
+            val raidVpReveals = mutableListOf<Triple<Int, String, ProgressCardType>>()
+            val raidOffTurnOverflows = linkedMapOf<Int, ProgressCardType>()
+            val activePlayerId = _state.value.currentPlayer
 
             val reportSummary = if (topPlayers.size == 1) {
                 val heroId = topPlayers.first()
@@ -3010,7 +3202,17 @@ class GameViewModel : ViewModel() {
                             val list = deckChoice.value.toMutableList()
                             val card = list.removeAt(list.lastIndex)
                             decks[deckChoice.key] = list
-                            updated[tid] = updated[tid].copy(progressCards = updated[tid].progressCards + card)
+                            val targetP = updated[tid]
+                            if (card.isVictoryPoint) {
+                                raidVpReveals.add(Triple(tid, targetP.name, card))
+                                updated[tid] = targetP.copy(revealedVpProgressCards = targetP.revealedVpProgressCards + card)
+                            } else {
+                                val nextHand = targetP.progressCards + card
+                                if (tid != activePlayerId && nextHand.count { !it.isVictoryPoint } > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS) {
+                                    raidOffTurnOverflows[tid] = card
+                                }
+                                updated[tid] = targetP.copy(progressCards = nextHand)
+                            }
                         }
                     }
                     st.copy(players = updated, progressDecks = decks)
@@ -3020,8 +3222,15 @@ class GameViewModel : ViewModel() {
                 "Barbarians arrived with no cities to raid."
             }
 
+            for ((vpPid, vpName, vpCard) in raidVpReveals) {
+                spawnHudVpDelta(vpPid, +1, "+1 VP", vpCard.glyph)
+                addLog("$vpName drew ${vpCard.displayName} and revealed it face up for +1 VP!", vpCard.glyph)
+            }
             deactivateAllKnightsAndResetBarbarians()
             addLog(reportSummary, AncientGlyph.SHIELD)
+            if (raidOffTurnOverflows.isNotEmpty()) {
+                resolveOffTurnProgressCardOverflows(raidOffTurnOverflows)
+            }
             _state.update {
                 it.copy(
                     activeModal = ActiveModal.BarbarianReport(
@@ -3590,7 +3799,11 @@ class GameViewModel : ViewModel() {
                     board = snap.board,
                     buildings = snap.buildings,
                     roads = snap.roads,
-                    devDeckNotEmpty = snap.devDeck.isNotEmpty()
+                    devDeckNotEmpty = snap.devDeck.isNotEmpty(),
+                    ships = snap.ships,
+                    knights = snap.knights,
+                    barbarianPosition = snap.barbarianPosition,
+                    metropolises = snap.metropolises
                 )
                 var newRes = CatanRulesEngine.spendResources(p.res, discardRes)
                 var leftToDrop = (mustDrop - discardRes.values.sum()).coerceAtLeast(0)
@@ -3673,51 +3886,25 @@ class GameViewModel : ViewModel() {
             }
             addLog(prompt, AncientGlyph.ROBBER)
         } else {
-            val geminiRobber = if (sNow.geminiAiEnabled) {
-                runGeminiDecision("Robber/Pirate") {
-                    GeminiTacticalAdvisor.chooseRobberOrPirateMove(
-                        aiId = rollerId,
-                        robberHex = sNow.robberHex,
-                        pirateHex = sNow.pirateHex,
-                        vpTarget = sNow.vpTarget,
-                        difficulty = sNow.activeAiDifficulty,
-                        board = sNow.board,
-                        buildings = sNow.buildings,
-                        ships = sNow.ships,
-                        players = sNow.players,
-                        longestRoadOwner = sNow.longestRoadOwner,
-                        largestArmyOwner = sNow.largestArmyOwner,
-                        metropolises = sNow.metropolises,
-                        merchant = sNow.merchant
-                    )
-                }
-            } else null
-
-            if (geminiRobber != null) {
-                if (geminiRobber.movePirate) {
-                    executePirateArrival(rollerId, geminiRobber.hexId, preferredVictimId = geminiRobber.victimId)
-                } else {
-                    executeRobberArrival(rollerId, geminiRobber.hexId, preferredVictimId = geminiRobber.victimId)
-                }
+            val (movePirate, targetHex) = ExpansionAiEngine.chooseRobberOrPirateTarget(
+                aiId = rollerId,
+                robberHex = sNow.robberHex,
+                pirateHex = sNow.pirateHex,
+                vpTarget = sNow.vpTarget,
+                difficulty = sNow.activeAiDifficulty,
+                board = sNow.board,
+                buildings = sNow.buildings,
+                ships = sNow.ships,
+                players = sNow.players,
+                longestRoadOwner = sNow.longestRoadOwner,
+                largestArmyOwner = sNow.largestArmyOwner,
+                metropolises = sNow.metropolises,
+                merchant = sNow.merchant
+            )
+            if (movePirate) {
+                executePirateArrival(rollerId, targetHex)
             } else {
-                val (movePirate, targetHex) = ExpansionAiEngine.chooseRobberOrPirateTarget(
-                    aiId = rollerId,
-                    robberHex = sNow.robberHex,
-                    pirateHex = sNow.pirateHex,
-                    vpTarget = sNow.vpTarget,
-                    difficulty = sNow.activeAiDifficulty,
-                    board = sNow.board,
-                    buildings = sNow.buildings,
-                    ships = sNow.ships,
-                    players = sNow.players,
-                    longestRoadOwner = sNow.longestRoadOwner,
-                    largestArmyOwner = sNow.largestArmyOwner
-                )
-                if (movePirate) {
-                    executePirateArrival(rollerId, targetHex)
-                } else {
-                    executeRobberArrival(rollerId, targetHex)
-                }
+                executeRobberArrival(rollerId, targetHex)
             }
         }
     }
@@ -3876,7 +4063,9 @@ class GameViewModel : ViewModel() {
                 players = s.players,
                 buildings = s.buildings,
                 longestRoadOwner = s.longestRoadOwner,
-                largestArmyOwner = s.largestArmyOwner
+                largestArmyOwner = s.largestArmyOwner,
+                metropolises = s.metropolises,
+                merchant = s.merchant
             )
         }
         performSteal(thiefId, victimId)
@@ -3930,7 +4119,9 @@ class GameViewModel : ViewModel() {
                 players = s.players,
                 buildings = s.buildings,
                 longestRoadOwner = s.longestRoadOwner,
-                largestArmyOwner = s.largestArmyOwner
+                largestArmyOwner = s.largestArmyOwner,
+                metropolises = s.metropolises,
+                merchant = s.merchant
             )
         }
 
@@ -4141,102 +4332,6 @@ class GameViewModel : ViewModel() {
 
         emitHaptic(TactilePulse.STONE_TAP)
 
-        val activeGives = giveMap.filterValues { it > 0 }
-        val activeGets = getMap.filterValues { it > 0 }
-
-        if (s.geminiAiEnabled && activeGives.isNotEmpty() && activeGets.isNotEmpty()) {
-            _state.update {
-                it.copy(
-                    rivalTradeStatus = RivalTradeStatus.Evaluating,
-                    tradeFeedbackMsg = ""
-                )
-            }
-            try {
-                viewModelScope.launch {
-                    val snapshot = _state.value
-                    val geminiBatch = runGeminiDecision("Table Trade") {
-                        GeminiTacticalAdvisor.evaluateTableTradeBatch(
-                            humanId = pid,
-                            playerGives = activeGives,
-                            playerRequests = activeGets,
-                            vpTarget = snapshot.vpTarget,
-                            difficulty = snapshot.activeAiDifficulty,
-                            players = snapshot.players,
-                            buildings = snapshot.buildings,
-                            longestRoadOwner = snapshot.longestRoadOwner,
-                            largestArmyOwner = snapshot.largestArmyOwner,
-                            metropolises = snapshot.metropolises,
-                            merchant = snapshot.merchant
-                        )
-                    }
-                    val round = if (geminiBatch != null) {
-                        val aiRivals = snapshot.players.filter { !it.isHuman && it.id != pid }
-                        val responses = aiRivals.map { rival ->
-                            val dec = geminiBatch[rival.id]
-                            when (dec?.decision) {
-                                RivalTradeDecision.ACCEPT -> RivalTradeProposal(
-                                    rivalId = rival.id,
-                                    rivalName = rival.name,
-                                    decision = RivalTradeDecision.ACCEPT,
-                                    dialogue = "",
-                                    moodTag = "TACTICAL",
-                                    playerGives = activeGives,
-                                    playerReceives = activeGets
-                                )
-                                RivalTradeDecision.COUNTER -> RivalTradeProposal(
-                                    rivalId = rival.id,
-                                    rivalName = rival.name,
-                                    decision = RivalTradeDecision.COUNTER,
-                                    dialogue = "",
-                                    moodTag = "TACTICAL",
-                                    playerGives = dec.counterPlayerGives,
-                                    playerReceives = dec.counterPlayerReceives
-                                )
-                                else -> RivalTradeProposal(
-                                    rivalId = rival.id,
-                                    rivalName = rival.name,
-                                    decision = RivalTradeDecision.REJECT,
-                                    dialogue = "",
-                                    moodTag = "TACTICAL"
-                                )
-                            }
-                        }
-                        TableTradeRoundResult(
-                            proposedGives = activeGives,
-                            proposedReceives = activeGets,
-                            responses = responses
-                        )
-                    } else {
-                        RivalPersonaAiEngine.negotiateTableTradeWithAllAi(
-                            playerGives = activeGives,
-                            playerRequests = activeGets,
-                            vpTarget = snapshot.vpTarget,
-                            players = snapshot.players,
-                            buildings = snapshot.buildings,
-                            longestRoadOwner = snapshot.longestRoadOwner,
-                            largestArmyOwner = snapshot.largestArmyOwner,
-                            difficulty = snapshot.activeAiDifficulty
-                        )
-                    }
-                    _state.update {
-                        it.copy(
-                            rivalTradeStatus = RivalTradeStatus.TableEvaluated(round),
-                            tradeFeedbackMsg = ""
-                        )
-                    }
-                    val anyInterested = round.responses.any { it.decision != RivalTradeDecision.REJECT }
-                    if (anyInterested) {
-                        SoundSynthesizer.sfxBronzeLatch()
-                    } else {
-                        SoundSynthesizer.sfxTradeRejected()
-                    }
-                }
-                return
-            } catch (_: IllegalStateException) {
-                // Pure JVM unit test without Dispatchers.Main — fall through to synchronous heuristic
-            }
-        }
-
         val round = RivalPersonaAiEngine.negotiateTableTradeWithAllAi(
             playerGives = giveMap,
             playerRequests = getMap,
@@ -4245,7 +4340,15 @@ class GameViewModel : ViewModel() {
             buildings = s.buildings,
             longestRoadOwner = s.longestRoadOwner,
             largestArmyOwner = s.largestArmyOwner,
-            difficulty = s.activeAiDifficulty
+            difficulty = s.activeAiDifficulty,
+            board = s.board,
+            roads = s.roads,
+            ships = s.ships,
+            knights = s.knights,
+            metropolises = s.metropolises,
+            merchant = s.merchant,
+            barbarianPosition = s.barbarianPosition,
+            devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty()
         )
         _state.update {
             it.copy(
@@ -4407,7 +4510,15 @@ class GameViewModel : ViewModel() {
             buildings = s.buildings,
             longestRoadOwner = s.longestRoadOwner,
             largestArmyOwner = s.largestArmyOwner,
-            difficulty = s.activeAiDifficulty
+            difficulty = s.activeAiDifficulty,
+            board = s.board,
+            roads = s.roads,
+            ships = s.ships,
+            knights = s.knights,
+            metropolises = s.metropolises,
+            merchant = s.merchant,
+            barbarianPosition = s.barbarianPosition,
+            devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty()
         )
 
         if (proposal.decision == RivalTradeDecision.ACCEPT &&
@@ -4483,7 +4594,15 @@ class GameViewModel : ViewModel() {
             longestRoadOwner = s.longestRoadOwner,
             largestArmyOwner = s.largestArmyOwner,
             difficulty = s.activeAiDifficulty,
-            broadcastContext = broadcast
+            broadcastContext = broadcast,
+            board = s.board,
+            roads = s.roads,
+            ships = s.ships,
+            knights = s.knights,
+            metropolises = s.metropolises,
+            merchant = s.merchant,
+            barbarianPosition = s.barbarianPosition,
+            devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty()
         )
 
         if (evaluation.decision == RivalTradeDecision.ACCEPT &&
@@ -4922,14 +5041,6 @@ class GameViewModel : ViewModel() {
             return
         }
 
-        if (s.geminiAiEnabled) {
-            negotiateTableTradeWithAi(
-                giveMap = activeGives,
-                getMap = activeGets
-            )
-            return
-        }
-
         val (partner, _) = CatanRulesEngine.evaluateAiTradePartner(
             giveMap = activeGives,
             getMap = activeGets,
@@ -5165,11 +5276,66 @@ class GameViewModel : ViewModel() {
     // CITIES & KNIGHTS: KNIGHT ACTIONS, CITY IMPROVEMENTS & PROGRESS CARDS
     // =========================================================================
 
+    fun highlightKnightOnMap(vertexId: Int?, closeModal: Boolean = false) {
+        SoundSynthesizer.sfxStoneButtonClick()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { st ->
+            st.copy(
+                highlightedKnightVertex = vertexId,
+                activeModal = if (closeModal) null else st.activeModal
+            )
+        }
+    }
+
+    fun clearKnightHighlight() {
+        if (_state.value.highlightedKnightVertex == null) return
+        _state.update { it.copy(highlightedKnightVertex = null) }
+    }
+
+    fun startRecruitKnightFromModal() {
+        val s = _state.value
+        if (s.playMode.isRemoteClient) {
+            if (s.busy || s.phase != GamePhase.PLAY || !s.isLocalPlayersTurn || !s.hasRolled) return
+            SoundSynthesizer.sfxBronzeLatch()
+            emitHaptic(TactilePulse.STONE_TAP)
+            _state.update { it.copy(activeModal = null, highlightedKnightVertex = null) }
+            if (s.uiMode != UiMode.PLACE_KNIGHT) {
+                sendRemoteClientAction("TOGGLE_BUILD_MODE", mapOf("mode" to UiMode.PLACE_KNIGHT.name))
+            }
+            return
+        }
+        if (!canActOnCurrentTurn(s) || s.phase != GamePhase.PLAY || !s.hasRolled) return
+        val pid = s.currentPlayer
+        val p = s.players.getOrNull(pid) ?: return
+        val canRecruit = ExpansionRulesEngine.canRecruitBasicKnight(pid, s.knights) &&
+            CatanRulesEngine.canAfford(p, BUILD_COST_KNIGHT) &&
+            ExpansionRulesEngine.getValidKnightPlacementVertices(pid, s.board, s.buildings, s.roads, s.ships, s.knights).isNotEmpty()
+        if (!canRecruit) return
+        if (isLocalHudPlayer(pid, s)) {
+            SoundSynthesizer.sfxBronzeLatch()
+            emitHaptic(TactilePulse.STONE_TAP)
+        }
+        _state.update {
+            it.copy(
+                activeModal = null,
+                highlightedKnightVertex = null,
+                selectedMoveShipEdge = null,
+                selectedKnightVertex = null,
+                uiMode = UiMode.PLACE_KNIGHT
+            )
+        }
+    }
+
     fun activateKnight(vertexId: Int) {
         val s = _state.value
         if (s.playMode.isRemoteClient) {
             sendRemoteClientAction("ACTIVATE_KNIGHT", mapOf("vid" to vertexId))
-            _state.update { it.copy(activeModal = null) }
+            _state.update { st ->
+                st.copy(
+                    highlightedKnightVertex = vertexId,
+                    activeModal = if (st.activeModal is ActiveModal.KnightActions) st.activeModal else null
+                )
+            }
             return
         }
         if (!canActOnCurrentTurn(s)) return
@@ -5186,7 +5352,8 @@ class GameViewModel : ViewModel() {
             st.copy(
                 players = newPlayers,
                 knights = st.knights + (vertexId to knight.copy(isActive = true)),
-                activeModal = null
+                highlightedKnightVertex = if (st.activeModal is ActiveModal.KnightActions) vertexId else null,
+                activeModal = if (st.activeModal is ActiveModal.KnightActions) st.activeModal else null
             )
         }
         if (isLocal) {
@@ -5202,7 +5369,12 @@ class GameViewModel : ViewModel() {
         val s = _state.value
         if (s.playMode.isRemoteClient) {
             sendRemoteClientAction("PROMOTE_KNIGHT", mapOf("vid" to vertexId))
-            _state.update { it.copy(activeModal = null) }
+            _state.update { st ->
+                st.copy(
+                    highlightedKnightVertex = vertexId,
+                    activeModal = if (st.activeModal is ActiveModal.KnightActions) st.activeModal else null
+                )
+            }
             return
         }
         if (!canActOnCurrentTurn(s)) return
@@ -5222,7 +5394,8 @@ class GameViewModel : ViewModel() {
                 players = newPlayers,
                 knights = st.knights + (vertexId to promoted),
                 smithUpgradesLeft = if (freeSmith) (st.smithUpgradesLeft - 1).coerceAtLeast(0) else st.smithUpgradesLeft,
-                activeModal = null
+                highlightedKnightVertex = if (st.activeModal is ActiveModal.KnightActions) vertexId else null,
+                activeModal = if (st.activeModal is ActiveModal.KnightActions) st.activeModal else null
             )
         }
         if (!freeSmith && isLocal) BUILD_COST_KNIGHT.forEach { (r, n) -> spawnCardDelta(r, -n) }
@@ -5236,7 +5409,7 @@ class GameViewModel : ViewModel() {
         val s = _state.value
         if (s.playMode.isRemoteClient) {
             sendRemoteClientAction("START_MOVE_KNIGHT", mapOf("vid" to vertexId))
-            _state.update { it.copy(activeModal = null) }
+            _state.update { it.copy(activeModal = null, highlightedKnightVertex = null) }
             return
         }
         if (!canActOnCurrentTurn(s)) return
@@ -5250,6 +5423,7 @@ class GameViewModel : ViewModel() {
         _state.update {
             it.copy(
                 activeModal = null,
+                highlightedKnightVertex = null,
                 selectedKnightVertex = vertexId,
                 uiMode = UiMode.MOVE_KNIGHT_DEST
             )
@@ -5260,7 +5434,7 @@ class GameViewModel : ViewModel() {
         val s = _state.value
         if (s.playMode.isRemoteClient) {
             sendRemoteClientAction("CHASE_ROBBER_KNIGHT", mapOf("vid" to vertexId))
-            _state.update { it.copy(activeModal = null) }
+            _state.update { it.copy(activeModal = null, highlightedKnightVertex = null) }
             return
         }
         if (!canActOnCurrentTurn(s)) return
@@ -5274,6 +5448,7 @@ class GameViewModel : ViewModel() {
             st.copy(
                 knights = st.knights + (vertexId to knight.copy(isActive = false, actedTurn = st.turnNumber)),
                 activeModal = null,
+                highlightedKnightVertex = null,
                 uiMode = moveMode
             )
         }
@@ -5751,6 +5926,28 @@ class GameViewModel : ViewModel() {
             return
         }
         if (!canActOnCurrentTurn(s) || s.phase != GamePhase.PLAY || !s.hasRolled || s.uiMode in blockedModes || s.freeRoadsLeft > 0) return
+        val activeP = s.players.getOrNull(s.currentPlayer)
+        if (s.board.expansionMode.hasCitiesAndKnights &&
+            activeP != null &&
+            activeP.ordinaryProgressCards.size > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
+        ) {
+            SoundSynthesizer.sfxTradeRejected()
+            if (isLocalHudPlayer(s.currentPlayer, s)) emitHaptic(TactilePulse.REJECT)
+            _state.update {
+                it.copy(
+                    activeModal = ActiveModal.ProgressCardOverflow(
+                        newlyDrawnCard = null,
+                        isEndTurnCheck = true
+                    ),
+                    progressCardReveal = null
+                )
+            }
+            addLog(
+                "${activeP.name} holds ${activeP.ordinaryProgressCards.size} Progress Cards (max 4) — select 1 to return to its deck bottom before ending turn.",
+                AncientGlyph.SCROLL
+            )
+            return
+        }
         SoundSynthesizer.sfxTurnEnd()
         if (isLocalHudPlayer(s.currentPlayer, s)) emitHaptic(TactilePulse.STONE_TAP)
         advanceToNextTurn()
@@ -5783,6 +5980,7 @@ class GameViewModel : ViewModel() {
                 shipMovedThisTurn = false,
                 selectedMoveShipEdge = null,
                 selectedKnightVertex = null,
+                highlightedKnightVertex = null,
                 craneDiscountActive = false,
                 medicineDiscountActive = false,
                 smithUpgradesLeft = 0,
@@ -5809,32 +6007,63 @@ class GameViewModel : ViewModel() {
         }
     }
 
+    private fun canAiBankTradeFor(
+        ai: PlayerState,
+        targetCost: Map<ResourceType, Int>,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        merchant: MerchantPiece?
+    ): Boolean {
+        val simRes = ai.res.toMutableMap()
+        for ((needRes, needQty) in targetCost) {
+            while ((simRes[needRes] ?: 0) < needQty) {
+                val giveCandidate = ResourceType.entries
+                    .filter { it != needRes }
+                    .mapNotNull { giveRes ->
+                        val rate = ExpansionRulesEngine.getEffectiveResourceTradeRate(ai.id, giveRes, board, buildings, merchant)
+                        val reserve = targetCost[giveRes] ?: 0
+                        val surplus = (simRes[giveRes] ?: 0) - reserve
+                        if (surplus >= rate) Triple(giveRes, rate, surplus) else null
+                    }
+                    .minWithOrNull(compareBy<Triple<ResourceType, Int, Int>> { it.second }.thenByDescending { it.third })
+                    ?: return false
+                simRes[giveCandidate.first] = (simRes[giveCandidate.first] ?: giveCandidate.second) - giveCandidate.second
+                simRes[needRes] = (simRes[needRes] ?: 0) + 1
+            }
+        }
+        return targetCost.all { (r, q) -> (simRes[r] ?: 0) >= q }
+    }
+
     private fun aiBankTradeFor(pid: Int, targetCost: Map<ResourceType, Int>): Boolean {
-        var playersList = _state.value.players.toMutableList()
+        val snap = _state.value
+        val playersList = snap.players.toMutableList()
         var ai = playersList[pid]
-        val board = _state.value.board
-        val buildings = _state.value.buildings
+        val board = snap.board
+        val buildings = snap.buildings
+        val merchant = snap.merchant
         val logs = mutableListOf<String>()
 
         for ((needRes, needQty) in targetCost) {
             while ((ai.res[needRes] ?: 0) < needQty) {
-                var traded = false
-                for (giveRes in ResourceType.entries) {
-                    if (giveRes == needRes) continue
-                    val rate = CatanRulesEngine.getTradeRate(pid, giveRes, board, buildings)
-                    val reserve = targetCost[giveRes] ?: 0
-                    if ((ai.res[giveRes] ?: 0) - reserve >= rate) {
-                        val mutableRes = ai.res.toMutableMap()
-                        mutableRes[giveRes] = (mutableRes[giveRes] ?: rate) - rate
-                        mutableRes[needRes] = (mutableRes[needRes] ?: 0) + 1
-                        ai = ai.copy(res = mutableRes)
-                        playersList[pid] = ai
-                        logs.add("${ai.name} traded $rate ${giveRes.displayName} → 1 ${needRes.displayName}.")
-                        traded = true
-                        break
+                val giveCandidate = ResourceType.entries
+                    .filter { it != needRes }
+                    .mapNotNull { giveRes ->
+                        val rate = ExpansionRulesEngine.getEffectiveResourceTradeRate(pid, giveRes, board, buildings, merchant)
+                        val reserve = targetCost[giveRes] ?: 0
+                        val surplus = (ai.res[giveRes] ?: 0) - reserve
+                        if (surplus >= rate) Triple(giveRes, rate, surplus) else null
                     }
-                }
-                if (!traded) {
+                    .minWithOrNull(compareBy<Triple<ResourceType, Int, Int>> { it.second }.thenByDescending { it.third })
+
+                if (giveCandidate != null) {
+                    val (giveRes, rate, _) = giveCandidate
+                    val mutableRes = ai.res.toMutableMap()
+                    mutableRes[giveRes] = (mutableRes[giveRes] ?: rate) - rate
+                    mutableRes[needRes] = (mutableRes[needRes] ?: 0) + 1
+                    ai = ai.copy(res = mutableRes)
+                    playersList[pid] = ai
+                    logs.add("${ai.name} traded $rate ${giveRes.displayName} → 1 ${needRes.displayName}.")
+                } else {
                     _state.update { it.copy(players = playersList) }
                     logs.forEach { addLog(it) }
                     return false
@@ -5866,38 +6095,22 @@ class GameViewModel : ViewModel() {
                     val isSeafarers = s1.board.expansionMode.hasSeafarers
                     val expectedSettlements = (s1.setupIdx / s1.players.size) + 1
                     val existingAiSettlements = s1.buildings.entries.filter { it.value.owner == pid }.map { it.key }
-                    var geminiPreferShip: Boolean? = null
                     val chosenV = if (existingAiSettlements.size >= expectedSettlements) {
                         s1.setupLastSettlement ?: existingAiSettlements.last()
                     } else {
                         val validV = CatanRulesEngine.getValidSettlementVertices(
                             pid, true, s1.board, s1.buildings, s1.roads, s1.ships, s1.knights
                         )
-                        val geminiSetup = if (s1.geminiAiEnabled && validV.size >= 2) {
-                            runGeminiDecision("Setup") {
-                                GeminiTacticalAdvisor.chooseSetupMove(
-                                    aiId = pid,
-                                    validVertices = validV,
-                                    isRound2 = isRound2,
-                                    isSeafarers = isSeafarers,
-                                    isCK = isCK,
-                                    difficulty = difficulty,
-                                    board = s1.board,
-                                    buildings = s1.buildings,
-                                    roads = s1.roads,
-                                    ships = s1.ships
-                                )
-                            }
-                        } else null
-                        geminiPreferShip = geminiSetup?.preferShip
-                        val pickedV = geminiSetup?.vertexId ?: AiStrategyEngine.chooseSettlementVertex(
+                        val pickedV = AiStrategyEngine.chooseSettlementVertex(
                             aiId = pid,
                             validVertices = validV,
                             isSetup = true,
                             difficulty = difficulty,
                             board = s1.board,
                             buildings = s1.buildings,
-                            roads = s1.roads
+                            roads = s1.roads,
+                            isRound2 = isRound2,
+                            isCitiesAndKnights = isCK
                         )
                         val placeAsCity = isRound2 && isCK
                         placeSettlementInternal(pid, pickedV, isFree = true, asCity = placeAsCity)
@@ -5919,21 +6132,17 @@ class GameViewModel : ViewModel() {
                         )
                     } else emptyList()
 
-                    val preferShip = if (isSeafarers && validShips.isNotEmpty() && geminiPreferShip != null) {
-                        geminiPreferShip == true || validE.isEmpty()
-                    } else {
-                        ExpansionAiEngine.shouldPreferStartingShip(
-                            aiId = pid,
-                            settlementVertexId = chosenV,
-                            validRoadEdges = validE,
-                            validShipEdges = validShips,
-                            difficulty = difficulty,
-                            board = s2.board,
-                            buildings = s2.buildings,
-                            ships = s2.ships,
-                            players = s2.players
-                        )
-                    }
+                    val preferShip = ExpansionAiEngine.shouldPreferStartingShip(
+                        aiId = pid,
+                        settlementVertexId = chosenV,
+                        validRoadEdges = validE,
+                        validShipEdges = validShips,
+                        difficulty = difficulty,
+                        board = s2.board,
+                        buildings = s2.buildings,
+                        ships = s2.ships,
+                        players = s2.players
+                    )
                     if (preferShip) {
                         val chosenS = ExpansionAiEngine.chooseShipEdge(
                             aiId = pid,
@@ -5989,7 +6198,9 @@ class GameViewModel : ViewModel() {
                                 buildings = sPre.buildings,
                                 players = sPre.players,
                                 longestRoadOwner = sPre.longestRoadOwner,
-                                largestArmyOwner = sPre.largestArmyOwner
+                                largestArmyOwner = sPre.largestArmyOwner,
+                                metropolises = sPre.metropolises,
+                                merchant = sPre.merchant
                             )
                         if (playKnight) {
                             val newDev = aiPre.dev.toMutableList().apply { removeAt(knightIdx) }
@@ -6002,33 +6213,7 @@ class GameViewModel : ViewModel() {
                             updateAwardsAndCheckState()
                             addLog("$aiName played a Knight!", AncientGlyph.SWORD)
                             val sAfterKnight = _state.value
-                            val geminiKnightRobber = if (sAfterKnight.geminiAiEnabled) {
-                                runGeminiDecision("Knight") {
-                                    GeminiTacticalAdvisor.chooseRobberOrPirateMove(
-                                        aiId = pid,
-                                        robberHex = sAfterKnight.robberHex,
-                                        pirateHex = sAfterKnight.pirateHex,
-                                        vpTarget = sAfterKnight.vpTarget,
-                                        difficulty = difficulty,
-                                        board = sAfterKnight.board,
-                                        buildings = sAfterKnight.buildings,
-                                        ships = sAfterKnight.ships,
-                                        players = sAfterKnight.players,
-                                        longestRoadOwner = sAfterKnight.longestRoadOwner,
-                                        largestArmyOwner = sAfterKnight.largestArmyOwner,
-                                        metropolises = sAfterKnight.metropolises,
-                                        merchant = sAfterKnight.merchant
-                                    )
-                                }
-                            } else null
-
-                            if (geminiKnightRobber != null) {
-                                if (geminiKnightRobber.movePirate) {
-                                    executePirateArrival(pid, geminiKnightRobber.hexId, preferredVictimId = geminiKnightRobber.victimId)
-                                } else {
-                                    executeRobberArrival(pid, geminiKnightRobber.hexId, preferredVictimId = geminiKnightRobber.victimId)
-                                }
-                            } else if (isSeafarers) {
+                            if (isSeafarers) {
                                 val (movePirate, targetHex) = ExpansionAiEngine.chooseRobberOrPirateTarget(
                                     aiId = pid,
                                     robberHex = sAfterKnight.robberHex,
@@ -6040,7 +6225,9 @@ class GameViewModel : ViewModel() {
                                     ships = sAfterKnight.ships,
                                     players = sAfterKnight.players,
                                     longestRoadOwner = sAfterKnight.longestRoadOwner,
-                                    largestArmyOwner = sAfterKnight.largestArmyOwner
+                                    largestArmyOwner = sAfterKnight.largestArmyOwner,
+                                    metropolises = sAfterKnight.metropolises,
+                                    merchant = sAfterKnight.merchant
                                 )
                                 if (movePirate) executePirateArrival(pid, targetHex)
                                 else executeRobberArrival(pid, targetHex)
@@ -6054,7 +6241,9 @@ class GameViewModel : ViewModel() {
                                     buildings = sAfterKnight.buildings,
                                     players = sAfterKnight.players,
                                     longestRoadOwner = sAfterKnight.longestRoadOwner,
-                                    largestArmyOwner = sAfterKnight.largestArmyOwner
+                                    largestArmyOwner = sAfterKnight.largestArmyOwner,
+                                    metropolises = sAfterKnight.metropolises,
+                                    merchant = sAfterKnight.merchant
                                 )
                                 executeRobberArrival(pid, targetHex)
                             }
@@ -6062,9 +6251,48 @@ class GameViewModel : ViewModel() {
                         }
                     }
 
+                    // 1.5 Pre-roll Alchemist (Cities & Knights only)
+                    var alchemistDice: Pair<Int, Int>? = null
+                    if (isCK) {
+                        val sAlch = _state.value
+                        val aiAlch = sAlch.players[pid]
+                        val alchIdx = aiAlch.progressCards.indexOf(ProgressCardType.ALCHEMIST)
+                        if (alchIdx != -1) {
+                            val chosenPair = ExpansionAiEngine.chooseAlchemistDice(
+                                aiId = pid,
+                                difficulty = difficulty,
+                                robberHex = sAlch.robberHex,
+                                vpTarget = sAlch.vpTarget,
+                                board = sAlch.board,
+                                buildings = sAlch.buildings,
+                                cityWalls = sAlch.cityWalls,
+                                players = sAlch.players,
+                                longestRoadOwner = sAlch.longestRoadOwner,
+                                largestArmyOwner = sAlch.largestArmyOwner,
+                                metropolises = sAlch.metropolises,
+                                merchant = sAlch.merchant
+                            )
+                            if (chosenPair != null) {
+                                alchemistDice = chosenPair
+                                _state.update { st ->
+                                    val p = st.players[pid]
+                                    val hand = p.progressCards.toMutableList().apply { removeAt(alchIdx) }
+                                    val updated = st.players.toMutableList().apply { set(pid, p.copy(progressCards = hand)) }
+                                    st.copy(players = updated)
+                                }
+                                SoundSynthesizer.sfxDevCard(hushed = true)
+                                addLog(
+                                    "$aiName played Alchemist and set the dice to ${chosenPair.first} + ${chosenPair.second}!",
+                                    ProgressCardType.ALCHEMIST.glyph
+                                )
+                                delay(speedDelay(420))
+                            }
+                        }
+                    }
+
                     // 2. Roll Dice (+ Event Die in Cities & Knights)
-                    val d1 = Random.nextInt(1, 7)
-                    val d2 = Random.nextInt(1, 7)
+                    val d1 = alchemistDice?.first ?: Random.nextInt(1, 7)
+                    val d2 = alchemistDice?.second ?: Random.nextInt(1, 7)
                     val eventDie = if (isCK) ExpansionRulesEngine.rollEventDie() else null
                     _state.update {
                         it.copy(
@@ -6102,7 +6330,6 @@ class GameViewModel : ViewModel() {
                 delay(speedDelay(650))
 
                 // 3. Play Base Dev Cards OR C&K Progress Cards
-                var geminiTurnCalls = 0
                 if (isCK) {
                     var playedCount = 0
                     while (playedCount < 2) {
@@ -6121,7 +6348,8 @@ class GameViewModel : ViewModel() {
                             metropolises = sProg.metropolises,
                             merchant = sProg.merchant,
                             longestRoadOwner = sProg.longestRoadOwner,
-                            largestArmyOwner = sProg.largestArmyOwner
+                            largestArmyOwner = sProg.largestArmyOwner,
+                            robberHex = sProg.robberHex
                         ) ?: break
                         val cardIdx = aiProg.progressCards.indexOf(chosenCard)
                         if (cardIdx < 0) break
@@ -6139,30 +6367,7 @@ class GameViewModel : ViewModel() {
                         val rbIdx = aiDev.dev.indexOf(DevCardType.ROAD_BUILDING)
                         val canRb = rbIdx != -1 && (aiDev.roadsLeft > 0 || (isSeafarers && aiDev.shipsLeft > 0))
 
-                        val devOptions = buildList {
-                            if (yopIdx != -1) add(GeminiTurnActionOption("PLAY_YOP", "Play Year of Plenty (+2 chosen resources)"))
-                            if (monoIdx != -1) add(GeminiTurnActionOption("PLAY_MONOPOLY", "Play Monopoly (take 1 resource type from all rivals)"))
-                            if (canRb) add(GeminiTurnActionOption("PLAY_ROAD_BUILDING", "Play Road Building (2 free roads/ships)"))
-                        }
-                        val geminiDevChoice = if (sDev.geminiAiEnabled && devOptions.isNotEmpty() && geminiTurnCalls < 2) {
-                            geminiTurnCalls++
-                            runGeminiDecision("Dev Card") {
-                                GeminiTacticalAdvisor.chooseTurnAction(
-                                    aiId = pid,
-                                    vpTarget = sDev.vpTarget,
-                                    difficulty = difficulty,
-                                    options = devOptions + GeminiTurnActionOption("HOLD_DEV", "Save dev card for a later turn"),
-                                    players = sDev.players,
-                                    buildings = sDev.buildings,
-                                    longestRoadOwner = sDev.longestRoadOwner,
-                                    largestArmyOwner = sDev.largestArmyOwner,
-                                    metropolises = sDev.metropolises,
-                                    merchant = sDev.merchant
-                                )
-                            }
-                        } else null
-
-                        val chosenDevCode = geminiDevChoice?.actionCode ?: when {
+                        val chosenDevCode = when {
                             yopIdx != -1 -> "PLAY_YOP"
                             monoIdx != -1 -> "PLAY_MONOPOLY"
                             canRb -> "PLAY_ROAD_BUILDING"
@@ -6170,7 +6375,7 @@ class GameViewModel : ViewModel() {
                         }
 
                         if (chosenDevCode == "PLAY_YOP" && yopIdx != -1) {
-                            val fallbackYop = AiStrategyEngine.chooseYearOfPlentyResources(
+                            val (r1, r2) = AiStrategyEngine.chooseYearOfPlentyResources(
                                 ai = aiDev,
                                 difficulty = difficulty,
                                 board = sDev.board,
@@ -6178,8 +6383,6 @@ class GameViewModel : ViewModel() {
                                 roads = sDev.roads,
                                 devDeckNotEmpty = sDev.devDeck.isNotEmpty()
                             )
-                            val r1 = geminiDevChoice?.resource1 ?: fallbackYop.first
-                            val r2 = geminiDevChoice?.resource2 ?: fallbackYop.second
                             val newDev = aiDev.dev.toMutableList().apply { removeAt(yopIdx) }
                             val newRes = aiDev.res.toMutableMap().apply {
                                 put(r1, (get(r1) ?: 0) + 1)
@@ -6193,7 +6396,7 @@ class GameViewModel : ViewModel() {
                             }
                             addLog("$aiName played Year of Plenty.", AncientGlyph.WHEAT_PLENTY)
                         } else if (chosenDevCode == "PLAY_MONOPOLY" && monoIdx != -1) {
-                            val chosenMono = geminiDevChoice?.resource1 ?: AiStrategyEngine.chooseMonopolyResource(
+                            val chosenMono = AiStrategyEngine.chooseMonopolyResource(
                                 aiId = pid,
                                 difficulty = difficulty,
                                 players = sDev.players,
@@ -6288,7 +6491,12 @@ class GameViewModel : ViewModel() {
                         board = sTrade.board,
                         buildings = sTrade.buildings,
                         roads = sTrade.roads,
-                        devDeckNotEmpty = !isCK && sTrade.devDeck.isNotEmpty()
+                        devDeckNotEmpty = !isCK && sTrade.devDeck.isNotEmpty(),
+                        ships = sTrade.ships,
+                        knights = sTrade.knights,
+                        cityWalls = sTrade.cityWalls,
+                        barbarianPosition = sTrade.barbarianPosition,
+                        metropolises = sTrade.metropolises
                     )
                 } else null
                 if (tableOffer != null) {
@@ -6303,7 +6511,9 @@ class GameViewModel : ViewModel() {
                         longestRoadOwner = sTrade.longestRoadOwner,
                         largestArmyOwner = sTrade.largestArmyOwner,
                         vpTarget = sTrade.vpTarget,
-                        difficulty = difficulty
+                        difficulty = difficulty,
+                        metropolises = sTrade.metropolises,
+                        merchant = sTrade.merchant
                     )
                     val allowHumanAiPopup = sTrade.playMode == PlayMode.SOLO
                     val shouldPromptHuman = allowHumanAiPopup && AiStrategyEngine.shouldPromptHumanForAiTableOffer(
@@ -6386,7 +6596,155 @@ class GameViewModel : ViewModel() {
                     }
                 }
 
-                // 4. Build Loop (C&K Improvements & Knights -> Cities -> Settlements -> Ships/Roads -> Dev Cards)
+                // 3.7 Active C&K Knight Tactics (Chase Robber / Move & Displace Enemy Knights)
+                if (isCK) {
+                    val sKnightChase = _state.value
+                    val chaseVid = ExpansionAiEngine.chooseKnightRobberChaseVertex(
+                        aiId = pid,
+                        robberHex = sKnightChase.robberHex,
+                        turnNumber = sKnightChase.turnNumber,
+                        difficulty = difficulty,
+                        barbarianPosition = sKnightChase.barbarianPosition,
+                        board = sKnightChase.board,
+                        buildings = sKnightChase.buildings,
+                        knights = sKnightChase.knights,
+                        metropolises = sKnightChase.metropolises
+                    )
+                    if (chaseVid != null) {
+                        val k = sKnightChase.knights[chaseVid]
+                        if (k != null) {
+                            _state.update { st ->
+                                st.copy(knights = st.knights + (chaseVid to k.copy(isActive = false, actedTurn = st.turnNumber)))
+                            }
+                            spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_FLIP, vertexId = chaseVid, ownerId = pid, durationMs = 280)
+                            SoundSynthesizer.sfxKnightAction(hushed = true)
+                            addLog("$aiName's ${k.tierName} Knight chased away the Robber!", AncientGlyph.SWORD)
+                            val sChaseNow = _state.value
+                            if (isSeafarers) {
+                                val (movePirate, targetHex) = ExpansionAiEngine.chooseRobberOrPirateTarget(
+                                    aiId = pid,
+                                    robberHex = sChaseNow.robberHex,
+                                    pirateHex = sChaseNow.pirateHex,
+                                    vpTarget = sChaseNow.vpTarget,
+                                    difficulty = difficulty,
+                                    board = sChaseNow.board,
+                                    buildings = sChaseNow.buildings,
+                                    ships = sChaseNow.ships,
+                                    players = sChaseNow.players,
+                                    longestRoadOwner = sChaseNow.longestRoadOwner,
+                                    largestArmyOwner = sChaseNow.largestArmyOwner,
+                                    metropolises = sChaseNow.metropolises,
+                                    merchant = sChaseNow.merchant
+                                )
+                                if (movePirate) executePirateArrival(pid, targetHex)
+                                else executeRobberArrival(pid, targetHex)
+                            } else {
+                                val targetHex = AiStrategyEngine.chooseRobberHex(
+                                    aiId = pid,
+                                    robberHex = sChaseNow.robberHex,
+                                    vpTarget = sChaseNow.vpTarget,
+                                    difficulty = difficulty,
+                                    board = sChaseNow.board,
+                                    buildings = sChaseNow.buildings,
+                                    players = sChaseNow.players,
+                                    longestRoadOwner = sChaseNow.longestRoadOwner,
+                                    largestArmyOwner = sChaseNow.largestArmyOwner,
+                                    metropolises = sChaseNow.metropolises,
+                                    merchant = sChaseNow.merchant
+                                )
+                                executeRobberArrival(pid, targetHex)
+                            }
+                            if (checkVictory()) return@launch
+                            delay(speedDelay(460))
+                        }
+                    }
+
+                    val sKnightMove = _state.value
+                    val knightMove = ExpansionAiEngine.chooseKnightMoveAction(
+                        aiId = pid,
+                        robberHex = sKnightMove.robberHex,
+                        turnNumber = sKnightMove.turnNumber,
+                        difficulty = difficulty,
+                        barbarianPosition = sKnightMove.barbarianPosition,
+                        board = sKnightMove.board,
+                        buildings = sKnightMove.buildings,
+                        roads = sKnightMove.roads,
+                        knights = sKnightMove.knights,
+                        players = sKnightMove.players,
+                        longestRoadOwner = sKnightMove.longestRoadOwner,
+                        largestArmyOwner = sKnightMove.largestArmyOwner,
+                        metropolises = sKnightMove.metropolises,
+                        merchant = sKnightMove.merchant
+                    )
+                    if (knightMove != null) {
+                        val (fromVid, toVid) = knightMove
+                        val mover = sKnightMove.knights[fromVid]
+                        val displaced = sKnightMove.knights[toVid]
+                        if (mover != null) {
+                            _state.update { st ->
+                                val mutableKnights = st.knights.toMutableMap()
+                                mutableKnights.remove(fromVid)
+                                mutableKnights[toVid] = mover.copy(isActive = false, actedTurn = st.turnNumber)
+                                st.copy(knights = mutableKnights)
+                            }
+                            spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_DROP, vertexId = toVid, ownerId = pid, durationMs = 290)
+                            SoundSynthesizer.sfxKnightAction(hushed = true)
+                            if (displaced != null) {
+                                val oppName = sKnightMove.players[displaced.owner].name
+                                addLog(
+                                    "$aiName's ${mover.tierName} Knight displaced $oppName's ${displaced.tierName} Knight!",
+                                    AncientGlyph.HELMET
+                                )
+                            } else {
+                                addLog("$aiName marched a ${mover.tierName} Knight along roads.", AncientGlyph.HELMET)
+                            }
+                            updateAwardsAndCheckState()
+                            if (checkVictory()) return@launch
+                            delay(speedDelay(460))
+                        }
+                    }
+                }
+
+                // 3.8 Seafarers Free Ship Relocation (1x per turn on Hard/Master)
+                if (isSeafarers && !_state.value.shipMovedThisTurn) {
+                    val sShipMove = _state.value
+                    val shipMove = ExpansionAiEngine.chooseShipRelocation(
+                        aiId = pid,
+                        turnNumber = sShipMove.turnNumber,
+                        difficulty = difficulty,
+                        board = sShipMove.board,
+                        buildings = sShipMove.buildings,
+                        roads = sShipMove.roads,
+                        ships = sShipMove.ships,
+                        knights = sShipMove.knights,
+                        pirateHex = sShipMove.pirateHex,
+                        players = sShipMove.players,
+                        longestRoadOwner = sShipMove.longestRoadOwner
+                    )
+                    if (shipMove != null) {
+                        val (srcEdge, dstEdge) = shipMove
+                        _state.update { st ->
+                            val oldShip = st.ships[srcEdge] ?: ShipPiece(pid, st.turnNumber)
+                            val updated = (st.ships - srcEdge) + (dstEdge to oldShip)
+                            st.copy(ships = updated, shipMovedThisTurn = true)
+                        }
+                        spawnPieceAnim(
+                            kind = BoardPieceAnimKind.SHIP_GLIDE,
+                            edgeId = dstEdge,
+                            fromEdgeId = srcEdge,
+                            ownerId = pid,
+                            durationMs = 360
+                        )
+                        SoundSynthesizer.sfxMoveShip(hushed = true)
+                        addLog("$aiName sailed a Ship to a new sea lane.", AncientGlyph.SHIP)
+                        revealAdjacentFogHexes(pid, dstEdge)
+                        updateAwardsAndCheckState()
+                        if (checkVictory()) return@launch
+                        delay(speedDelay(480))
+                    }
+                }
+
+                // 4. Utility-Scored Tactical Build Loop (with Smart Hold on Hard/Master)
                 var acted = true
                 var safety = 0
                 val maxActions = AiStrategyEngine.maxBuildActionsPerTurn(difficulty) + if (isCK) 2 else 0
@@ -6395,7 +6753,26 @@ class GameViewModel : ViewModel() {
                     val stLoop = _state.value
                     val aiLoop = stLoop.players[pid]
 
-                    // 4. Hybrid Gemini build priority when >= 2 competing build options exist (max 2 calls/turn)
+                    val snapshot = AiTacticalContext.buildSnapshot(
+                        aiId = pid,
+                        vpTarget = stLoop.vpTarget,
+                        board = stLoop.board,
+                        buildings = stLoop.buildings,
+                        roads = stLoop.roads,
+                        players = stLoop.players,
+                        longestRoadOwner = stLoop.longestRoadOwner,
+                        largestArmyOwner = stLoop.largestArmyOwner,
+                        ships = stLoop.ships,
+                        knights = stLoop.knights,
+                        cityWalls = stLoop.cityWalls,
+                        metropolises = stLoop.metropolises,
+                        merchant = stLoop.merchant,
+                        robberHex = stLoop.robberHex,
+                        barbarianPosition = stLoop.barbarianPosition,
+                        devDeckNotEmpty = !isCK && stLoop.devDeck.isNotEmpty(),
+                        medicineDiscountActive = stLoop.medicineDiscountActive
+                    )
+
                     val chosenTrack = if (isCK) {
                         ExpansionAiEngine.chooseCityImprovementTrack(
                             ai = aiLoop,
@@ -6405,36 +6782,23 @@ class GameViewModel : ViewModel() {
                             craneDiscountActive = stLoop.craneDiscountActive
                         )
                     } else null
-
-                    val validCitiesNow = if (aiLoop.citiesLeft > 0) {
-                        CatanRulesEngine.getValidCityVertices(pid, stLoop.buildings)
-                    } else emptyList()
-                    val cityCostNow = if (stLoop.medicineDiscountActive) BUILD_COST_CITY_MEDICINE else BUILD_COST_CITY
-                    val canCityDirect = validCitiesNow.isNotEmpty() && CatanRulesEngine.canAfford(aiLoop, cityCostNow)
-
-                    val validSetNow = if (aiLoop.settlementsLeft > 0) {
-                        CatanRulesEngine.getValidSettlementVertices(
-                            pid, false, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
+                    val nextTrackLv = chosenTrack?.let { (aiLoop.cityImprovements[it] ?: 0) + 1 } ?: 0
+                    val improvementClaimsMetropolis = chosenTrack != null && (
+                        (nextTrackLv == 4 && stLoop.metropolises[chosenTrack] == null) ||
+                            (nextTrackLv == 5 && stLoop.metropolises[chosenTrack]?.ownerId != pid)
                         )
-                    } else emptyList()
-                    val canSetDirect = validSetNow.isNotEmpty() && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_SETTLEMENT)
+                    val improvementUnlocksLv3 = chosenTrack != null && nextTrackLv == 3
 
-                    val validShipsNow = if (isSeafarers && aiLoop.shipsLeft > 0) {
-                        ExpansionRulesEngine.getValidShipEdges(
-                            pid, null, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights, stLoop.pirateHex
+                    val needDefense = if (isCK) {
+                        ExpansionAiEngine.shouldPrioritizeBarbarianDefense(
+                            aiId = pid,
+                            difficulty = difficulty,
+                            barbarianPosition = stLoop.barbarianPosition,
+                            buildings = stLoop.buildings,
+                            knights = stLoop.knights,
+                            metropolises = stLoop.metropolises
                         )
-                    } else emptyList()
-                    val canShipDirect = validShipsNow.isNotEmpty() && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_SHIP)
-
-                    val validRoadsNow = if (aiLoop.roadsLeft > 0) {
-                        CatanRulesEngine.getValidRoadEdges(
-                            pid, null, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
-                        )
-                    } else emptyList()
-                    val canRoadDirect = validRoadsNow.isNotEmpty() && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_ROAD)
-
-                    val canDevDirect = !isCK && stLoop.devDeck.isNotEmpty() && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_DEV)
-
+                    } else false
                     val inactiveOwnNow = if (isCK) {
                         stLoop.knights.entries.firstOrNull { it.value.owner == pid && !it.value.isActive }
                     } else null
@@ -6448,306 +6812,321 @@ class GameViewModel : ViewModel() {
                             pid, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
                         )
                     } else emptyList()
-                    val canKnightDirect = isCK && (
-                        (inactiveOwnNow != null && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_ACTIVATE_KNIGHT)) ||
-                            (validKnightVNow.isNotEmpty() && ExpansionRulesEngine.canRecruitBasicKnight(pid, stLoop.knights) && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_KNIGHT)) ||
-                            (promotableOwnNow != null && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_KNIGHT))
+
+                    val canActivateKnight = isCK && inactiveOwnNow != null &&
+                        (needDefense || aiLoop.totalCards >= 5) &&
+                        CatanRulesEngine.canAfford(aiLoop, BUILD_COST_ACTIVATE_KNIGHT)
+                    val canRecruitKnight = isCK && needDefense && validKnightVNow.isNotEmpty() &&
+                        ExpansionRulesEngine.canRecruitBasicKnight(pid, stLoop.knights) &&
+                        CatanRulesEngine.canAfford(aiLoop, BUILD_COST_KNIGHT)
+                    val canPromoteKnight = isCK && needDefense && promotableOwnNow != null &&
+                        CatanRulesEngine.canAfford(aiLoop, BUILD_COST_KNIGHT)
+                    val canKnightDefense = canActivateKnight || canRecruitKnight || canPromoteKnight
+
+                    val wallVertsNow = if (isCK) {
+                        ExpansionRulesEngine.getValidCityWallVertices(pid, stLoop.buildings, stLoop.cityWalls)
+                    } else emptyList()
+                    val freeWallNow = isCK && stLoop.engineerFreeWallActive
+                    val canCityWall = isCK && wallVertsNow.isNotEmpty() &&
+                        (freeWallNow || (aiLoop.totalCards >= 6 && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_CITY_WALL)))
+
+                    val validCitiesNow = if (aiLoop.citiesLeft > 0) {
+                        CatanRulesEngine.getValidCityVertices(pid, stLoop.buildings)
+                    } else emptyList()
+                    val cityCostNow = if (stLoop.medicineDiscountActive) BUILD_COST_CITY_MEDICINE else BUILD_COST_CITY
+                    val allowMajorBank = AiStrategyEngine.allowBankTradeForTarget(difficulty, aiLoop, isMajorBuild = true)
+                    val allowMinorBank = AiStrategyEngine.allowBankTradeForTarget(difficulty, aiLoop, isMajorBuild = false)
+
+                    val canCity = validCitiesNow.isNotEmpty() && (
+                        CatanRulesEngine.canAfford(aiLoop, cityCostNow) ||
+                            (allowMajorBank && canAiBankTradeFor(aiLoop, cityCostNow, stLoop.board, stLoop.buildings, stLoop.merchant))
                         )
 
-                    var preferredBuildCode: String? = null
-                    if (stLoop.geminiAiEnabled && geminiTurnCalls < 2) {
-                        val buildOptions = buildList {
-                            if (chosenTrack != null) add(GeminiTurnActionOption("CITY_IMPROVEMENT", "Upgrade ${chosenTrack.displayName} City Improvement"))
-                            if (canKnightDirect) add(GeminiTurnActionOption("KNIGHT_DEFENSE", "Activate/Recruit/Promote Knight (Barbarians ${stLoop.barbarianPosition}/7)"))
-                            if (canCityDirect) add(GeminiTurnActionOption("CITY", "Upgrade Settlement to City (+1 VP, 2x yield)"))
-                            if (canSetDirect) add(GeminiTurnActionOption("SETTLEMENT", "Build Settlement (+1 VP, new tiles)"))
-                            if (canShipDirect) add(GeminiTurnActionOption("SHIP", "Launch coastal Ship (${validShipsNow.size} routes)"))
-                            if (canRoadDirect) add(GeminiTurnActionOption("ROAD", "Build Road (roadLen=${aiLoop.longestRoadLen}, openSites=${validSetNow.size})"))
-                            if (canDevDirect) add(GeminiTurnActionOption("DEV_CARD", "Buy Development Card (knights=${aiLoop.knights})"))
-                        }
-                        if (buildOptions.size >= 2) {
-                            val withHold = if (aiLoop.totalCards <= 6) {
-                                buildOptions + GeminiTurnActionOption("HOLD", "Save hand for a higher-value build next turn")
-                            } else buildOptions
-                            geminiTurnCalls++
-                            preferredBuildCode = runGeminiDecision("Build Plan") {
-                                GeminiTacticalAdvisor.chooseTurnAction(
-                                    aiId = pid,
-                                    vpTarget = stLoop.vpTarget,
-                                    difficulty = difficulty,
-                                    options = withHold,
-                                    players = stLoop.players,
-                                    buildings = stLoop.buildings,
-                                    longestRoadOwner = stLoop.longestRoadOwner,
-                                    largestArmyOwner = stLoop.largestArmyOwner,
-                                    metropolises = stLoop.metropolises,
-                                    merchant = stLoop.merchant
-                                )
-                            }?.actionCode
-                        }
-                    }
-
-                    if (preferredBuildCode == "HOLD") {
-                        break
-                    }
-
-                    // 4a. Cities & Knights: City Improvement upgrade
-                    if (chosenTrack != null && (preferredBuildCode == null || preferredBuildCode == "CITY_IMPROVEMENT")) {
-                        val curLv = aiLoop.cityImprovements[chosenTrack] ?: 0
-                        val newLv = curLv + 1
-                        val cost = ExpansionRulesEngine.getImprovementCost(curLv, stLoop.craneDiscountActive)
-                        val prevHolder = stLoop.metropolises[chosenTrack]?.ownerId
-                        var newMetro: MetropolisClaim? = null
-                        _state.update { st ->
-                            val p = st.players[pid]
-                            val newComm = p.commodities + (chosenTrack.commodity to ((p.commodities[chosenTrack.commodity] ?: 0) - cost).coerceAtLeast(0))
-                            val newImp = p.cityImprovements + (chosenTrack to newLv)
-                            val newPlayers = st.players.toMutableList().apply {
-                                set(pid, p.copy(commodities = newComm, cityImprovements = newImp))
-                            }
-                            val claimed = ExpansionRulesEngine.evaluateMetropolisClaim(
-                                chosenTrack, pid, newLv, newPlayers, st.buildings, st.metropolises
-                            )
-                            newMetro = claimed
-                            val updatedMetros = if (claimed != null) st.metropolises + (chosenTrack to claimed) else st.metropolises
-                            st.copy(players = newPlayers, metropolises = updatedMetros, craneDiscountActive = false)
-                        }
-                        SoundSynthesizer.sfxCityImprovement(hushed = true)
-                        addLog("$aiName upgraded ${chosenTrack.displayName} City Improvement to Lv $newLv!", chosenTrack.glyph)
-                        if (newMetro != null) {
-                            addLog("$aiName founded the ${chosenTrack.displayName} Metropolis (+2 VP)!", AncientGlyph.METROPOLIS)
-                            triggerAwardClaimAnimation(AwardType.METROPOLIS, pid, prevHolder, newLv)
-                        }
-                        acted = true
-                    }
-
-                    // 4b. Cities & Knights: Barbarian defense (Activate / Recruit / Promote Knights)
-                    if (!acted && isCK && (preferredBuildCode == null || preferredBuildCode == "KNIGHT_DEFENSE")) {
-                        val needDefense = preferredBuildCode == "KNIGHT_DEFENSE" || ExpansionAiEngine.shouldPrioritizeBarbarianDefense(
-                            aiId = pid,
-                            difficulty = difficulty,
-                            barbarianPosition = stLoop.barbarianPosition,
-                            buildings = stLoop.buildings,
-                            knights = stLoop.knights,
-                            metropolises = stLoop.metropolises
+                    val validSetNow = if (aiLoop.settlementsLeft > 0) {
+                        CatanRulesEngine.getValidSettlementVertices(
+                            pid, false, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
                         )
-                        val inactiveOwn = inactiveOwnNow
-                        val promotableOwn = promotableOwnNow
-                        val validKnightV = validKnightVNow
+                    } else emptyList()
+                    val canSettlement = validSetNow.isNotEmpty() && (
+                        CatanRulesEngine.canAfford(aiLoop, BUILD_COST_SETTLEMENT) ||
+                            (allowMajorBank && canAiBankTradeFor(aiLoop, BUILD_COST_SETTLEMENT, stLoop.board, stLoop.buildings, stLoop.merchant))
+                        )
 
-                        if (inactiveOwn != null && (needDefense || aiLoop.totalCards >= 5) &&
-                            CatanRulesEngine.canAfford(aiLoop, BUILD_COST_ACTIVATE_KNIGHT)
-                        ) {
-                            _state.update { st ->
-                                val p = st.players[pid]
-                                val newPlayers = st.players.toMutableList().apply {
-                                    set(pid, p.copy(res = CatanRulesEngine.spendResources(p.res, BUILD_COST_ACTIVATE_KNIGHT)))
-                                }
-                                st.copy(
-                                    players = newPlayers,
-                                    knights = st.knights + (inactiveOwn.key to inactiveOwn.value.copy(isActive = true))
-                                )
-                            }
-                            spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_FLIP, vertexId = inactiveOwn.key, ownerId = pid, durationMs = 280)
-                            SoundSynthesizer.sfxKnightFlip(hushed = true)
-                            addLog("$aiName activated a ${inactiveOwn.value.tierName} Knight!", AncientGlyph.SHIELD)
-                            acted = true
-                        } else if (needDefense && validKnightV.isNotEmpty() &&
-                            ExpansionRulesEngine.canRecruitBasicKnight(pid, stLoop.knights) &&
-                            CatanRulesEngine.canAfford(aiLoop, BUILD_COST_KNIGHT)
-                        ) {
-                            val kv = ExpansionAiEngine.chooseKnightPlacementVertex(
-                                aiId = pid,
-                                validVertices = validKnightV,
-                                robberHex = stLoop.robberHex,
-                                board = stLoop.board,
-                                buildings = stLoop.buildings
-                            )
-                            _state.update { st ->
-                                val p = st.players[pid]
-                                val newPlayers = st.players.toMutableList().apply {
-                                    set(pid, p.copy(res = CatanRulesEngine.spendResources(p.res, BUILD_COST_KNIGHT)))
-                                }
-                                st.copy(
-                                    players = newPlayers,
-                                    knights = st.knights + (kv to KnightPiece(owner = pid, strength = 1, isActive = false, actedTurn = st.turnNumber))
-                                )
-                            }
-                            spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_DROP, vertexId = kv, ownerId = pid, durationMs = 290)
-                            SoundSynthesizer.sfxKnightAction(hushed = true)
-                            addLog("$aiName recruited a Basic Knight.", AncientGlyph.HELMET)
-                            acted = true
-                        } else if (needDefense && promotableOwn != null &&
-                            CatanRulesEngine.canAfford(aiLoop, BUILD_COST_KNIGHT)
-                        ) {
-                            val promoted = promotableOwn.value.copy(
-                                strength = promotableOwn.value.strength + 1,
-                                actedTurn = stLoop.turnNumber
-                            )
-                            _state.update { st ->
-                                val p = st.players[pid]
-                                val newPlayers = st.players.toMutableList().apply {
-                                    set(pid, p.copy(res = CatanRulesEngine.spendResources(p.res, BUILD_COST_KNIGHT)))
-                                }
-                                st.copy(players = newPlayers, knights = st.knights + (promotableOwn.key to promoted))
-                            }
-                            spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_DROP, vertexId = promotableOwn.key, ownerId = pid, durationMs = 290)
-                            SoundSynthesizer.sfxKnightAction(hushed = true)
-                            addLog("$aiName promoted a Knight to ${promoted.tierName}!", AncientGlyph.HELMET)
-                            acted = true
-                        }
-                    }
+                    val validShipsNow = if (isSeafarers && aiLoop.shipsLeft > 0) {
+                        ExpansionRulesEngine.getValidShipEdges(
+                            pid, null, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights, stLoop.pirateHex
+                        )
+                    } else emptyList()
+                    val canShip = isSeafarers && aiLoop.shipsLeft > 0 && validShipsNow.isNotEmpty() && (
+                        CatanRulesEngine.canAfford(aiLoop, BUILD_COST_SHIP) ||
+                            (allowMinorBank && canAiBankTradeFor(aiLoop, BUILD_COST_SHIP, stLoop.board, stLoop.buildings, stLoop.merchant))
+                        )
+                    val shipOpensNewTarget = isSeafarers && validShipsNow.isNotEmpty() && (
+                        aiLoop.foreignIslandVp == 0 || stLoop.board.hexes.any { it.isFog }
+                        )
 
-                    // 4c. Cities & Knights: City Wall
-                    if (!acted && isCK && preferredBuildCode == null) {
-                        val wallVerts = ExpansionRulesEngine.getValidCityWallVertices(pid, stLoop.buildings, stLoop.cityWalls)
-                        val freeWall = stLoop.engineerFreeWallActive
-                        if (wallVerts.isNotEmpty() &&
-                            (freeWall || (aiLoop.totalCards >= 6 && CatanRulesEngine.canAfford(aiLoop, BUILD_COST_CITY_WALL)))
-                        ) {
-                            val wv = wallVerts.first()
-                            _state.update { st ->
-                                val p = st.players[pid]
-                                val newRes = if (freeWall) p.res else CatanRulesEngine.spendResources(p.res, BUILD_COST_CITY_WALL)
-                                val newPlayers = st.players.toMutableList().apply { set(pid, p.copy(res = newRes)) }
-                                st.copy(
-                                    players = newPlayers,
-                                    cityWalls = st.cityWalls + wv,
-                                    engineerFreeWallActive = false
-                                )
-                            }
-                            spawnPieceAnim(kind = BoardPieceAnimKind.CITY_WALL_DROP, vertexId = wv, ownerId = pid, durationMs = 310)
-                            SoundSynthesizer.sfxBuildCity(hushed = true)
-                            addLog("$aiName fortified a City with a City Wall.", AncientGlyph.CITY_WALL)
-                            acted = true
-                        }
-                    }
+                    val validRoadsNow = if (aiLoop.roadsLeft > 0) {
+                        CatanRulesEngine.getValidRoadEdges(
+                            pid, null, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
+                        )
+                    } else emptyList()
+                    val roadOpensExpansionOrAward = validSetNow.isEmpty() ||
+                        (aiLoop.longestRoadLen >= 3 && stLoop.longestRoadOwner != pid)
+                    val wantRoad = validRoadsNow.isNotEmpty() && (
+                        roadOpensExpansionOrAward ||
+                            aiLoop.longestRoadLen >= 3 ||
+                            aiLoop.totalCards > snapshot.mySafeHandLimit
+                        )
+                    val canRoad = aiLoop.roadsLeft > 0 && wantRoad && (
+                        CatanRulesEngine.canAfford(aiLoop, BUILD_COST_ROAD) ||
+                            (allowMinorBank && canAiBankTradeFor(aiLoop, BUILD_COST_ROAD, stLoop.board, stLoop.buildings, stLoop.merchant))
+                        )
 
-                    // 4d. City Upgrade
-                    if (!acted && (preferredBuildCode == null || preferredBuildCode == "CITY")) {
-                        val validCities = validCitiesNow
-                        val cityCost = cityCostNow
-
-                        if (validCities.isNotEmpty() &&
-                            (CatanRulesEngine.canAfford(aiLoop, cityCost) ||
-                                (AiStrategyEngine.allowBankTradeForTarget(difficulty, aiLoop, isMajorBuild = true) &&
-                                    aiBankTradeFor(pid, cityCost)))
-                        ) {
-                            val bestCityV = AiStrategyEngine.chooseCityVertex(
-                                aiId = pid,
-                                validCities = validCities,
-                                difficulty = difficulty,
-                                board = stLoop.board,
-                                buildings = stLoop.buildings
-                            )
-                            placeCityInternal(pid, bestCityV)
-                            addLog("$aiName upgraded a Settlement to a City!", AncientGlyph.CITY)
-                            acted = true
-                        }
-                    }
-
-                    // 4e. Settlement
-                    if (!acted && (preferredBuildCode == null || preferredBuildCode == "SETTLEMENT")) {
-                        val validSet = validSetNow
-
-                        if (validSet.isNotEmpty() &&
-                            (CatanRulesEngine.canAfford(aiLoop, BUILD_COST_SETTLEMENT) ||
-                                (AiStrategyEngine.allowBankTradeForTarget(difficulty, aiLoop, isMajorBuild = true) &&
-                                    aiBankTradeFor(pid, BUILD_COST_SETTLEMENT)))
-                        ) {
-                            val bestSetV = AiStrategyEngine.chooseSettlementVertex(
-                                aiId = pid,
-                                validVertices = validSet,
-                                isSetup = false,
-                                difficulty = difficulty,
-                                board = stLoop.board,
-                                buildings = stLoop.buildings,
-                                roads = stLoop.roads
-                            )
-                            placeSettlementInternal(pid, bestSetV, isFree = false)
-                            addLog("$aiName built a Settlement!", AncientGlyph.SETTLEMENT)
-                            acted = true
-                        }
-                    }
-
-                    // 4f. Seafarers Ship
-                    if (!acted && isSeafarers && aiLoop.shipsLeft > 0 && (preferredBuildCode == null || preferredBuildCode == "SHIP")) {
-                        val validShips = validShipsNow
-                        if (validShips.isNotEmpty() &&
-                            (CatanRulesEngine.canAfford(aiLoop, BUILD_COST_SHIP) ||
-                                (AiStrategyEngine.allowBankTradeForTarget(difficulty, aiLoop, isMajorBuild = false) &&
-                                    aiBankTradeFor(pid, BUILD_COST_SHIP)))
-                        ) {
-                            val bestShipE = ExpansionAiEngine.chooseShipEdge(
-                                aiId = pid,
-                                validShipEdges = validShips,
-                                difficulty = difficulty,
-                                board = stLoop.board,
-                                buildings = stLoop.buildings,
-                                roads = stLoop.roads,
-                                ships = stLoop.ships,
-                                knights = stLoop.knights,
-                                players = stLoop.players,
-                                longestRoadOwner = stLoop.longestRoadOwner
-                            )
-                            placeShipInternal(pid, bestShipE, isFree = false)
-                            addLog("$aiName launched a Ship.", AncientGlyph.SHIP)
-                            acted = true
-                        }
-                    }
-
-                    // 4g. Road
-                    if (!acted && aiLoop.roadsLeft > 0 && (preferredBuildCode == null || preferredBuildCode == "ROAD")) {
-                        val validRoads = validRoadsNow
-                        val validSetCount = validSetNow.size
-                        val wantRoad = validRoads.isNotEmpty() && (
-                            preferredBuildCode == "ROAD" ||
-                                validSetCount == 0 ||
-                                aiLoop.longestRoadLen >= 3 ||
-                                (difficulty == AiDifficulty.MASTER && aiLoop.totalCards >= 8)
-                            )
-                        if (wantRoad &&
-                            (CatanRulesEngine.canAfford(aiLoop, BUILD_COST_ROAD) ||
-                                (AiStrategyEngine.allowBankTradeForTarget(difficulty, aiLoop, isMajorBuild = false) &&
-                                    aiBankTradeFor(pid, BUILD_COST_ROAD)))
-                        ) {
-                            val bestRoadE = AiStrategyEngine.chooseRoadEdge(
-                                aiId = pid,
-                                validEdges = validRoads,
-                                difficulty = difficulty,
-                                board = stLoop.board,
-                                buildings = stLoop.buildings,
-                                roads = stLoop.roads,
-                                players = stLoop.players,
-                                longestRoadOwner = stLoop.longestRoadOwner
-                            )
-                            placeRoadInternal(pid, bestRoadE, isFree = false)
-                            addLog("$aiName built a Road.", AncientGlyph.ROAD)
-                            acted = true
-                        }
-                    }
-
-                    // 4h. Base Development Card (non-C&K only)
-                    if (!acted && !isCK && stLoop.devDeck.isNotEmpty() && (preferredBuildCode == null || preferredBuildCode == "DEV_CARD") &&
-                        (CatanRulesEngine.canAfford(_state.value.players[pid], BUILD_COST_DEV) ||
+                    val canDevCard = !isCK && stLoop.devDeck.isNotEmpty() && (
+                        CatanRulesEngine.canAfford(aiLoop, BUILD_COST_DEV) ||
                             (AiStrategyEngine.shouldBuyDevWithBankTrade(
                                 difficulty = difficulty,
-                                ai = _state.value.players[pid],
+                                ai = aiLoop,
                                 largestArmyOwner = stLoop.largestArmyOwner
-                            ) && aiBankTradeFor(pid, BUILD_COST_DEV)))
-                    ) {
-                        _state.update { st ->
-                            val pNow = st.players[pid]
-                            val drawn = st.devDeck.last()
-                            val newRes = CatanRulesEngine.spendResources(pNow.res, BUILD_COST_DEV)
-                            val newPlayers = st.players.toMutableList().apply {
-                                set(pid, pNow.copy(res = newRes, newDev = pNow.newDev + drawn))
+                            ) && canAiBankTradeFor(aiLoop, BUILD_COST_DEV, stLoop.board, stLoop.buildings, stLoop.merchant))
+                        )
+
+                    val plannedAction = AiTacticalContext.chooseBestBuildAction(
+                        ai = aiLoop,
+                        difficulty = difficulty,
+                        snapshot = snapshot,
+                        canCityImprovement = chosenTrack != null,
+                        improvementClaimsMetropolis = improvementClaimsMetropolis,
+                        improvementUnlocksLv3 = improvementUnlocksLv3,
+                        canKnightDefense = canKnightDefense,
+                        knightDefenseUrgent = needDefense,
+                        canCityWall = canCityWall,
+                        freeCityWall = freeWallNow,
+                        canCity = canCity,
+                        canSettlement = canSettlement,
+                        canShip = canShip,
+                        shipOpensNewTarget = shipOpensNewTarget,
+                        canRoad = canRoad,
+                        roadOpensExpansionOrAward = roadOpensExpansionOrAward,
+                        canDevCard = canDevCard,
+                        cityCost = cityCostNow,
+                        hasValidCitySite = validCitiesNow.isNotEmpty(),
+                        hasValidSettlementSite = validSetNow.isNotEmpty(),
+                        largestArmyOwner = stLoop.largestArmyOwner
+                    )
+
+                    when (plannedAction) {
+                        AiPlannedAction.HOLD -> break
+
+                        AiPlannedAction.CITY_IMPROVEMENT -> {
+                            val track = chosenTrack ?: break
+                            val curLv = aiLoop.cityImprovements[track] ?: 0
+                            val newLv = curLv + 1
+                            val cost = ExpansionRulesEngine.getImprovementCost(curLv, stLoop.craneDiscountActive)
+                            val prevHolder = stLoop.metropolises[track]?.ownerId
+                            var newMetro: MetropolisClaim? = null
+                            _state.update { st ->
+                                val p = st.players[pid]
+                                val newComm = p.commodities + (track.commodity to ((p.commodities[track.commodity] ?: 0) - cost).coerceAtLeast(0))
+                                val newImp = p.cityImprovements + (track to newLv)
+                                val newPlayers = st.players.toMutableList().apply {
+                                    set(pid, p.copy(commodities = newComm, cityImprovements = newImp))
+                                }
+                                val claimed = ExpansionRulesEngine.evaluateMetropolisClaim(
+                                    track, pid, newLv, newPlayers, st.buildings, st.metropolises
+                                )
+                                newMetro = claimed
+                                val updatedMetros = if (claimed != null) st.metropolises + (track to claimed) else st.metropolises
+                                st.copy(players = newPlayers, metropolises = updatedMetros, craneDiscountActive = false)
                             }
-                            st.copy(players = newPlayers, devDeck = st.devDeck.dropLast(1))
+                            SoundSynthesizer.sfxCityImprovement(hushed = true)
+                            addLog("$aiName upgraded ${track.displayName} City Improvement to Lv $newLv!", track.glyph)
+                            if (newMetro != null) {
+                                addLog("$aiName founded the ${track.displayName} Metropolis (+2 VP)!", AncientGlyph.METROPOLIS)
+                                triggerAwardClaimAnimation(AwardType.METROPOLIS, pid, prevHolder, newLv)
+                            }
+                            acted = true
                         }
-                        SoundSynthesizer.sfxDevCard(hushed = true)
-                        addLog("$aiName bought a Development Card.", AncientGlyph.SCROLL)
-                        acted = true
+
+                        AiPlannedAction.KNIGHT_DEFENSE -> {
+                            if (canActivateKnight && inactiveOwnNow != null) {
+                                _state.update { st ->
+                                    val p = st.players[pid]
+                                    val newPlayers = st.players.toMutableList().apply {
+                                        set(pid, p.copy(res = CatanRulesEngine.spendResources(p.res, BUILD_COST_ACTIVATE_KNIGHT)))
+                                    }
+                                    st.copy(
+                                        players = newPlayers,
+                                        knights = st.knights + (inactiveOwnNow.key to inactiveOwnNow.value.copy(isActive = true))
+                                    )
+                                }
+                                spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_FLIP, vertexId = inactiveOwnNow.key, ownerId = pid, durationMs = 280)
+                                SoundSynthesizer.sfxKnightFlip(hushed = true)
+                                addLog("$aiName activated a ${inactiveOwnNow.value.tierName} Knight!", AncientGlyph.SHIELD)
+                                acted = true
+                            } else if (canRecruitKnight && validKnightVNow.isNotEmpty()) {
+                                val kv = ExpansionAiEngine.chooseKnightPlacementVertex(
+                                    aiId = pid,
+                                    validVertices = validKnightVNow,
+                                    robberHex = stLoop.robberHex,
+                                    board = stLoop.board,
+                                    buildings = stLoop.buildings,
+                                    roads = stLoop.roads
+                                )
+                                _state.update { st ->
+                                    val p = st.players[pid]
+                                    val newPlayers = st.players.toMutableList().apply {
+                                        set(pid, p.copy(res = CatanRulesEngine.spendResources(p.res, BUILD_COST_KNIGHT)))
+                                    }
+                                    st.copy(
+                                        players = newPlayers,
+                                        knights = st.knights + (kv to KnightPiece(owner = pid, strength = 1, isActive = false, actedTurn = st.turnNumber))
+                                    )
+                                }
+                                spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_DROP, vertexId = kv, ownerId = pid, durationMs = 290)
+                                SoundSynthesizer.sfxKnightAction(hushed = true)
+                                addLog("$aiName recruited a Basic Knight.", AncientGlyph.HELMET)
+                                acted = true
+                            } else if (canPromoteKnight && promotableOwnNow != null) {
+                                val promoted = promotableOwnNow.value.copy(
+                                    strength = promotableOwnNow.value.strength + 1,
+                                    actedTurn = stLoop.turnNumber
+                                )
+                                _state.update { st ->
+                                    val p = st.players[pid]
+                                    val newPlayers = st.players.toMutableList().apply {
+                                        set(pid, p.copy(res = CatanRulesEngine.spendResources(p.res, BUILD_COST_KNIGHT)))
+                                    }
+                                    st.copy(players = newPlayers, knights = st.knights + (promotableOwnNow.key to promoted))
+                                }
+                                spawnPieceAnim(kind = BoardPieceAnimKind.KNIGHT_DROP, vertexId = promotableOwnNow.key, ownerId = pid, durationMs = 290)
+                                SoundSynthesizer.sfxKnightAction(hushed = true)
+                                addLog("$aiName promoted a Knight to ${promoted.tierName}!", AncientGlyph.HELMET)
+                                acted = true
+                            }
+                        }
+
+                        AiPlannedAction.CITY_WALL -> {
+                            val wv = wallVertsNow.firstOrNull()
+                            if (wv != null) {
+                                _state.update { st ->
+                                    val p = st.players[pid]
+                                    val newRes = if (freeWallNow) p.res else CatanRulesEngine.spendResources(p.res, BUILD_COST_CITY_WALL)
+                                    val newPlayers = st.players.toMutableList().apply { set(pid, p.copy(res = newRes)) }
+                                    st.copy(
+                                        players = newPlayers,
+                                        cityWalls = st.cityWalls + wv,
+                                        engineerFreeWallActive = false
+                                    )
+                                }
+                                spawnPieceAnim(kind = BoardPieceAnimKind.CITY_WALL_DROP, vertexId = wv, ownerId = pid, durationMs = 310)
+                                SoundSynthesizer.sfxBuildCity(hushed = true)
+                                addLog("$aiName fortified a City with a City Wall.", AncientGlyph.CITY_WALL)
+                                acted = true
+                            }
+                        }
+
+                        AiPlannedAction.CITY -> {
+                            if (CatanRulesEngine.canAfford(_state.value.players[pid], cityCostNow) || aiBankTradeFor(pid, cityCostNow)) {
+                                val cur = _state.value
+                                val bestCityV = AiStrategyEngine.chooseCityVertex(
+                                    aiId = pid,
+                                    validCities = validCitiesNow,
+                                    difficulty = difficulty,
+                                    board = cur.board,
+                                    buildings = cur.buildings,
+                                    isCitiesAndKnights = isCK,
+                                    player = cur.players[pid]
+                                )
+                                placeCityInternal(pid, bestCityV)
+                                addLog("$aiName upgraded a Settlement to a City!", AncientGlyph.CITY)
+                                acted = true
+                            }
+                        }
+
+                        AiPlannedAction.SETTLEMENT -> {
+                            if (CatanRulesEngine.canAfford(_state.value.players[pid], BUILD_COST_SETTLEMENT) ||
+                                aiBankTradeFor(pid, BUILD_COST_SETTLEMENT)
+                            ) {
+                                val cur = _state.value
+                                val bestSetV = AiStrategyEngine.chooseSettlementVertex(
+                                    aiId = pid,
+                                    validVertices = validSetNow,
+                                    isSetup = false,
+                                    difficulty = difficulty,
+                                    board = cur.board,
+                                    buildings = cur.buildings,
+                                    roads = cur.roads,
+                                    isCitiesAndKnights = isCK
+                                )
+                                placeSettlementInternal(pid, bestSetV, isFree = false)
+                                addLog("$aiName built a Settlement!", AncientGlyph.SETTLEMENT)
+                                acted = true
+                            }
+                        }
+
+                        AiPlannedAction.SHIP -> {
+                            if (CatanRulesEngine.canAfford(_state.value.players[pid], BUILD_COST_SHIP) ||
+                                aiBankTradeFor(pid, BUILD_COST_SHIP)
+                            ) {
+                                val cur = _state.value
+                                val bestShipE = ExpansionAiEngine.chooseShipEdge(
+                                    aiId = pid,
+                                    validShipEdges = validShipsNow,
+                                    difficulty = difficulty,
+                                    board = cur.board,
+                                    buildings = cur.buildings,
+                                    roads = cur.roads,
+                                    ships = cur.ships,
+                                    knights = cur.knights,
+                                    players = cur.players,
+                                    longestRoadOwner = cur.longestRoadOwner
+                                )
+                                placeShipInternal(pid, bestShipE, isFree = false)
+                                addLog("$aiName launched a Ship.", AncientGlyph.SHIP)
+                                acted = true
+                            }
+                        }
+
+                        AiPlannedAction.ROAD -> {
+                            if (CatanRulesEngine.canAfford(_state.value.players[pid], BUILD_COST_ROAD) ||
+                                aiBankTradeFor(pid, BUILD_COST_ROAD)
+                            ) {
+                                val cur = _state.value
+                                val bestRoadE = AiStrategyEngine.chooseRoadEdge(
+                                    aiId = pid,
+                                    validEdges = validRoadsNow,
+                                    difficulty = difficulty,
+                                    board = cur.board,
+                                    buildings = cur.buildings,
+                                    roads = cur.roads,
+                                    players = cur.players,
+                                    longestRoadOwner = cur.longestRoadOwner
+                                )
+                                placeRoadInternal(pid, bestRoadE, isFree = false)
+                                addLog("$aiName built a Road.", AncientGlyph.ROAD)
+                                acted = true
+                            }
+                        }
+
+                        AiPlannedAction.DEV_CARD -> {
+                            if (CatanRulesEngine.canAfford(_state.value.players[pid], BUILD_COST_DEV) ||
+                                aiBankTradeFor(pid, BUILD_COST_DEV)
+                            ) {
+                                _state.update { st ->
+                                    val pNow = st.players[pid]
+                                    val drawn = st.devDeck.last()
+                                    val newRes = CatanRulesEngine.spendResources(pNow.res, BUILD_COST_DEV)
+                                    val newPlayers = st.players.toMutableList().apply {
+                                        set(pid, pNow.copy(res = newRes, newDev = pNow.newDev + drawn))
+                                    }
+                                    st.copy(players = newPlayers, devDeck = st.devDeck.dropLast(1))
+                                }
+                                SoundSynthesizer.sfxDevCard(hushed = true)
+                                addLog("$aiName bought a Development Card.", AncientGlyph.SCROLL)
+                                acted = true
+                            }
+                        }
                     }
 
                     if (acted) {
@@ -6756,6 +7135,9 @@ class GameViewModel : ViewModel() {
                     }
                 }
 
+                if (isCK) {
+                    enforceAiProgressCardHandLimit(pid)
+                }
                 _state.update { it.copy(busy = false) }
                 advanceToNextTurn()
             } catch (e: CancellationException) {
@@ -6838,8 +7220,7 @@ class GameViewModel : ViewModel() {
                 _state.update { it.copy(medicineDiscountActive = true) }
             }
             ProgressCardType.MERCHANT -> {
-                val validHexes = ExpansionRulesEngine.getValidMerchantHexes(pid, s.board, s.buildings)
-                val bestHex = validHexes.maxByOrNull { hid -> PIPS[s.board.hexes[hid].number] ?: 0 }
+                val bestHex = ExpansionAiEngine.chooseMerchantHex(pid, s.board, s.buildings, s.players[pid])
                 if (bestHex != null) {
                     _state.update { it.copy(merchant = MerchantPiece(ownerId = pid, hexId = bestHex)) }
                 }
@@ -6907,7 +7288,17 @@ class GameViewModel : ViewModel() {
             ProgressCardType.BISHOP -> {
                 val cur = _state.value
                 val targetHex = AiStrategyEngine.chooseRobberHex(
-                    pid, cur.robberHex, cur.vpTarget, difficulty, cur.board, cur.buildings, cur.players, cur.longestRoadOwner, cur.largestArmyOwner
+                    aiId = pid,
+                    robberHex = cur.robberHex,
+                    vpTarget = cur.vpTarget,
+                    difficulty = difficulty,
+                    board = cur.board,
+                    buildings = cur.buildings,
+                    players = cur.players,
+                    longestRoadOwner = cur.longestRoadOwner,
+                    largestArmyOwner = cur.largestArmyOwner,
+                    metropolises = cur.metropolises,
+                    merchant = cur.merchant
                 )
                 executeRobberArrival(pid, targetHex, stealFromAll = true)
             }
@@ -6958,8 +7349,17 @@ class GameViewModel : ViewModel() {
             }
             ProgressCardType.DIPLOMAT -> {
                 val cur = _state.value
-                val targets = ExpansionRulesEngine.getRemovableDiplomatRoads(cur.board, cur.buildings, cur.roads)
-                val oppRoad = targets.firstOrNull { cur.roads[it] != pid }
+                val oppRoad = ExpansionAiEngine.chooseDiplomatRoadTarget(
+                    aiId = pid,
+                    board = cur.board,
+                    buildings = cur.buildings,
+                    roads = cur.roads,
+                    players = cur.players,
+                    longestRoadOwner = cur.longestRoadOwner,
+                    largestArmyOwner = cur.largestArmyOwner,
+                    metropolises = cur.metropolises,
+                    merchant = cur.merchant
+                )
                 if (oppRoad != null) {
                     val owner = cur.roads[oppRoad]!!
                     _state.update { st ->
@@ -6973,9 +7373,10 @@ class GameViewModel : ViewModel() {
             ProgressCardType.INTRIGUE -> {
                 val cur = _state.value
                 val targets = ExpansionRulesEngine.getIntrigueTargetKnights(pid, cur.board, cur.roads, cur.knights)
-                val targetV = targets.firstOrNull()
+                val targetV = targets.maxByOrNull { cur.knights[it]?.strength ?: 0 }
                 if (targetV != null) {
                     _state.update { st -> st.copy(knights = st.knights - targetV) }
+                    updateAwardsAndCheckState()
                 }
             }
             ProgressCardType.DESERTER -> {
@@ -6989,15 +7390,206 @@ class GameViewModel : ViewModel() {
                         pid, cur.board, cur.buildings, cur.roads, cur.ships, _state.value.knights
                     )
                     if (placeSpots.isNotEmpty()) {
-                        val dest = placeSpots.first()
+                        val dest = ExpansionAiEngine.chooseKnightPlacementVertex(
+                            aiId = pid,
+                            validVertices = placeSpots,
+                            robberHex = cur.robberHex,
+                            board = cur.board,
+                            buildings = cur.buildings,
+                            roads = cur.roads
+                        )
                         _state.update { st ->
                             st.copy(knights = st.knights + (dest to victimK.copy(owner = pid, actedTurn = st.turnNumber)))
                         }
                     }
+                    updateAwardsAndCheckState()
+                }
+            }
+            ProgressCardType.SPY -> {
+                val cur = _state.value
+                val victimId = ExpansionAiEngine.chooseSpyTarget(
+                    aiId = pid,
+                    players = cur.players,
+                    buildings = cur.buildings,
+                    longestRoadOwner = cur.longestRoadOwner,
+                    largestArmyOwner = cur.largestArmyOwner,
+                    metropolises = cur.metropolises,
+                    merchant = cur.merchant
+                )
+                if (victimId != null) {
+                    val victim = cur.players[victimId]
+                    val stealable = victim.progressCards.filter { !it.isVictoryPoint }
+                    if (stealable.isNotEmpty()) {
+                        val stolen = stealable.random()
+                        _state.update { st ->
+                            val v = st.players[victimId]
+                            val p = st.players[pid]
+                            val vCards = v.progressCards.toMutableList().apply { remove(stolen) }
+                            val updated = st.players.toMutableList().apply {
+                                set(victimId, v.copy(progressCards = vCards))
+                                set(pid, p.copy(progressCards = p.progressCards + stolen))
+                            }
+                            st.copy(players = updated)
+                        }
+                        addLog("${ai.name} used Spy to steal a Progress Card from ${victim.name}!", AncientGlyph.SCROLL)
+                    }
+                }
+            }
+            ProgressCardType.MASTER_MERCHANT -> {
+                val cur = _state.value
+                val victimId = ExpansionAiEngine.chooseMasterMerchantTarget(
+                    aiId = pid,
+                    players = cur.players,
+                    buildings = cur.buildings,
+                    longestRoadOwner = cur.longestRoadOwner,
+                    largestArmyOwner = cur.largestArmyOwner,
+                    metropolises = cur.metropolises,
+                    merchant = cur.merchant
+                )
+                if (victimId != null) {
+                    val victimName = cur.players[victimId].name
+                    val snapshot = AiTacticalContext.buildSnapshot(
+                        aiId = pid,
+                        vpTarget = cur.vpTarget,
+                        board = cur.board,
+                        buildings = cur.buildings,
+                        roads = cur.roads,
+                        players = cur.players,
+                        longestRoadOwner = cur.longestRoadOwner,
+                        largestArmyOwner = cur.largestArmyOwner,
+                        ships = cur.ships,
+                        knights = cur.knights,
+                        cityWalls = cur.cityWalls,
+                        metropolises = cur.metropolises,
+                        merchant = cur.merchant,
+                        robberHex = cur.robberHex,
+                        barbarianPosition = cur.barbarianPosition
+                    )
+                    var stolenCount = 0
+                    _state.update { st ->
+                        val v = st.players[victimId]
+                        val p = st.players[pid]
+                        val vRes = v.res.toMutableMap()
+                        val pRes = p.res.toMutableMap()
+                        val vComm = v.commodities.toMutableMap()
+                        val pComm = p.commodities.toMutableMap()
+                        repeat(2) {
+                            // Prefer commodities if victim has them, else resources needed for AI's goal / scarcest
+                            val bestComm = CommodityType.entries.filter { (vComm[it] ?: 0) > 0 }.maxByOrNull { c ->
+                                val track = CityImprovementTrack.entries.first { it.commodity == c }
+                                (p.cityImprovements[track] ?: 0) * 10 + (pComm[c] ?: 0) * 3
+                            }
+                            val goalCost = snapshot.activeGoal?.cost ?: emptyMap()
+                            val neededRes = ResourceType.entries.filter { (vRes[it] ?: 0) > 0 }.maxByOrNull { r ->
+                                val missing = ((goalCost[r] ?: 0) - (pRes[r] ?: 0)).coerceAtLeast(0)
+                                missing * 10f + AiTacticalContext.resourceScarcityWeight(r, snapshot.myProduction) * 3f
+                            }
+                            if (bestComm != null && (neededRes == null || (goalCost[neededRes] ?: 0) <= (pRes[neededRes] ?: 0))) {
+                                vComm[bestComm] = (vComm[bestComm] ?: 1) - 1
+                                pComm[bestComm] = (pComm[bestComm] ?: 0) + 1
+                                stolenCount++
+                            } else if (neededRes != null) {
+                                vRes[neededRes] = (vRes[neededRes] ?: 1) - 1
+                                pRes[neededRes] = (pRes[neededRes] ?: 0) + 1
+                                stolenCount++
+                            } else if (bestComm != null) {
+                                vComm[bestComm] = (vComm[bestComm] ?: 1) - 1
+                                pComm[bestComm] = (pComm[bestComm] ?: 0) + 1
+                                stolenCount++
+                            }
+                        }
+                        val updated = st.players.toMutableList().apply {
+                            set(victimId, v.copy(res = vRes, commodities = vComm))
+                            set(pid, p.copy(res = pRes, commodities = pComm))
+                        }
+                        st.copy(players = updated)
+                    }
+                    if (stolenCount > 0) {
+                        SoundSynthesizer.sfxCollect(hushed = true)
+                        addLog("${ai.name} used Master Merchant to claim $stolenCount cards from $victimName!", AncientGlyph.BALANCE_SCALES)
+                    }
+                }
+            }
+            ProgressCardType.COMMERCIAL_HARBOR -> {
+                val cur = _state.value
+                val action = ExpansionAiEngine.chooseCommercialHarborAction(
+                    ai = cur.players[pid],
+                    board = cur.board,
+                    buildings = cur.buildings,
+                    players = cur.players,
+                    longestRoadOwner = cur.longestRoadOwner,
+                    largestArmyOwner = cur.largestArmyOwner,
+                    metropolises = cur.metropolises,
+                    merchant = cur.merchant
+                )
+                if (action != null) {
+                    val (victimId, giveRes, takeComm) = action
+                    val victimName = cur.players[victimId].name
+                    _state.update { st ->
+                        val p0 = st.players[pid]
+                        val pv = st.players[victimId]
+                        if ((p0.res[giveRes] ?: 0) < 1 || (pv.commodities[takeComm] ?: 0) < 1) return@update st
+                        val updated = st.players.toMutableList().apply {
+                            set(
+                                pid,
+                                p0.copy(
+                                    res = p0.res + (giveRes to ((p0.res[giveRes] ?: 1) - 1)),
+                                    commodities = p0.commodities + (takeComm to ((p0.commodities[takeComm] ?: 0) + 1))
+                                )
+                            )
+                            set(
+                                victimId,
+                                pv.copy(
+                                    res = pv.res + (giveRes to ((pv.res[giveRes] ?: 0) + 1)),
+                                    commodities = pv.commodities + (takeComm to ((pv.commodities[takeComm] ?: 1) - 1))
+                                )
+                            )
+                        }
+                        st.copy(players = updated)
+                    }
+                    SoundSynthesizer.sfxTradeComplete(hushed = true)
+                    addLog(
+                        "Commercial Harbor: ${ai.name} gave 1 ${giveRes.displayName} to $victimName for 1 ${takeComm.displayName}!",
+                        AncientGlyph.HARBOR_PORT
+                    )
+                }
+            }
+            ProgressCardType.INVENTOR -> {
+                val cur = _state.value
+                val oppVps = cur.players.filter { it.id != pid }.associate { p ->
+                    p.id to ExpansionRulesEngine.calcTotalVP(
+                        p.id, false, cur.players, cur.buildings, cur.longestRoadOwner, cur.largestArmyOwner, cur.metropolises, cur.merchant
+                    )
+                }
+                val topOppVp = oppVps.values.maxOrNull() ?: 0
+                val swap = ExpansionAiEngine.chooseInventorSwap(
+                    aiId = pid,
+                    difficulty = difficulty,
+                    board = cur.board,
+                    buildings = cur.buildings,
+                    oppVps = oppVps,
+                    topOppVp = topOppVp
+                )
+                if (swap != null) {
+                    val (firstId, secondId) = swap
+                    val n1 = cur.board.hexes[firstId].number
+                    val n2 = cur.board.hexes[secondId].number
+                    _state.update { st ->
+                        val swappedHexes = st.board.hexes.map { h ->
+                            when (h.id) {
+                                firstId -> h.copy(number = n2)
+                                secondId -> h.copy(number = n1)
+                                else -> h
+                            }
+                        }
+                        st.copy(board = st.board.copy(hexes = swappedHexes))
+                    }
+                    SoundSynthesizer.sfxBoardStoneGrind()
+                    addLog("${ai.name} played Inventor and swapped number tokens $n1 and $n2!", AncientGlyph.TOKEN_NUMBER)
                 }
             }
             else -> {
-                // SPY, MASTER_MERCHANT, COMMERCIAL_HARBOR, MERCHANT_FLEET, INVENTOR, ALCHEMIST: safe no-op fallback if selected
+                // ALCHEMIST is played pre-roll; CONSTITUTION/PRINTER are revealed immediately upon draw.
             }
         }
     }
@@ -7211,11 +7803,13 @@ class GameViewModel : ViewModel() {
                 pendingHumanDiscards = st.pendingHumanDiscards - seatId,
                 pendingHumanGoldPicks = st.pendingHumanGoldPicks - seatId,
                 pendingHumanPillage = st.pendingHumanPillage - seatId,
+                pendingProgressCardDiscards = st.pendingProgressCardDiscards - seatId,
                 lanState = st.lanState.copy(
                     disconnectedSeatIds = st.lanState.disconnectedSeatIds - seatId
                 )
             )
         }
+        enforceAiProgressCardHandLimit(seatId)
         addLog("AI took over disconnected seat: $updatedName.", AncientGlyph.CROWN)
         if (_state.value.pendingHumanDiscards.isEmpty()) {
             discardDeferred?.complete(Unit)
@@ -7224,6 +7818,10 @@ class GameViewModel : ViewModel() {
         if (_state.value.pendingHumanGoldPicks.isEmpty()) {
             goldPickDeferred?.complete(Unit)
             goldPickDeferred = null
+        }
+        if (_state.value.pendingProgressCardDiscards.isEmpty()) {
+            progressDiscardDeferred?.complete(Unit)
+            progressDiscardDeferred = null
         }
         if (_state.value.currentPlayer == seatId && !_state.value.busy) {
             runAITurn()
@@ -7551,6 +8149,7 @@ class GameViewModel : ViewModel() {
                 pendingHumanDiscards = payload.pendingHumanDiscards,
                 pendingHumanGoldPicks = payload.pendingHumanGoldPicks,
                 pendingHumanPillage = payload.pendingHumanPillage,
+                pendingProgressCardDiscards = payload.pendingProgressCardDiscards,
                 activeHumanTradeOffer = payload.activeHumanTradeOffer,
                 activeModal = syncedModal,
                 handoffCurtain = null,
@@ -7659,6 +8258,7 @@ class GameViewModel : ViewModel() {
                     runCatching { CityImprovementTrack.valueOf(it) }.getOrNull()?.let { t -> upgradeCityImprovement(t) }
                 }
                 "PLAY_PROGRESS" -> (payload["idx"] as? Number)?.toInt()?.let { playProgressCard(it) }
+                "RETURN_PROGRESS_CARD" -> (payload["idx"] as? Number)?.toInt()?.let { returnOverflowProgressCard(it) }
                 "CONFIRM_ALCHEMIST" -> {
                     val d1 = (payload["d1"] as? Number)?.toInt() ?: 3
                     val d2 = (payload["d2"] as? Number)?.toInt() ?: 4
@@ -8243,6 +8843,8 @@ class GameViewModel : ViewModel() {
         goldPickDeferred = null
         pillageDeferred?.cancel()
         pillageDeferred = null
+        progressDiscardDeferred?.cancel()
+        progressDiscardDeferred = null
         multiHumanWaitDeferred?.cancel()
         multiHumanWaitDeferred = null
         undoStack.clear()
@@ -8328,6 +8930,7 @@ class GameViewModel : ViewModel() {
                 pendingHumanDiscards = payload.pendingHumanDiscards,
                 pendingHumanGoldPicks = payload.pendingHumanGoldPicks,
                 pendingHumanPillage = payload.pendingHumanPillage,
+                pendingProgressCardDiscards = payload.pendingProgressCardDiscards,
                 activeHumanTradeOffer = payload.activeHumanTradeOffer,
                 handoffCurtain = null,
                 onlineState = st.onlineState.copy(
@@ -8345,7 +8948,8 @@ class GameViewModel : ViewModel() {
         val activePlayer = payload.players.getOrNull(payload.currentPlayer)
         val hasPendingHumanChoices = payload.pendingHumanDiscards.isNotEmpty() ||
             payload.pendingHumanGoldPicks.isNotEmpty() ||
-            payload.pendingHumanPillage.isNotEmpty()
+            payload.pendingHumanPillage.isNotEmpty() ||
+            payload.pendingProgressCardDiscards.isNotEmpty()
         if (payload.phase != GamePhase.GAMEOVER &&
             activePlayer != null &&
             !activePlayer.isHuman &&
@@ -8668,6 +9272,7 @@ class GameViewModel : ViewModel() {
                 pendingHumanDiscards = payload.pendingHumanDiscards,
                 pendingHumanGoldPicks = payload.pendingHumanGoldPicks,
                 pendingHumanPillage = payload.pendingHumanPillage,
+                pendingProgressCardDiscards = payload.pendingProgressCardDiscards,
                 activeHumanTradeOffer = payload.activeHumanTradeOffer,
                 activeModal = syncedModal,
                 handoffCurtain = null,
