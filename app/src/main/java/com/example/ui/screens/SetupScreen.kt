@@ -11,10 +11,13 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.ActiveModal
@@ -92,180 +96,52 @@ fun SetupScreen(
         state.hapticEvent?.let { haptics.perform(it.pulse) }
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianMatteDeep)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Column(
+        val isLandscape = maxWidth > maxHeight && maxWidth >= 580.dp
+
+        if (isLandscape) {
+            Row(
                 modifier = Modifier
-                    .widthIn(max = 560.dp)
-                    .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Carved Matte Obsidian & Hairline Bronze Crest Banner
-                Surface(
-                    shape = AncientShapes.Modal,
-                    color = ObsidianMattePanel,
-                    border = BorderStroke(1.2.dp, BronzeHairlineBright),
-                    shadowElevation = 8.dp
+                // Left Sticky Pane: Compact Crest + Live Island Preview + Pinned Launch Footer
+                Column(
+                    modifier = Modifier
+                        .weight(0.45f)
+                        .fillMaxHeight(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        // Thin burnished bronze top rule
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp)
-                                .background(BronzeHairlineBright.copy(alpha = 0.7f))
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "CATAN",
-                                    fontFamily = CinzelFontFamily,
-                                    fontWeight = FontWeight.Black,
-                                    fontSize = 28.sp,
-                                    color = BronzeGoldTrim,
-                                    letterSpacing = 3.0.sp
-                                )
-                                Text(
-                                    text = "Trade • Build • Settle the Island",
-                                    color = Slate300,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                            Row(
-                                modifier = Modifier
-                                    .heightIn(min = 42.dp)
-                                    .clip(AncientShapes.Button)
-                                    .background(ObsidianMatteRaised)
-                                    .border(1.dp, BronzeHairline, AncientShapes.Button)
-                                    .clickable { viewModel.openModal(ActiveModal.Rules) }
-                                    .testTag("setup_rules_button")
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                AncientGlyphIcon(
-                                    glyph = AncientGlyph.ALMANAC,
-                                    tint = BronzeGoldTrim,
-                                    size = 15.dp,
-                                    contentDescription = "Almanac"
-                                )
-                                Text(
-                                    text = "Almanac",
-                                    color = Amber200,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Live Island Preview Slab
-                Surface(
-                    shape = AncientShapes.Panel,
-                    color = ObsidianMattePanel,
-                    border = BorderStroke(1.dp, BronzeHairline),
-                    shadowElevation = 6.dp
-                ) {
-                    Column(
+                    SetupCrestBanner(
+                        viewModel = viewModel,
+                        compact = true
+                    )
+                    SetupPreviewSlab(
+                        state = state,
+                        viewModel = viewModel,
+                        fillAvailableHeight = true,
                         modifier = Modifier
+                            .weight(1f)
                             .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "LIVE ISLAND PREVIEW",
-                                    color = Amber300,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 1.1.sp
-                                )
-                                Text(
-                                    text = state.randomizerConfig.describe(),
-                                    color = Slate300,
-                                    fontSize = 11.sp
-                                )
-                            }
-                            val hasRand = state.randomizerConfig.hasAnyRandomization && !state.playMode.isRemoteClient
-                            Button(
-                                onClick = { viewModel.rerollPreview() },
-                                enabled = hasRand,
-                                shape = AncientShapes.Button,
-                                border = BorderStroke(
-                                    width = 1.dp,
-                                    color = if (hasRand) BronzeGoldTrim else BronzeHairlineDim
-                                ),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Amber400,
-                                    contentColor = Slate950,
-                                    disabledContainerColor = ObsidianMatteRaised,
-                                    disabledContentColor = Slate400
-                                ),
-                                modifier = Modifier.testTag("reroll_preview_button")
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    AncientGlyphIcon(
-                                        glyph = if (hasRand) AncientGlyph.DICE else AncientGlyph.TEMPLE,
-                                        tint = if (hasRand) Slate950 else Slate400,
-                                        size = 14.dp
-                                    )
-                                    Text(
-                                        text = if (hasRand) "Re-roll" else "Classic",
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            }
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(AncientShapes.Panel)
-                                .border(1.dp, BronzeHairline, AncientShapes.Panel),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            HexBoardCanvas(
-                                board = state.previewBoard,
-                                isPreview = true,
-                                modifier = Modifier
-                                    .widthIn(max = 380.dp)
-                                    .fillMaxWidth()
-                                    .testTag("preview_board_canvas")
-                            )
-                        }
-                    }
+                    )
+                    SetupLaunchFooter(
+                        state = state,
+                        viewModel = viewModel,
+                        compactHorizontal = true
+                    )
                 }
 
-                // Match Options Slab
+                // Right Scrollable Pane: Match Configuration Options
                 Surface(
+                    modifier = Modifier
+                        .weight(0.55f)
+                        .fillMaxHeight(),
                     shape = AncientShapes.Panel,
                     color = ObsidianMattePanel,
                     border = BorderStroke(1.dp, BronzeHairlineDim),
@@ -273,10 +149,274 @@ fun SetupScreen(
                 ) {
                     Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        SetupMatchOptionsContent(
+                            state = state,
+                            viewModel = viewModel,
+                            includeLaunchFooter = false
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 14.dp, vertical = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 560.dp)
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    SetupCrestBanner(
+                        viewModel = viewModel,
+                        compact = false
+                    )
+
+                    SetupPreviewSlab(
+                        state = state,
+                        viewModel = viewModel,
+                        fillAvailableHeight = false
+                    )
+
+                    // Match Options Slab
+                    Surface(
+                        shape = AncientShapes.Panel,
+                        color = ObsidianMattePanel,
+                        border = BorderStroke(1.dp, BronzeHairlineDim),
+                        shadowElevation = 6.dp
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SetupMatchOptionsContent(
+                                state = state,
+                                viewModel = viewModel,
+                                includeLaunchFooter = true
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Modals (e.g. Rules modal opened from Setup screen)
+        GameModalHost(state = state, viewModel = viewModel)
+    }
+}
+
+@Composable
+private fun SetupCrestBanner(
+    viewModel: GameViewModel,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    // Carved Matte Obsidian & Hairline Bronze Crest Banner
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = AncientShapes.Modal,
+        color = ObsidianMattePanel,
+        border = BorderStroke(1.2.dp, BronzeHairlineBright),
+        shadowElevation = 8.dp
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Thin burnished bronze top rule
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp)
+                    .background(BronzeHairlineBright.copy(alpha = 0.7f))
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = if (compact) 12.dp else 14.dp,
+                        vertical = if (compact) 7.dp else 12.dp
+                    ),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "CATAN",
+                        fontFamily = CinzelFontFamily,
+                        fontWeight = FontWeight.Black,
+                        fontSize = if (compact) 20.sp else 28.sp,
+                        color = BronzeGoldTrim,
+                        letterSpacing = if (compact) 2.4.sp else 3.0.sp,
+                        maxLines = 1
+                    )
+                    if (!compact) {
+                        Text(
+                            text = "Trade • Build • Settle the Island",
+                            color = Slate300,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = if (compact) 36.dp else 42.dp)
+                        .clip(AncientShapes.Button)
+                        .background(ObsidianMatteRaised)
+                        .border(1.dp, BronzeHairline, AncientShapes.Button)
+                        .clickable { viewModel.openModal(ActiveModal.Rules) }
+                        .testTag("setup_rules_button")
+                        .padding(
+                            horizontal = if (compact) 10.dp else 12.dp,
+                            vertical = if (compact) 6.dp else 8.dp
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.ALMANAC,
+                        tint = BronzeGoldTrim,
+                        size = if (compact) 14.dp else 15.dp,
+                        contentDescription = "Almanac"
+                    )
+                    Text(
+                        text = "Almanac",
+                        color = Amber200,
+                        fontSize = if (compact) 11.sp else 12.sp,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupPreviewSlab(
+    state: AppUiState,
+    viewModel: GameViewModel,
+    fillAvailableHeight: Boolean,
+    modifier: Modifier = Modifier
+) {
+    // Live Island Preview Slab
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = AncientShapes.Panel,
+        color = ObsidianMattePanel,
+        border = BorderStroke(1.dp, BronzeHairline),
+        shadowElevation = 6.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .then(if (fillAvailableHeight) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+                .padding(if (fillAvailableHeight) 9.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (fillAvailableHeight) 6.dp else 8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "LIVE ISLAND PREVIEW",
+                        color = Amber300,
+                        fontSize = if (fillAvailableHeight) 10.sp else 11.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.1.sp,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = state.randomizerConfig.describe(),
+                        color = Slate300,
+                        fontSize = if (fillAvailableHeight) 10.sp else 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                Spacer(modifier = Modifier.width(6.dp))
+                val hasRand = state.randomizerConfig.hasAnyRandomization && !state.playMode.isRemoteClient
+                Button(
+                    onClick = { viewModel.rerollPreview() },
+                    enabled = hasRand,
+                    shape = AncientShapes.Button,
+                    contentPadding = if (fillAvailableHeight) {
+                        PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    } else {
+                        ButtonDefaults.ContentPadding
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (hasRand) BronzeGoldTrim else BronzeHairlineDim
+                    ),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Amber400,
+                        contentColor = Slate950,
+                        disabledContainerColor = ObsidianMatteRaised,
+                        disabledContentColor = Slate400
+                    ),
+                    modifier = Modifier
+                        .then(if (fillAvailableHeight) Modifier.heightIn(min = 34.dp) else Modifier)
+                        .testTag("reroll_preview_button")
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        AncientGlyphIcon(
+                            glyph = if (hasRand) AncientGlyph.DICE else AncientGlyph.TEMPLE,
+                            tint = if (hasRand) Slate950 else Slate400,
+                            size = if (fillAvailableHeight) 13.dp else 14.dp
+                        )
+                        Text(
+                            text = if (hasRand) "Re-roll" else "Classic",
+                            fontWeight = FontWeight.Black,
+                            fontSize = if (fillAvailableHeight) 11.sp else 12.sp
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .then(if (fillAvailableHeight) Modifier.weight(1f).fillMaxWidth() else Modifier.fillMaxWidth())
+                    .clip(AncientShapes.Panel)
+                    .border(1.dp, BronzeHairline, AncientShapes.Panel),
+                contentAlignment = Alignment.Center
+            ) {
+                HexBoardCanvas(
+                    board = state.previewBoard,
+                    isPreview = true,
+                    fillPreviewContainer = fillAvailableHeight,
+                    modifier = (if (fillAvailableHeight) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier
+                            .widthIn(max = 380.dp)
+                            .fillMaxWidth()
+                    }).testTag("preview_board_canvas")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SetupMatchOptionsContent(
+    state: AppUiState,
+    viewModel: GameViewModel,
+    includeLaunchFooter: Boolean
+) {
                         // Play Mode Selector (Solo / Pass & Play / Wi-Fi LAN)
                         Column(
                             modifier = Modifier.fillMaxWidth(),
@@ -779,165 +919,310 @@ fun SetupScreen(
 
                         } // end if (showBoardConfig)
 
-                        // Local Save / Resume Section (shown for local Solo / Pass & Play modes)
-                        val autoSave = if (!state.playMode.isRemoteClient) {
-                            state.savedSlots.firstOrNull { it.isAutoSave }
-                        } else null
-                        if (autoSave != null) {
-                            val phaseLabel = if (autoSave.phase == GamePhase.SETUP) "Setup" else "Turn ${autoSave.turnNumber}"
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 52.dp)
-                                    .clip(AncientShapes.Button)
-                                    .background(ObsidianMatteSelected)
-                                    .border(1.2.dp, Emerald400, AncientShapes.Button)
-                                    .clickable { viewModel.resumeAutoSave() }
-                                    .testTag("resume_autosave_button")
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    AncientGlyphIcon(
-                                        glyph = AncientGlyph.SCROLL,
-                                        tint = Emerald400,
-                                        size = 16.dp
-                                    )
-                                    Column {
-                                        Text(
-                                            text = "Resume Auto-Save",
-                                            color = Slate100,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Black
-                                        )
-                                        Text(
-                                            text = "${autoSave.expansionMode.shortLabel} • $phaseLabel • ${autoSave.playerCount}P • ${autoSave.difficulty.label} • ${autoSave.humanVp}/${autoSave.vpTarget} VP",
-                                            color = Slate300,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .clip(AncientShapes.Micro)
-                                        .background(Emerald500)
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = "RESUME",
-                                        color = Slate950,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Black,
-                                        letterSpacing = 0.6.sp
-                                    )
-                                }
-                            }
-                        }
+    // Local Save / Resume Section & Start Match CTA
+    if (includeLaunchFooter) {
+        SetupLaunchFooter(
+            state = state,
+            viewModel = viewModel,
+            compactHorizontal = false
+        )
+    } else if (state.savedSlots.isNotEmpty() && !state.playMode.isRemoteClient) {
+        LocalSavesButton(
+            savedCount = state.savedSlots.size,
+            onClick = { viewModel.openModal(ActiveModal.SaveLoad) }
+        )
+    }
+}
 
-                        if (state.savedSlots.isNotEmpty() && !state.playMode.isRemoteClient) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clip(AncientShapes.Button)
-                                    .background(ObsidianMatteRaised)
-                                    .border(1.dp, BronzeHairline, AncientShapes.Button)
-                                    .clickable { viewModel.openModal(ActiveModal.SaveLoad) }
-                                    .testTag("setup_open_saves_button")
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AncientGlyphIcon(
-                                    glyph = AncientGlyph.ALMANAC,
-                                    tint = BronzeGoldTrim,
-                                    size = 15.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Local Saves (${state.savedSlots.size})",
-                                    color = Amber200,
-                                    fontSize = 12.5.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                            }
-                        }
+@Composable
+private fun LocalSavesButton(
+    savedCount: Int,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .clip(AncientShapes.Button)
+            .background(ObsidianMatteRaised)
+            .border(1.dp, BronzeHairline, AncientShapes.Button)
+            .clickable(onClick = onClick)
+            .testTag("setup_open_saves_button")
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        AncientGlyphIcon(
+            glyph = AncientGlyph.ALMANAC,
+            tint = BronzeGoldTrim,
+            size = 15.dp
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = "Local Saves ($savedCount)",
+            color = Amber200,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.Black
+        )
+    }
+}
 
-                        // Start Match CTA Slab (Burnished Matte Bronze)
-                        if (state.playMode == PlayMode.LAN_HOST && state.lanState.status == LanStatus.HOSTING) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clip(AncientShapes.Button)
-                                    .background(Emerald500)
-                                    .border(1.2.dp, Emerald400, AncientShapes.Button)
-                                    .clickable { viewModel.startLanMatch() }
-                                    .testTag("lan_start_match_button")
-                                    .padding(vertical = 13.dp, horizontal = 14.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AncientGlyphIcon(
-                                    glyph = AncientGlyph.TEMPLE,
-                                    tint = Slate950,
-                                    size = 17.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Start Wi-Fi LAN Match",
-                                    color = Slate950,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 0.4.sp
-                                )
-                            }
-                        } else if (!state.playMode.isLan) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                                    .clip(AncientShapes.Button)
-                                    .background(Amber400)
-                                    .border(1.2.dp, BronzeGoldTrim, AncientShapes.Button)
-                                    .clickable { viewModel.startNewMatch(usePreviewBoard = true) }
-                                    .testTag("start_game_button")
-                                    .padding(vertical = 13.dp, horizontal = 14.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AncientGlyphIcon(
-                                    glyph = AncientGlyph.TEMPLE,
-                                    tint = Slate950,
-                                    size = 17.dp
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (state.playMode == PlayMode.PASS_AND_PLAY) {
-                                        "Start Pass & Play Match"
-                                    } else {
-                                        "Settle the Island of Catan"
-                                    },
-                                    color = Slate950,
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.Black,
-                                    letterSpacing = 0.4.sp
-                                )
-                            }
-                        }
+@Composable
+private fun SetupLaunchFooter(
+    state: AppUiState,
+    viewModel: GameViewModel,
+    compactHorizontal: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val autoSave = if (!state.playMode.isRemoteClient) {
+        state.savedSlots.firstOrNull { it.isAutoSave }
+    } else null
+    val isLanReadyToStart = state.playMode == PlayMode.LAN_HOST && state.lanState.status == LanStatus.HOSTING
+    val isLocalStart = !state.playMode.isLan
+    val hasPrimaryCta = isLanReadyToStart || isLocalStart
+
+    if (compactHorizontal) {
+        if (autoSave == null && !hasPrimaryCta) return
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (autoSave != null) {
+                val phaseShort = if (autoSave.phase == GamePhase.SETUP) "Setup" else "T${autoSave.turnNumber}"
+                Row(
+                    modifier = Modifier
+                        .weight(if (hasPrimaryCta) 0.44f else 1f)
+                        .heightIn(min = 48.dp)
+                        .clip(AncientShapes.Button)
+                        .background(ObsidianMatteSelected)
+                        .border(1.2.dp, Emerald400, AncientShapes.Button)
+                        .clickable { viewModel.resumeAutoSave() }
+                        .testTag("resume_autosave_button")
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.SCROLL,
+                        tint = Emerald400,
+                        size = 15.dp
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Column {
+                        Text(
+                            text = "Resume",
+                            color = Slate100,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${autoSave.expansionMode.shortLabel} • $phaseShort",
+                            color = Emerald400,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
-        }
 
-        // Modals (e.g. Rules modal opened from Setup screen)
-        GameModalHost(state = state, viewModel = viewModel)
+            if (isLanReadyToStart) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(AncientShapes.Button)
+                        .background(Emerald500)
+                        .border(1.2.dp, Emerald400, AncientShapes.Button)
+                        .clickable { viewModel.startLanMatch() }
+                        .testTag("lan_start_match_button")
+                        .padding(vertical = 10.dp, horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.TEMPLE,
+                        tint = Slate950,
+                        size = 16.dp
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Start LAN Match",
+                        color = Slate950,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else if (isLocalStart) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(AncientShapes.Button)
+                        .background(Amber400)
+                        .border(1.2.dp, BronzeGoldTrim, AncientShapes.Button)
+                        .clickable { viewModel.startNewMatch(usePreviewBoard = true) }
+                        .testTag("start_game_button")
+                        .padding(vertical = 10.dp, horizontal = 10.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.TEMPLE,
+                        tint = Slate950,
+                        size = 16.dp
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (state.playMode == PlayMode.PASS_AND_PLAY) {
+                            "Start Pass & Play"
+                        } else {
+                            "Settle Island"
+                        },
+                        color = Slate950,
+                        fontSize = 13.5.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    // Portrait stacked launch controls
+    if (autoSave != null) {
+        val phaseLabel = if (autoSave.phase == GamePhase.SETUP) "Setup" else "Turn ${autoSave.turnNumber}"
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+                .clip(AncientShapes.Button)
+                .background(ObsidianMatteSelected)
+                .border(1.2.dp, Emerald400, AncientShapes.Button)
+                .clickable { viewModel.resumeAutoSave() }
+                .testTag("resume_autosave_button")
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AncientGlyphIcon(
+                    glyph = AncientGlyph.SCROLL,
+                    tint = Emerald400,
+                    size = 16.dp
+                )
+                Column {
+                    Text(
+                        text = "Resume Auto-Save",
+                        color = Slate100,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                    Text(
+                        text = "${autoSave.expansionMode.shortLabel} • $phaseLabel • ${autoSave.playerCount}P • ${autoSave.difficulty.label} • ${autoSave.humanVp}/${autoSave.vpTarget} VP",
+                        color = Slate300,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(AncientShapes.Micro)
+                    .background(Emerald500)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = "RESUME",
+                    color = Slate950,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.6.sp
+                )
+            }
+        }
+    }
+
+    if (state.savedSlots.isNotEmpty() && !state.playMode.isRemoteClient) {
+        LocalSavesButton(
+            savedCount = state.savedSlots.size,
+            onClick = { viewModel.openModal(ActiveModal.SaveLoad) }
+        )
+    }
+
+    // Start Match CTA Slab (Burnished Matte Bronze)
+    if (isLanReadyToStart) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(AncientShapes.Button)
+                .background(Emerald500)
+                .border(1.2.dp, Emerald400, AncientShapes.Button)
+                .clickable { viewModel.startLanMatch() }
+                .testTag("lan_start_match_button")
+                .padding(vertical = 13.dp, horizontal = 14.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AncientGlyphIcon(
+                glyph = AncientGlyph.TEMPLE,
+                tint = Slate950,
+                size = 17.dp
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = "Start Wi-Fi LAN Match",
+                color = Slate950,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.4.sp
+            )
+        }
+    } else if (isLocalStart) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clip(AncientShapes.Button)
+                .background(Amber400)
+                .border(1.2.dp, BronzeGoldTrim, AncientShapes.Button)
+                .clickable { viewModel.startNewMatch(usePreviewBoard = true) }
+                .testTag("start_game_button")
+                .padding(vertical = 13.dp, horizontal = 14.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AncientGlyphIcon(
+                glyph = AncientGlyph.TEMPLE,
+                tint = Slate950,
+                size = 17.dp
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Text(
+                text = if (state.playMode == PlayMode.PASS_AND_PLAY) {
+                    "Start Pass & Play Match"
+                } else {
+                    "Settle the Island of Catan"
+                },
+                color = Slate950,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.4.sp
+            )
+        }
     }
 }
 

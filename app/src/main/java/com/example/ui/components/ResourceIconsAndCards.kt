@@ -378,6 +378,7 @@ fun ResourceHandCard(
     onPositionedCenter: (Offset) -> Unit,
     harvestGlowCount: Int = 0,
     paceMultiplier: Float = 1.6f,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val hasRobbedPop = deltaPops.any { it.isRobbed }
@@ -450,7 +451,10 @@ fun ResourceHandCard(
                 )
                 .clickable(onClick = onClick)
                 .testTag("res_card_${resource.name.lowercase()}")
-                .padding(vertical = 4.dp, horizontal = 3.dp),
+                .padding(
+                    vertical = if (compact) 3.dp else 4.dp,
+                    horizontal = if (compact) 2.dp else 3.dp
+                ),
             contentAlignment = Alignment.Center
         ) {
             if (tradeRate < 4) {
@@ -460,14 +464,14 @@ fun ResourceHandCard(
                         .clip(AncientShapes.Micro)
                         .background(ObsidianMatteDeep)
                         .border(0.8.dp, BronzeHairlineBright, AncientShapes.Micro)
-                        .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                        .padding(horizontal = if (compact) 2.dp else 3.dp, vertical = 0.5.dp)
                 ) {
                     Text(
                         text = "$tradeRate:1",
                         color = Amber300,
-                        fontSize = 7.5.sp,
+                        fontSize = if (compact) 6.5.sp else 7.5.sp,
                         fontWeight = FontWeight.Black,
-                        lineHeight = 9.sp
+                        lineHeight = 8.sp
                     )
                 }
             }
@@ -479,14 +483,14 @@ fun ResourceHandCard(
                         .clip(AncientShapes.Micro)
                         .background(Emerald500)
                         .border(0.8.dp, BronzeGoldTrim, AncientShapes.Micro)
-                        .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                        .padding(horizontal = if (compact) 2.dp else 3.dp, vertical = 0.5.dp)
                 ) {
                     Text(
                         text = "+$harvestGlowCount",
                         color = Slate950,
-                        fontSize = 7.5.sp,
+                        fontSize = if (compact) 6.5.sp else 7.5.sp,
                         fontWeight = FontWeight.Black,
-                        lineHeight = 9.sp
+                        lineHeight = 8.sp
                     )
                 }
             }
@@ -495,22 +499,22 @@ fun ResourceHandCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center
             ) {
-                ResourceEmblem(resource = resource, size = 21.dp)
+                ResourceEmblem(resource = resource, size = if (compact) 17.dp else 21.dp)
                 Text(
-                    text = resource.displayName.uppercase(),
+                    text = if (compact) resource.shortCode else resource.displayName.uppercase(),
                     color = Amber200,
-                    fontSize = 8.sp,
+                    fontSize = if (compact) 7.sp else 8.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = 0.3.sp,
-                    lineHeight = 10.sp,
+                    letterSpacing = if (compact) 0.1.sp else 0.3.sp,
+                    lineHeight = if (compact) 8.5.sp else 10.sp,
                     maxLines = 1
                 )
                 Text(
                     text = count.toString(),
                     color = Color.White,
-                    fontSize = 14.5.sp,
+                    fontSize = if (compact) 13.sp else 14.5.sp,
                     fontWeight = FontWeight.Black,
-                    lineHeight = 16.sp
+                    lineHeight = if (compact) 14.sp else 16.sp
                 )
             }
         }
@@ -681,15 +685,16 @@ fun WalnutDiceTrayOverlay(
     val restAngle2 = ((overlay.die2 * 5 + overlay.die1) % 7 - 3) * 2.1f + 2.4f
     val restAngle3 = ((overlay.die1 + overlay.die2) % 5 - 2) * 2.0f
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF0E0B09).copy(alpha = 0.62f))
-            .padding(16.dp),
+            .padding(10.dp),
         contentAlignment = Alignment.Center
     ) {
+        val isCompactHeight = maxHeight < 420.dp
         Surface(
-            modifier = Modifier.widthIn(max = 306.dp),
+            modifier = Modifier.widthIn(max = if (isCompactHeight) 326.dp else 306.dp),
             shape = RoundedCornerShape(14.dp),
             color = Color(0xFF3A2316),
             border = BorderStroke(1.8.dp, Color(0xFF7B5436)),
@@ -706,23 +711,36 @@ fun WalnutDiceTrayOverlay(
                             )
                         )
                     )
-                    .padding(horizontal = 18.dp, vertical = 14.dp),
+                    .padding(
+                        horizontal = if (isCompactHeight) 14.dp else 18.dp,
+                        vertical = if (isCompactHeight) 10.dp else 14.dp
+                    ),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
                     text = if (overlay.isHuman && overlay.rollerName.equals("You", ignoreCase = true)) "YOU ARE ROLLING..." else "${overlay.rollerName.uppercase()} ROLLS...",
                     fontFamily = CinzelFontFamily,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 11.5.sp,
+                    fontSize = if (isCompactHeight) 10.5.sp else 11.5.sp,
                     color = Amber200,
                     letterSpacing = 1.4.sp
                 )
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(if (isCompactHeight) 6.dp else 10.dp))
 
                 // Recessed Forest-Green Felt Dice Tray Basin
                 val hasEventDie = overlay.eventDie != null
-                val dieSz = if (hasEventDie) 54.dp else 62.dp
-                val dieGap = if (hasEventDie) 12.dp else 20.dp
+                val dieSz = when {
+                    isCompactHeight && hasEventDie -> 44.dp
+                    isCompactHeight -> 50.dp
+                    hasEventDie -> 54.dp
+                    else -> 62.dp
+                }
+                val dieGap = when {
+                    isCompactHeight && hasEventDie -> 10.dp
+                    isCompactHeight -> 16.dp
+                    hasEventDie -> 12.dp
+                    else -> 20.dp
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -741,7 +759,14 @@ fun WalnutDiceTrayOverlay(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = if (hasEventDie) 14.dp else 18.dp, horizontal = 12.dp),
+                            .padding(
+                                vertical = when {
+                                    isCompactHeight -> 10.dp
+                                    hasEventDie -> 14.dp
+                                    else -> 18.dp
+                                },
+                                horizontal = 10.dp
+                            ),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {

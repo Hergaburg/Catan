@@ -6,19 +6,23 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -191,19 +195,31 @@ fun GameModalHost(
         is ActiveModal.CommercialHarborPicker -> "Commercial Harbor"
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianMatteDeep.copy(alpha = 0.84f))
             .clickable(enabled = canDismiss) { viewModel.closeModal() }
-            .padding(12.dp),
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(10.dp),
         contentAlignment = Alignment.Center
     ) {
+        val isLandscape = maxWidth > maxHeight && maxWidth >= 580.dp
+        val modalMaxWidth = if (isLandscape) {
+            (maxWidth * 0.90f).coerceIn(460.dp, 680.dp)
+        } else {
+            440.dp
+        }
+        val modalMaxHeight = if (isLandscape) {
+            (maxHeight - 8.dp).coerceAtLeast(240.dp)
+        } else {
+            600.dp
+        }
         Surface(
             modifier = Modifier
-                .widthIn(max = 440.dp)
+                .widthIn(max = modalMaxWidth)
                 .fillMaxWidth()
-                .heightIn(max = 600.dp)
+                .heightIn(max = modalMaxHeight)
                 .clickable(enabled = false) {},
             shape = AncientShapes.Modal,
             color = ObsidianMattePanel,
@@ -216,7 +232,10 @@ fun GameModalHost(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(ObsidianMatteDeep)
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                        .padding(
+                            horizontal = if (isLandscape) 14.dp else 16.dp,
+                            vertical = if (isLandscape) 8.dp else 12.dp
+                        ),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -228,13 +247,13 @@ fun GameModalHost(
                         AncientGlyphIcon(
                             glyph = headerGlyph,
                             tint = BronzeGoldTrim,
-                            size = 17.dp
+                            size = if (isLandscape) 15.dp else 17.dp
                         )
                         Text(
                             text = title,
                             fontFamily = CinzelFontFamily,
                             fontWeight = FontWeight.Black,
-                            fontSize = 15.sp,
+                            fontSize = if (isLandscape) 14.sp else 15.sp,
                             color = BronzeGoldTrim
                         )
                     }
@@ -270,11 +289,11 @@ fun GameModalHost(
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState())
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(if (isLandscape) 10.dp else 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(if (isLandscape) 8.dp else 12.dp)
                 ) {
                     when (modal) {
-                        is ActiveModal.Trade -> TradeModalContent(state, modal.preselectedGive, viewModel)
+                        is ActiveModal.Trade -> TradeModalContent(state, modal.preselectedGive, viewModel, isLandscape)
                         is ActiveModal.AiTableTradeOffer -> AiTableTradeOfferModalContent(state, modal.broadcast, modal.startInCounterMode, viewModel)
                         is ActiveModal.HumanTradeResponse -> HumanTradeResponseModalContent(state, modal.offer, modal.responderId, viewModel)
                         is ActiveModal.DevCards -> DevCardsModalContent(state, viewModel)
@@ -325,7 +344,8 @@ fun GameModalHost(
 private fun TradeModalContent(
     state: AppUiState,
     preselectedGive: ResourceType?,
-    viewModel: GameViewModel
+    viewModel: GameViewModel,
+    isLandscape: Boolean = false
 ) {
     val localPid = state.localSeatId
     val p = state.players.getOrNull(localPid) ?: return
@@ -498,207 +518,229 @@ private fun TradeModalContent(
     }
 
     if (isBankTab) {
-        Text(
-            text = if (rate != null) "GIVE RESOURCE ($rate:1 RATE)" else "GIVE RESOURCE",
-            color = Slate400,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 0.8.sp
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            ResourceType.entries.forEach { r ->
-                val selected = giveRes == r && giveComm == null
-                val rRate = ExpansionRulesEngine.getEffectiveResourceTradeRate(localPid, r, state.board, state.buildings, state.merchant)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(AncientShapes.Button)
-                        .background(if (selected) ObsidianMatteSelected else ObsidianMatteRaised)
-                        .border(
-                            width = if (selected) 1.4.dp else 1.dp,
-                            color = if (selected) BronzeHairlineBright else BronzeHairlineDim,
-                            shape = AncientShapes.Button
-                        )
-                        .clickable {
-                            stoneTap()
-                            giveComm = null
-                            giveRes = if (selected) null else r
-                            bankBatches = 1
-                        }
-                        .testTag("bank_give_${r.name.lowercase()}")
-                        .padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+        val bankGiveSection: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = if (rate != null) "GIVE RESOURCE ($rate:1 RATE)" else "GIVE RESOURCE",
+                    color = Slate400,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.8.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 4.dp else 6.dp)
                 ) {
-                    ResourceEmblem(resource = r, size = 22.dp)
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "${p.res[r] ?: 0}",
-                        color = Slate100,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                    Text(
-                        text = "$rRate:1",
-                        color = Amber300,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
-        if (isCk) {
-            Text(
-                text = "OR GIVE COMMODITY ($commRate:1 • $commRateSource)",
-                color = Slate400,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 0.7.sp
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                CommodityType.entries.forEach { c ->
-                    val selected = giveComm == c
-                    val owned = p.commodities[c] ?: 0
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 56.dp)
-                            .clip(AncientShapes.Button)
-                            .background(if (selected) ObsidianMatteSelected else ObsidianMatteRaised)
-                            .border(
-                                width = if (selected) 1.4.dp else 1.dp,
-                                color = if (selected) c.accentColor else BronzeHairlineDim,
-                                shape = AncientShapes.Button
+                    ResourceType.entries.forEach { r ->
+                        val selected = giveRes == r && giveComm == null
+                        val rRate = ExpansionRulesEngine.getEffectiveResourceTradeRate(localPid, r, state.board, state.buildings, state.merchant)
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(AncientShapes.Button)
+                                .background(if (selected) ObsidianMatteSelected else ObsidianMatteRaised)
+                                .border(
+                                    width = if (selected) 1.4.dp else 1.dp,
+                                    color = if (selected) BronzeHairlineBright else BronzeHairlineDim,
+                                    shape = AncientShapes.Button
+                                )
+                                .clickable {
+                                    stoneTap()
+                                    giveComm = null
+                                    giveRes = if (selected) null else r
+                                    bankBatches = 1
+                                }
+                                .testTag("bank_give_${r.name.lowercase()}")
+                                .padding(vertical = if (isLandscape) 6.dp else 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            ResourceEmblem(resource = r, size = if (isLandscape) 19.dp else 22.dp)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = "${p.res[r] ?: 0}",
+                                color = Slate100,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black
                             )
-                            .clickable {
-                                stoneTap()
-                                giveRes = null
-                                giveComm = if (selected) null else c
-                                if (getComm == c) getComm = null
-                                bankBatches = 1
-                            }
-                            .testTag("bank_give_comm_${c.name.lowercase()}")
-                            .padding(vertical = 7.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        CommodityEmblem(commodity = c, size = 20.dp)
-                        Text(
-                            text = c.displayName,
-                            color = c.accentColor,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Text(
-                            text = "$owned ($commRate:1)",
-                            color = if (owned >= commRate) Slate100 else Slate400,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Bold
-                        )
+                            Text(
+                                text = "$rRate:1",
+                                color = Amber300,
+                                fontSize = 8.5.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
-            }
-        }
 
-        Text(
-            text = "RECEIVE RESOURCE",
-            color = Slate400,
-            fontSize = 10.5.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = 0.8.sp
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            ResourceType.entries.forEach { r ->
-                val selected = getRes == r && getComm == null
-                val blockedSame = giveRes == r
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(AncientShapes.Button)
-                        .background(if (selected) Color(0xFF13261E) else ObsidianMatteRaised)
-                        .border(
-                            width = if (selected) 1.4.dp else 1.dp,
-                            color = if (selected) Emerald400 else BronzeHairlineDim,
-                            shape = AncientShapes.Button
-                        )
-                        .alpha(if (blockedSame) 0.45f else 1f)
-                        .clickable(enabled = !blockedSame) {
-                            stoneTap()
-                            getComm = null
-                            getRes = if (selected) null else r
-                        }
-                        .testTag("bank_get_${r.name.lowercase()}")
-                        .padding(vertical = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    ResourceEmblem(resource = r, size = 22.dp)
-                    Spacer(modifier = Modifier.height(3.dp))
+                if (isCk) {
                     Text(
-                        text = r.shortCode,
-                        color = Slate100,
+                        text = "OR GIVE COMMODITY ($commRate:1 • $commRateSource)",
+                        color = Slate400,
                         fontSize = 10.sp,
-                        fontWeight = FontWeight.Black
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.7.sp
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        CommodityType.entries.forEach { c ->
+                            val selected = giveComm == c
+                            val owned = p.commodities[c] ?: 0
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = if (isLandscape) 50.dp else 56.dp)
+                                    .clip(AncientShapes.Button)
+                                    .background(if (selected) ObsidianMatteSelected else ObsidianMatteRaised)
+                                    .border(
+                                        width = if (selected) 1.4.dp else 1.dp,
+                                        color = if (selected) c.accentColor else BronzeHairlineDim,
+                                        shape = AncientShapes.Button
+                                    )
+                                    .clickable {
+                                        stoneTap()
+                                        giveRes = null
+                                        giveComm = if (selected) null else c
+                                        if (getComm == c) getComm = null
+                                        bankBatches = 1
+                                    }
+                                    .testTag("bank_give_comm_${c.name.lowercase()}")
+                                    .padding(vertical = if (isLandscape) 5.dp else 7.dp, horizontal = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                CommodityEmblem(commodity = c, size = if (isLandscape) 18.dp else 20.dp)
+                                Text(
+                                    text = c.displayName,
+                                    color = c.accentColor,
+                                    fontSize = 9.5.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Text(
+                                    text = "$owned ($commRate:1)",
+                                    color = if (owned >= commRate) Slate100 else Slate400,
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        if (isCk) {
-            Text(
-                text = "OR RECEIVE COMMODITY",
-                color = Slate400,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 0.7.sp
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                CommodityType.entries.forEach { c ->
-                    val selected = getComm == c
-                    val blockedSame = giveComm == c
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 52.dp)
-                            .clip(AncientShapes.Button)
-                            .background(if (selected) Color(0xFF13261E) else ObsidianMatteRaised)
-                            .border(
-                                width = if (selected) 1.4.dp else 1.dp,
-                                color = if (selected) Emerald400 else BronzeHairlineDim,
-                                shape = AncientShapes.Button
+        val bankReceiveSection: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "RECEIVE RESOURCE",
+                    color = Slate400,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.8.sp
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 4.dp else 6.dp)
+                ) {
+                    ResourceType.entries.forEach { r ->
+                        val selected = getRes == r && getComm == null
+                        val blockedSame = giveRes == r
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(AncientShapes.Button)
+                                .background(if (selected) Color(0xFF13261E) else ObsidianMatteRaised)
+                                .border(
+                                    width = if (selected) 1.4.dp else 1.dp,
+                                    color = if (selected) Emerald400 else BronzeHairlineDim,
+                                    shape = AncientShapes.Button
+                                )
+                                .alpha(if (blockedSame) 0.45f else 1f)
+                                .clickable(enabled = !blockedSame) {
+                                    stoneTap()
+                                    getComm = null
+                                    getRes = if (selected) null else r
+                                }
+                                .testTag("bank_get_${r.name.lowercase()}")
+                                .padding(vertical = if (isLandscape) 6.dp else 8.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            ResourceEmblem(resource = r, size = if (isLandscape) 19.dp else 22.dp)
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = r.shortCode,
+                                color = Slate100,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black
                             )
-                            .alpha(if (blockedSame) 0.45f else 1f)
-                            .clickable(enabled = !blockedSame) {
-                                stoneTap()
-                                getRes = null
-                                getComm = if (selected) null else c
-                            }
-                            .testTag("bank_get_comm_${c.name.lowercase()}")
-                            .padding(vertical = 7.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                        }
+                    }
+                }
+
+                if (isCk) {
+                    Text(
+                        text = "OR RECEIVE COMMODITY",
+                        color = Slate400,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.7.sp
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        CommodityEmblem(commodity = c, size = 20.dp)
-                        Text(
-                            text = c.displayName,
-                            color = if (selected) Emerald400 else c.accentColor,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Black
-                        )
+                        CommodityType.entries.forEach { c ->
+                            val selected = getComm == c
+                            val blockedSame = giveComm == c
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = if (isLandscape) 50.dp else 52.dp)
+                                    .clip(AncientShapes.Button)
+                                    .background(if (selected) Color(0xFF13261E) else ObsidianMatteRaised)
+                                    .border(
+                                        width = if (selected) 1.4.dp else 1.dp,
+                                        color = if (selected) Emerald400 else BronzeHairlineDim,
+                                        shape = AncientShapes.Button
+                                    )
+                                    .alpha(if (blockedSame) 0.45f else 1f)
+                                    .clickable(enabled = !blockedSame) {
+                                        stoneTap()
+                                        getRes = null
+                                        getComm = if (selected) null else c
+                                    }
+                                    .testTag("bank_get_comm_${c.name.lowercase()}")
+                                    .padding(vertical = if (isLandscape) 5.dp else 7.dp, horizontal = 4.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                CommodityEmblem(commodity = c, size = if (isLandscape) 18.dp else 20.dp)
+                                Text(
+                                    text = c.displayName,
+                                    color = if (selected) Emerald400 else c.accentColor,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
+                        }
                     }
                 }
             }
+        }
+
+        if (isLandscape) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(modifier = Modifier.weight(1f)) { bankGiveSection() }
+                Box(modifier = Modifier.weight(1f)) { bankReceiveSection() }
+            }
+        } else {
+            bankGiveSection()
+            bankReceiveSection()
         }
 
         if (hasDistinctBankPair && activeBankRate != null && maxBankBatches > 1) {
@@ -1001,391 +1043,411 @@ private fun TradeModalContent(
             }
         }
 
-        // You Offer
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "YOU OFFER ($totalAiGive CARD${if (totalAiGive == 1) "" else "S"})",
-                color = Amber300,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 0.7.sp
-            )
-            Text(
-                text = "Clear Offer",
-                color = Slate400,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clip(AncientShapes.Micro)
-                    .clickable {
-                        stoneTap()
-                        ResourceType.entries.forEach { aiGiveAmounts[it] = 0 }
-                        CommodityType.entries.forEach { aiGiveCommAmounts[it] = 0 }
-                    }
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            ResourceType.entries.forEach { r ->
-                val owned = p.res[r] ?: 0
-                val offered = aiGiveAmounts[r] ?: 0
-                val active = offered > 0
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(AncientShapes.Button)
-                        .background(if (active) ObsidianMatteSelected else ObsidianMatteRaised)
-                        .border(
-                            width = if (active) 1.4.dp else 1.dp,
-                            color = if (active) BronzeHairlineBright else BronzeHairlineDim,
-                            shape = AncientShapes.Button
-                        )
-                        .clickable(enabled = owned > 0) {
-                            stoneTap()
-                            val next = if (offered < owned) offered + 1 else 0
-                            aiGiveAmounts[r] = next
-                            if (next > 0) aiGetAmounts[r] = 0
-                        }
-                        .padding(vertical = 6.dp, horizontal = 3.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+        val offerSection: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    ResourceEmblem(resource = r, size = 21.dp)
                     Text(
-                        text = r.shortCode,
-                        color = Slate300,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold
+                        text = "YOU OFFER ($totalAiGive CARD${if (totalAiGive == 1) "" else "S"})",
+                        color = Amber300,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.7.sp
                     )
                     Text(
-                        text = "$offered / $owned",
-                        color = if (active) Amber200 else Slate100,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(AncientShapes.Micro)
-                                .background(ObsidianMatteDeep)
-                                .border(0.8.dp, BronzeHairlineDim, AncientShapes.Micro)
-                                .clickable(enabled = offered > 0) {
-                                    stoneTap()
-                                    aiGiveAmounts[r] = (offered - 1).coerceAtLeast(0)
-                                }
-                                .testTag("ai_give_minus_${r.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AncientGlyphIcon(AncientGlyph.MINUS, tint = Slate100, size = 10.dp)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(AncientShapes.Micro)
-                                .background(if (offered < owned) Amber400 else ObsidianMatteDeep)
-                                .border(
-                                    0.8.dp,
-                                    if (offered < owned) BronzeGoldTrim else BronzeHairlineDim,
-                                    AncientShapes.Micro
-                                )
-                                .clickable(enabled = offered < owned) {
-                                    stoneTap()
-                                    aiGiveAmounts[r] = offered + 1
-                                    aiGetAmounts[r] = 0
-                                }
-                                .testTag("ai_give_plus_${r.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AncientGlyphIcon(
-                                AncientGlyph.PLUS,
-                                tint = if (offered < owned) Slate950 else Slate400,
-                                size = 10.dp
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        if (isCk) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                CommodityType.entries.forEach { c ->
-                    val owned = p.commodities[c] ?: 0
-                    val offered = aiGiveCommAmounts[c] ?: 0
-                    val active = offered > 0
-                    Column(
+                        text = "Clear Offer",
+                        color = Slate400,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(AncientShapes.Button)
-                            .background(if (active) ObsidianMatteSelected else ObsidianMatteRaised)
-                            .border(
-                                width = if (active) 1.4.dp else 1.dp,
-                                color = if (active) c.accentColor else BronzeHairlineDim,
-                                shape = AncientShapes.Button
-                            )
-                            .clickable(enabled = owned > 0) {
-                                stoneTap()
-                                val next = if (offered < owned) offered + 1 else 0
-                                aiGiveCommAmounts[c] = next
-                                if (next > 0) aiGetCommAmounts[c] = 0
-                            }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        CommodityEmblem(commodity = c, size = 20.dp)
-                        Text(
-                            text = c.displayName,
-                            color = c.accentColor,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Text(
-                            text = "$offered / $owned",
-                            color = if (active) Amber200 else Slate100,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(AncientShapes.Micro)
-                                    .background(ObsidianMatteDeep)
-                                    .border(0.8.dp, BronzeHairlineDim, AncientShapes.Micro)
-                                    .clickable(enabled = offered > 0) {
-                                        stoneTap()
-                                        aiGiveCommAmounts[c] = (offered - 1).coerceAtLeast(0)
-                                    }
-                                    .testTag("ai_give_comm_minus_${c.name.lowercase()}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AncientGlyphIcon(AncientGlyph.MINUS, tint = Slate100, size = 10.dp)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(AncientShapes.Micro)
-                                    .background(if (offered < owned) Amber400 else ObsidianMatteDeep)
-                                    .border(
-                                        0.8.dp,
-                                        if (offered < owned) BronzeGoldTrim else BronzeHairlineDim,
-                                        AncientShapes.Micro
-                                    )
-                                    .clickable(enabled = offered < owned) {
-                                        stoneTap()
-                                        aiGiveCommAmounts[c] = offered + 1
-                                        aiGetCommAmounts[c] = 0
-                                    }
-                                    .testTag("ai_give_comm_plus_${c.name.lowercase()}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AncientGlyphIcon(
-                                    AncientGlyph.PLUS,
-                                    tint = if (offered < owned) Slate950 else Slate400,
-                                    size = 10.dp
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // You Request
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "YOU REQUEST ($totalAiGet CARD${if (totalAiGet == 1) "" else "S"})",
-                color = Emerald400,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Black,
-                letterSpacing = 0.7.sp
-            )
-            Text(
-                text = "Clear Request",
-                color = Slate400,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .clip(AncientShapes.Micro)
-                    .clickable {
-                        stoneTap()
-                        ResourceType.entries.forEach { aiGetAmounts[it] = 0 }
-                        CommodityType.entries.forEach { aiGetCommAmounts[it] = 0 }
-                    }
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            )
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            ResourceType.entries.forEach { r ->
-                val requested = aiGetAmounts[r] ?: 0
-                val active = requested > 0
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(AncientShapes.Button)
-                        .background(if (active) Color(0xFF13261E) else ObsidianMatteRaised)
-                        .border(
-                            width = if (active) 1.4.dp else 1.dp,
-                            color = if (active) Emerald400 else BronzeHairlineDim,
-                            shape = AncientShapes.Button
-                        )
-                        .clickable {
-                            stoneTap()
-                            val next = (requested + 1).coerceAtMost(9)
-                            aiGetAmounts[r] = next
-                            if (next > 0) aiGiveAmounts[r] = 0
-                        }
-                        .padding(vertical = 6.dp, horizontal = 3.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    ResourceEmblem(resource = r, size = 21.dp)
-                    Text(
-                        text = r.shortCode,
-                        color = Slate300,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "$requested",
-                        color = if (active) Emerald400 else Slate100,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(AncientShapes.Micro)
-                                .background(ObsidianMatteDeep)
-                                .border(0.8.dp, BronzeHairlineDim, AncientShapes.Micro)
-                                .clickable(enabled = requested > 0) {
-                                    stoneTap()
-                                    aiGetAmounts[r] = (requested - 1).coerceAtLeast(0)
-                                }
-                                .testTag("ai_get_minus_${r.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AncientGlyphIcon(AncientGlyph.MINUS, tint = Slate100, size = 10.dp)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(22.dp)
-                                .clip(AncientShapes.Micro)
-                                .background(Emerald500)
-                                .border(0.8.dp, Emerald400, AncientShapes.Micro)
-                                .clickable {
-                                    stoneTap()
-                                    aiGetAmounts[r] = (requested + 1).coerceAtMost(9)
-                                    aiGiveAmounts[r] = 0
-                                }
-                                .testTag("ai_get_plus_${r.name.lowercase()}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AncientGlyphIcon(AncientGlyph.PLUS, tint = Slate950, size = 10.dp)
-                        }
-                    }
-                }
-            }
-        }
-        if (isCk) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                CommodityType.entries.forEach { c ->
-                    val requested = aiGetCommAmounts[c] ?: 0
-                    val active = requested > 0
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(AncientShapes.Button)
-                            .background(if (active) Color(0xFF13261E) else ObsidianMatteRaised)
-                            .border(
-                                width = if (active) 1.4.dp else 1.dp,
-                                color = if (active) Emerald400 else BronzeHairlineDim,
-                                shape = AncientShapes.Button
-                            )
+                            .clip(AncientShapes.Micro)
                             .clickable {
                                 stoneTap()
-                                val next = (requested + 1).coerceAtMost(9)
-                                aiGetCommAmounts[c] = next
-                                if (next > 0) aiGiveCommAmounts[c] = 0
+                                ResourceType.entries.forEach { aiGiveAmounts[it] = 0 }
+                                CommodityType.entries.forEach { aiGiveCommAmounts[it] = 0 }
                             }
-                            .padding(vertical = 6.dp, horizontal = 4.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 3.dp else 5.dp)
+                ) {
+                    ResourceType.entries.forEach { r ->
+                        val owned = p.res[r] ?: 0
+                        val offered = aiGiveAmounts[r] ?: 0
+                        val active = offered > 0
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(AncientShapes.Button)
+                                .background(if (active) ObsidianMatteSelected else ObsidianMatteRaised)
+                                .border(
+                                    width = if (active) 1.4.dp else 1.dp,
+                                    color = if (active) BronzeHairlineBright else BronzeHairlineDim,
+                                    shape = AncientShapes.Button
+                                )
+                                .clickable(enabled = owned > 0) {
+                                    stoneTap()
+                                    val next = if (offered < owned) offered + 1 else 0
+                                    aiGiveAmounts[r] = next
+                                    if (next > 0) aiGetAmounts[r] = 0
+                                }
+                                .padding(vertical = if (isLandscape) 5.dp else 6.dp, horizontal = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            ResourceEmblem(resource = r, size = if (isLandscape) 18.dp else 21.dp)
+                            Text(
+                                text = r.shortCode,
+                                color = Slate300,
+                                fontSize = if (isLandscape) 8.sp else 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "$offered/$owned",
+                                color = if (active) Amber200 else Slate100,
+                                fontSize = if (isLandscape) 10.sp else 11.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isLandscape) 20.dp else 22.dp)
+                                        .clip(AncientShapes.Micro)
+                                        .background(ObsidianMatteDeep)
+                                        .border(0.8.dp, BronzeHairlineDim, AncientShapes.Micro)
+                                        .clickable(enabled = offered > 0) {
+                                            stoneTap()
+                                            aiGiveAmounts[r] = (offered - 1).coerceAtLeast(0)
+                                        }
+                                        .testTag("ai_give_minus_${r.name.lowercase()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AncientGlyphIcon(AncientGlyph.MINUS, tint = Slate100, size = 9.dp)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isLandscape) 20.dp else 22.dp)
+                                        .clip(AncientShapes.Micro)
+                                        .background(if (offered < owned) Amber400 else ObsidianMatteDeep)
+                                        .border(
+                                            0.8.dp,
+                                            if (offered < owned) BronzeGoldTrim else BronzeHairlineDim,
+                                            AncientShapes.Micro
+                                        )
+                                        .clickable(enabled = offered < owned) {
+                                            stoneTap()
+                                            aiGiveAmounts[r] = offered + 1
+                                            aiGetAmounts[r] = 0
+                                        }
+                                        .testTag("ai_give_plus_${r.name.lowercase()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AncientGlyphIcon(
+                                        AncientGlyph.PLUS,
+                                        tint = if (offered < owned) Slate950 else Slate400,
+                                        size = 9.dp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (isCk) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 4.dp else 6.dp)
                     ) {
-                        CommodityEmblem(commodity = c, size = 20.dp)
-                        Text(
-                            text = c.displayName,
-                            color = c.accentColor,
-                            fontSize = 9.5.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Text(
-                            text = "$requested",
-                            color = if (active) Emerald400 else Slate100,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Box(
+                        CommodityType.entries.forEach { c ->
+                            val owned = p.commodities[c] ?: 0
+                            val offered = aiGiveCommAmounts[c] ?: 0
+                            val active = offered > 0
+                            Column(
                                 modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(AncientShapes.Micro)
-                                    .background(ObsidianMatteDeep)
-                                    .border(0.8.dp, BronzeHairlineDim, AncientShapes.Micro)
-                                    .clickable(enabled = requested > 0) {
+                                    .weight(1f)
+                                    .clip(AncientShapes.Button)
+                                    .background(if (active) ObsidianMatteSelected else ObsidianMatteRaised)
+                                    .border(
+                                        width = if (active) 1.4.dp else 1.dp,
+                                        color = if (active) c.accentColor else BronzeHairlineDim,
+                                        shape = AncientShapes.Button
+                                    )
+                                    .clickable(enabled = owned > 0) {
                                         stoneTap()
-                                        aiGetCommAmounts[c] = (requested - 1).coerceAtLeast(0)
+                                        val next = if (offered < owned) offered + 1 else 0
+                                        aiGiveCommAmounts[c] = next
+                                        if (next > 0) aiGetCommAmounts[c] = 0
                                     }
-                                    .testTag("ai_get_comm_minus_${c.name.lowercase()}"),
-                                contentAlignment = Alignment.Center
+                                    .padding(vertical = if (isLandscape) 5.dp else 6.dp, horizontal = 3.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                AncientGlyphIcon(AncientGlyph.MINUS, tint = Slate100, size = 10.dp)
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(22.dp)
-                                    .clip(AncientShapes.Micro)
-                                    .background(Emerald500)
-                                    .border(0.8.dp, Emerald400, AncientShapes.Micro)
-                                    .clickable {
-                                        stoneTap()
-                                        aiGetCommAmounts[c] = (requested + 1).coerceAtMost(9)
-                                        aiGiveCommAmounts[c] = 0
+                                CommodityEmblem(commodity = c, size = if (isLandscape) 17.dp else 20.dp)
+                                Text(
+                                    text = c.displayName,
+                                    color = c.accentColor,
+                                    fontSize = if (isLandscape) 8.5.sp else 9.5.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Text(
+                                    text = "$offered/$owned",
+                                    color = if (active) Amber200 else Slate100,
+                                    fontSize = if (isLandscape) 10.sp else 11.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (isLandscape) 20.dp else 22.dp)
+                                            .clip(AncientShapes.Micro)
+                                            .background(ObsidianMatteDeep)
+                                            .border(0.8.dp, BronzeHairlineDim, AncientShapes.Micro)
+                                            .clickable(enabled = offered > 0) {
+                                                stoneTap()
+                                                aiGiveCommAmounts[c] = (offered - 1).coerceAtLeast(0)
+                                            }
+                                            .testTag("ai_give_comm_minus_${c.name.lowercase()}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AncientGlyphIcon(AncientGlyph.MINUS, tint = Slate100, size = 9.dp)
                                     }
-                                    .testTag("ai_get_comm_plus_${c.name.lowercase()}"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AncientGlyphIcon(AncientGlyph.PLUS, tint = Slate950, size = 10.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (isLandscape) 20.dp else 22.dp)
+                                            .clip(AncientShapes.Micro)
+                                            .background(if (offered < owned) Amber400 else ObsidianMatteDeep)
+                                            .border(
+                                                0.8.dp,
+                                                if (offered < owned) BronzeGoldTrim else BronzeHairlineDim,
+                                                AncientShapes.Micro
+                                            )
+                                            .clickable(enabled = offered < owned) {
+                                                stoneTap()
+                                                aiGiveCommAmounts[c] = offered + 1
+                                                aiGetCommAmounts[c] = 0
+                                            }
+                                            .testTag("ai_give_comm_plus_${c.name.lowercase()}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AncientGlyphIcon(
+                                            AncientGlyph.PLUS,
+                                            tint = if (offered < owned) Slate950 else Slate400,
+                                            size = 9.dp
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
+        }
+
+        val requestSection: @Composable () -> Unit = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "YOU REQUEST ($totalAiGet CARD${if (totalAiGet == 1) "" else "S"})",
+                        color = Emerald400,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.7.sp
+                    )
+                    Text(
+                        text = "Clear Request",
+                        color = Slate400,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(AncientShapes.Micro)
+                            .clickable {
+                                stoneTap()
+                                ResourceType.entries.forEach { aiGetAmounts[it] = 0 }
+                                CommodityType.entries.forEach { aiGetCommAmounts[it] = 0 }
+                            }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 3.dp else 5.dp)
+                ) {
+                    ResourceType.entries.forEach { r ->
+                        val requested = aiGetAmounts[r] ?: 0
+                        val active = requested > 0
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(AncientShapes.Button)
+                                .background(if (active) Color(0xFF13261E) else ObsidianMatteRaised)
+                                .border(
+                                    width = if (active) 1.4.dp else 1.dp,
+                                    color = if (active) Emerald400 else BronzeHairlineDim,
+                                    shape = AncientShapes.Button
+                                )
+                                .clickable {
+                                    stoneTap()
+                                    val next = (requested + 1).coerceAtMost(9)
+                                    aiGetAmounts[r] = next
+                                    if (next > 0) aiGiveAmounts[r] = 0
+                                }
+                                .padding(vertical = if (isLandscape) 5.dp else 6.dp, horizontal = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            ResourceEmblem(resource = r, size = if (isLandscape) 18.dp else 21.dp)
+                            Text(
+                                text = r.shortCode,
+                                color = Slate300,
+                                fontSize = if (isLandscape) 8.sp else 9.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "$requested",
+                                color = if (active) Emerald400 else Slate100,
+                                fontSize = if (isLandscape) 10.sp else 11.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isLandscape) 20.dp else 22.dp)
+                                        .clip(AncientShapes.Micro)
+                                        .background(ObsidianMatteDeep)
+                                        .border(0.8.dp, BronzeHairlineDim, AncientShapes.Micro)
+                                        .clickable(enabled = requested > 0) {
+                                            stoneTap()
+                                            aiGetAmounts[r] = (requested - 1).coerceAtLeast(0)
+                                        }
+                                        .testTag("ai_get_minus_${r.name.lowercase()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AncientGlyphIcon(AncientGlyph.MINUS, tint = Slate100, size = 9.dp)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(if (isLandscape) 20.dp else 22.dp)
+                                        .clip(AncientShapes.Micro)
+                                        .background(Emerald500)
+                                        .border(0.8.dp, Emerald400, AncientShapes.Micro)
+                                        .clickable {
+                                            stoneTap()
+                                            aiGetAmounts[r] = (requested + 1).coerceAtMost(9)
+                                            aiGiveAmounts[r] = 0
+                                        }
+                                        .testTag("ai_get_plus_${r.name.lowercase()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    AncientGlyphIcon(AncientGlyph.PLUS, tint = Slate950, size = 9.dp)
+                                }
+                            }
+                        }
+                    }
+                }
+                if (isCk) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(if (isLandscape) 4.dp else 6.dp)
+                    ) {
+                        CommodityType.entries.forEach { c ->
+                            val requested = aiGetCommAmounts[c] ?: 0
+                            val active = requested > 0
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(AncientShapes.Button)
+                                    .background(if (active) Color(0xFF13261E) else ObsidianMatteRaised)
+                                    .border(
+                                        width = if (active) 1.4.dp else 1.dp,
+                                        color = if (active) Emerald400 else BronzeHairlineDim,
+                                        shape = AncientShapes.Button
+                                    )
+                                    .clickable {
+                                        stoneTap()
+                                        val next = (requested + 1).coerceAtMost(9)
+                                        aiGetCommAmounts[c] = next
+                                        if (next > 0) aiGiveCommAmounts[c] = 0
+                                    }
+                                    .padding(vertical = if (isLandscape) 5.dp else 6.dp, horizontal = 3.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                CommodityEmblem(commodity = c, size = if (isLandscape) 17.dp else 20.dp)
+                                Text(
+                                    text = c.displayName,
+                                    color = c.accentColor,
+                                    fontSize = if (isLandscape) 8.5.sp else 9.5.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Text(
+                                    text = "$requested",
+                                    color = if (active) Emerald400 else Slate100,
+                                    fontSize = if (isLandscape) 10.sp else 11.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                                Spacer(modifier = Modifier.height(3.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (isLandscape) 20.dp else 22.dp)
+                                            .clip(AncientShapes.Micro)
+                                            .background(ObsidianMatteDeep)
+                                            .border(0.8.dp, BronzeHairlineDim, AncientShapes.Micro)
+                                            .clickable(enabled = requested > 0) {
+                                                stoneTap()
+                                                aiGetCommAmounts[c] = (requested - 1).coerceAtLeast(0)
+                                            }
+                                            .testTag("ai_get_comm_minus_${c.name.lowercase()}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AncientGlyphIcon(AncientGlyph.MINUS, tint = Slate100, size = 9.dp)
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .size(if (isLandscape) 20.dp else 22.dp)
+                                            .clip(AncientShapes.Micro)
+                                            .background(Emerald500)
+                                            .border(0.8.dp, Emerald400, AncientShapes.Micro)
+                                            .clickable {
+                                                stoneTap()
+                                                aiGetCommAmounts[c] = (requested + 1).coerceAtMost(9)
+                                                aiGiveCommAmounts[c] = 0
+                                            }
+                                            .testTag("ai_get_comm_plus_${c.name.lowercase()}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        AncientGlyphIcon(AncientGlyph.PLUS, tint = Slate950, size = 9.dp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (isLandscape) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top
+            ) {
+                Box(modifier = Modifier.weight(1f)) { offerSection() }
+                Box(modifier = Modifier.weight(1f)) { requestSection() }
+            }
+        } else {
+            offerSection()
+            requestSection()
         }
     }
 

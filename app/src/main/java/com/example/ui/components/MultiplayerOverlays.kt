@@ -8,20 +8,26 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
@@ -367,102 +373,188 @@ fun PassAndPlayHandoffOverlay(
     val player = state.players.getOrNull(handoff.targetPlayerId) ?: return
     val pal = state.players.paletteFor(player.id)
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianMatteDeep.copy(alpha = 0.98f))
             .clickable(enabled = false) {}
-            .padding(20.dp)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(16.dp)
             .testTag("pass_play_handoff_overlay"),
         contentAlignment = Alignment.Center
     ) {
+        val isLandscape = maxWidth > maxHeight && maxWidth >= 580.dp
         Surface(
             modifier = Modifier
-                .widthIn(max = 400.dp)
+                .widthIn(max = if (isLandscape) 520.dp else 400.dp)
                 .fillMaxWidth(),
             shape = AncientShapes.Modal,
             color = ObsidianMattePanel,
             border = BorderStroke(1.6.dp, BronzeGoldTrim),
             shadowElevation = 24.dp
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 22.dp, vertical = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Text(
-                    text = "PASS THE DEVICE",
-                    color = Amber300,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 1.8.sp
-                )
-
-                // Large painted-wood token emblem
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(pal.color)
-                        .border(3.dp, pal.outline, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AncientGlyphIcon(
-                        glyph = AncientGlyph.SETTLEMENT,
-                        tint = if (player.tokenColor == TokenColor.WHITE) Color(0xFF1E293B) else Color.White,
-                        size = 28.dp
-                    )
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = player.name,
-                        fontFamily = CinzelFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = 24.sp,
-                        color = Slate100,
-                        textAlign = TextAlign.Center
-                    )
-                    Text(
-                        text = "${player.tokenColor.label} Tokens • ${handoff.reason}",
-                        color = Amber200,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    )
-                }
-
-                Text(
-                    text = handoff.subtitle,
-                    color = Slate300,
-                    fontSize = 11.5.sp,
-                    textAlign = TextAlign.Center,
-                    lineHeight = 16.sp
-                )
-
-                Button(
-                    onClick = onReveal,
+            if (isLandscape) {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .testTag("handoff_reveal_button"),
-                    shape = AncientShapes.Button,
-                    border = BorderStroke(1.2.dp, BronzeGoldTrim),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Amber400,
-                        contentColor = Slate950
-                    )
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 20.dp, vertical = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "PASS THE DEVICE",
+                            color = Amber300,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 1.6.sp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(64.dp)
+                                .clip(CircleShape)
+                                .background(pal.color)
+                                .border(3.dp, pal.outline, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AncientGlyphIcon(
+                                glyph = AncientGlyph.SETTLEMENT,
+                                tint = if (player.tokenColor == TokenColor.WHITE) Color(0xFF1E293B) else Color.White,
+                                size = 28.dp
+                            )
+                        }
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = player.name,
+                                fontFamily = CinzelFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = 22.sp,
+                                color = Slate100
+                            )
+                            Text(
+                                text = "${player.tokenColor.label} Tokens • ${handoff.reason}",
+                                color = Amber200,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            text = handoff.subtitle,
+                            color = Slate300,
+                            fontSize = 11.5.sp,
+                            lineHeight = 15.5.sp
+                        )
+                        Button(
+                            onClick = onReveal,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("handoff_reveal_button"),
+                            shape = AncientShapes.Button,
+                            border = BorderStroke(1.2.dp, BronzeGoldTrim),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Amber400,
+                                contentColor = Slate950
+                            )
+                        ) {
+                            Text(
+                                text = "Reveal Hand & Continue",
+                                fontWeight = FontWeight.Black,
+                                fontSize = 13.5.sp
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 22.dp, vertical = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
                     Text(
-                        text = "Reveal Hand & Continue",
+                        text = "PASS THE DEVICE",
+                        color = Amber300,
+                        fontSize = 10.5.sp,
                         fontWeight = FontWeight.Black,
-                        fontSize = 14.sp
+                        letterSpacing = 1.8.sp
                     )
+
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(CircleShape)
+                            .background(pal.color)
+                            .border(3.dp, pal.outline, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AncientGlyphIcon(
+                            glyph = AncientGlyph.SETTLEMENT,
+                            tint = if (player.tokenColor == TokenColor.WHITE) Color(0xFF1E293B) else Color.White,
+                            size = 28.dp
+                        )
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = player.name,
+                            fontFamily = CinzelFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = 24.sp,
+                            color = Slate100,
+                            textAlign = TextAlign.Center
+                        )
+                        Text(
+                            text = "${player.tokenColor.label} Tokens • ${handoff.reason}",
+                            color = Amber200,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    Text(
+                        text = handoff.subtitle,
+                        color = Slate300,
+                        fontSize = 11.5.sp,
+                        textAlign = TextAlign.Center,
+                        lineHeight = 16.sp
+                    )
+
+                    Button(
+                        onClick = onReveal,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                            .testTag("handoff_reveal_button"),
+                        shape = AncientShapes.Button,
+                        border = BorderStroke(1.2.dp, BronzeGoldTrim),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Amber400,
+                            contentColor = Slate950
+                        )
+                    ) {
+                        Text(
+                            text = "Reveal Hand & Continue",
+                            fontWeight = FontWeight.Black,
+                            fontSize = 14.sp
+                        )
+                    }
                 }
             }
         }

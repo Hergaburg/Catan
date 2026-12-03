@@ -14,20 +14,26 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
@@ -328,7 +334,7 @@ fun ProgressCardRevealOverlay(
         ProgressCardDeck.SCIENCE -> Color(0xFF0A523B)
     }
 
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color(0xFF090706).copy(alpha = 0.72f))
@@ -337,13 +343,235 @@ fun ProgressCardRevealOverlay(
                 indication = null,
                 onClick = onDismiss
             )
-            .padding(20.dp)
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .padding(14.dp)
             .testTag("progress_card_reveal_overlay"),
         contentAlignment = Alignment.Center
     ) {
+        val isLandscape = maxWidth > maxHeight && maxWidth >= 580.dp
+        val cardFaceContent: @Composable (Modifier) -> Unit = { faceMod ->
+            Column(
+                modifier = faceMod
+                    .clip(AncientShapes.Button)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(cardTopColor, deck.bgColor, ObsidianMatteDeep)
+                        )
+                    )
+                    .border(1.6.dp, BronzeGoldTrim, AncientShapes.Button)
+                    .padding(horizontal = 14.dp, vertical = if (isLandscape) 10.dp else 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(AncientShapes.Micro)
+                        .background(ObsidianMatteDeep.copy(alpha = 0.85f))
+                        .border(0.9.dp, deck.accentColor, AncientShapes.Micro)
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.progress_reveal_deck_badge,
+                            deck.displayName.uppercase()
+                        ),
+                        color = deck.accentColor,
+                        fontSize = 9.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.8.sp
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(if (isLandscape) 44.dp else 54.dp)
+                        .clip(AncientShapes.Small)
+                        .background(ObsidianMatteDeep.copy(alpha = 0.88f))
+                        .border(1.5.dp, deck.accentColor, AncientShapes.Small),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AncientGlyphIcon(
+                        glyph = card.glyph,
+                        tint = deck.accentColor,
+                        size = if (isLandscape) 26.dp else 32.dp,
+                        contentDescription = card.displayName
+                    )
+                }
+
+                Text(
+                    text = card.displayName.uppercase(),
+                    fontFamily = CinzelFontFamily,
+                    color = Color.White,
+                    fontSize = if (isLandscape) 14.5.sp else 16.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.8.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                if (card.isVictoryPoint) {
+                    Box(
+                        modifier = Modifier
+                            .clip(AncientShapes.Micro)
+                            .background(Amber400)
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.progress_reveal_vp_faceup_badge),
+                            color = Slate950,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.4.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+
+                Text(
+                    text = card.description,
+                    color = Slate200,
+                    fontSize = if (isLandscape) 11.5.sp else 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    lineHeight = if (isLandscape) 15.5.sp else 16.5.sp,
+                    textAlign = TextAlign.Center
+                )
+
+                if (reveal.holdsOverLimitAfterDraw && !isLandscape) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(AncientShapes.Small)
+                            .background(ObsidianMatteDeep.copy(alpha = 0.92f))
+                            .border(1.dp, Amber400, AncientShapes.Small)
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                            .testTag("progress_reveal_over_limit_banner")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.progress_reveal_over_limit_note),
+                            color = Amber200,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            lineHeight = 14.sp,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+
+        val triggerPillContent: @Composable () -> Unit = {
+            Row(
+                modifier = Modifier
+                    .clip(AncientShapes.Small)
+                    .background(ObsidianMatteDeep)
+                    .border(1.dp, deck.accentColor.copy(alpha = 0.75f), AncientShapes.Small)
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                val customTrigger = reveal.customTriggerLabel
+                if (customTrigger != null) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.SHIELD,
+                        tint = Emerald400,
+                        size = 16.dp,
+                        contentDescription = "Barbarian defense reward"
+                    )
+                    Text(
+                        text = customTrigger,
+                        color = Slate100,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2
+                    )
+                } else {
+                    EventDieCanvas(face = reveal.eventDie, size = 18.dp)
+                    Row(
+                        modifier = Modifier
+                            .clip(AncientShapes.Micro)
+                            .background(Color(0xFF991B1B))
+                            .border(0.8.dp, Color(0xFFFCA5A5), AncientShapes.Micro)
+                            .padding(horizontal = 4.dp, vertical = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        DieFaceCanvas(value = reveal.redDie, isRed = true, size = 12.dp)
+                        Text(
+                            text = stringResource(R.string.dice_label_red_value, reveal.redDie),
+                            color = Color.White,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
+                    Text(
+                        text = stringResource(
+                            R.string.progress_reveal_trigger,
+                            reveal.eventDie.displayName,
+                            reveal.redDie,
+                            track.displayName,
+                            reveal.playerTrackLevel
+                        ),
+                        color = Slate100,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 2
+                    )
+                }
+            }
+        }
+
+        val actionRowContent: @Composable () -> Unit = {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(AncientShapes.Button)
+                        .background(ObsidianMatteRaised)
+                        .border(1.dp, BronzeHairlineBright, AncientShapes.Button)
+                        .clickable(onClick = onViewCards)
+                        .testTag("btn_reveal_view_cards")
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.progress_reveal_view_cards),
+                        color = Amber200,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .clip(AncientShapes.Button)
+                        .background(Amber400)
+                        .border(1.2.dp, BronzeGoldTrim, AncientShapes.Button)
+                        .clickable(onClick = onDismiss)
+                        .testTag("btn_reveal_got_it")
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = stringResource(R.string.progress_reveal_got_it),
+                        color = Slate950,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
         Surface(
             modifier = Modifier
-                .widthIn(max = 330.dp)
+                .widthIn(max = if (isLandscape) 580.dp else 330.dp)
                 .fillMaxWidth()
                 .graphicsLayer {
                     val s = scaleAnim.value
@@ -360,247 +588,87 @@ fun ProgressCardRevealOverlay(
             border = BorderStroke(1.8.dp, deck.accentColor),
             shadowElevation = 24.dp
         ) {
-            Column(
-                modifier = Modifier
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                ObsidianMatteSelected,
-                                ObsidianMatteDeep
-                            )
-                        )
-                    )
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Header
-                Text(
-                    text = reveal.customHeaderLabel ?: stringResource(R.string.progress_reveal_header),
-                    fontFamily = CinzelFontFamily,
-                    color = Amber300,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 1.2.sp,
-                    textAlign = TextAlign.Center
-                )
-
-                // Trigger Reason Pill: Custom trigger (e.g., Barbarian tie reward) or Event Gate + Red Die
+            if (isLandscape) {
                 Row(
                     modifier = Modifier
-                        .clip(AncientShapes.Small)
-                        .background(ObsidianMatteDeep)
-                        .border(1.dp, deck.accentColor.copy(alpha = 0.75f), AncientShapes.Small)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    val customTrigger = reveal.customTriggerLabel
-                    if (customTrigger != null) {
-                        AncientGlyphIcon(
-                            glyph = AncientGlyph.SHIELD,
-                            tint = Emerald400,
-                            size = 16.dp,
-                            contentDescription = "Barbarian defense reward"
-                        )
-                        Text(
-                            text = customTrigger,
-                            color = Slate100,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2
-                        )
-                    } else {
-                        EventDieCanvas(face = reveal.eventDie, size = 18.dp)
-                        Row(
-                            modifier = Modifier
-                                .clip(AncientShapes.Micro)
-                                .background(Color(0xFF991B1B))
-                                .border(0.8.dp, Color(0xFFFCA5A5), AncientShapes.Micro)
-                                .padding(horizontal = 4.dp, vertical = 1.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                        ) {
-                            DieFaceCanvas(value = reveal.redDie, isRed = true, size = 12.dp)
-                            Text(
-                                text = stringResource(R.string.dice_label_red_value, reveal.redDie),
-                                color = Color.White,
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
-                        Text(
-                            text = stringResource(
-                                R.string.progress_reveal_trigger,
-                                reveal.eventDie.displayName,
-                                reveal.redDie,
-                                track.displayName,
-                                reveal.playerTrackLevel
-                            ),
-                            color = Slate100,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 2
-                        )
-                    }
-                }
-
-                // Highlighted Jewel-Toned Progress Card Face
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(AncientShapes.Button)
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(cardTopColor, deck.bgColor, ObsidianMatteDeep)
+                                colors = listOf(ObsidianMatteSelected, ObsidianMatteDeep)
                             )
                         )
-                        .border(1.6.dp, BronzeGoldTrim, AncientShapes.Button)
-                        .padding(horizontal = 14.dp, vertical = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(AncientShapes.Micro)
-                            .background(ObsidianMatteDeep.copy(alpha = 0.85f))
-                            .border(0.9.dp, deck.accentColor, AncientShapes.Micro)
-                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                    cardFaceContent(Modifier.weight(1f))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = stringResource(
-                                R.string.progress_reveal_deck_badge,
-                                deck.displayName.uppercase()
-                            ),
-                            color = deck.accentColor,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 0.8.sp
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(AncientShapes.Small)
-                            .background(ObsidianMatteDeep.copy(alpha = 0.88f))
-                            .border(1.5.dp, deck.accentColor, AncientShapes.Small),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AncientGlyphIcon(
-                            glyph = card.glyph,
-                            tint = deck.accentColor,
-                            size = 32.dp,
-                            contentDescription = card.displayName
-                        )
-                    }
-
-                    Text(
-                        text = card.displayName.uppercase(),
-                        fontFamily = CinzelFontFamily,
-                        color = Color.White,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 0.8.sp,
-                        textAlign = TextAlign.Center
-                    )
-
-                    if (card.isVictoryPoint) {
-                        Box(
-                            modifier = Modifier
-                                .clip(AncientShapes.Micro)
-                                .background(Amber400)
-                                .padding(horizontal = 8.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = stringResource(R.string.progress_reveal_vp_faceup_badge),
-                                color = Slate950,
-                                fontSize = 8.5.sp,
-                                fontWeight = FontWeight.Black,
-                                letterSpacing = 0.4.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-                    }
-
-                    Text(
-                        text = card.description,
-                        color = Slate200,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 16.5.sp,
-                        textAlign = TextAlign.Center
-                    )
-
-                    if (reveal.holdsOverLimitAfterDraw) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(AncientShapes.Small)
-                                .background(ObsidianMatteDeep.copy(alpha = 0.92f))
-                                .border(1.dp, Amber400, AncientShapes.Small)
-                                .padding(horizontal = 10.dp, vertical = 6.dp)
-                                .testTag("progress_reveal_over_limit_banner")
-                        ) {
-                            Text(
-                                text = stringResource(R.string.progress_reveal_over_limit_note),
-                                color = Amber200,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                lineHeight = 14.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                }
-
-                // Action Row (48.dp minimum touch targets)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(AncientShapes.Button)
-                            .background(ObsidianMatteRaised)
-                            .border(1.dp, BronzeHairlineBright, AncientShapes.Button)
-                            .clickable(onClick = onViewCards)
-                            .testTag("btn_reveal_view_cards")
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.progress_reveal_view_cards),
-                            color = Amber200,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .clip(AncientShapes.Button)
-                            .background(Amber400)
-                            .border(1.2.dp, BronzeGoldTrim, AncientShapes.Button)
-                            .clickable(onClick = onDismiss)
-                            .testTag("btn_reveal_got_it")
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = stringResource(R.string.progress_reveal_got_it),
-                            color = Slate950,
+                            text = reveal.customHeaderLabel ?: stringResource(R.string.progress_reveal_header),
+                            fontFamily = CinzelFontFamily,
+                            color = Amber300,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Black,
-                            maxLines = 1
+                            letterSpacing = 1.2.sp,
+                            textAlign = TextAlign.Center
                         )
+                        triggerPillContent()
+                        if (reveal.holdsOverLimitAfterDraw) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(AncientShapes.Small)
+                                    .background(ObsidianMatteDeep.copy(alpha = 0.92f))
+                                    .border(1.dp, Amber400, AncientShapes.Small)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                    .testTag("progress_reveal_over_limit_banner")
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.progress_reveal_over_limit_note),
+                                    color = Amber200,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    lineHeight = 13.5.sp,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        actionRowContent()
                     }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    ObsidianMatteSelected,
+                                    ObsidianMatteDeep
+                                )
+                            )
+                        )
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = reveal.customHeaderLabel ?: stringResource(R.string.progress_reveal_header),
+                        fontFamily = CinzelFontFamily,
+                        color = Amber300,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 1.2.sp,
+                        textAlign = TextAlign.Center
+                    )
+                    triggerPillContent()
+                    cardFaceContent(Modifier.fillMaxWidth())
+                    actionRowContent()
                 }
             }
         }
@@ -760,6 +828,7 @@ fun CityImprovementTrackDockStrip(
     paceMultiplier: Float,
     onOpenTrack: (CityImprovementTrack) -> Unit,
     onCommodityCardPositioned: (CommodityType, Offset) -> Unit,
+    compact: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val anyGlowing = harvestGlowCommodities.values.any { it > 0 }
@@ -774,7 +843,7 @@ fun CityImprovementTrackDockStrip(
     // 3 Slim Horizontal Chamfered Commodity Cards (Cloth, Coin, Paper)
     Row(
         modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(if (compact) 4.dp else 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         CityImprovementTrack.entries.forEach { track ->
@@ -805,6 +874,7 @@ fun CityImprovementTrackDockStrip(
                 harvestGlowCount = glowGain,
                 pulseAlpha = pulseAlpha,
                 paceMultiplier = paceMultiplier,
+                compact = compact,
                 onClick = { onOpenTrack(track) },
                 onPositionedCenter = { center ->
                     onCommodityCardPositioned(comm, center)
@@ -828,6 +898,7 @@ private fun CommodityHandCard(
     harvestGlowCount: Int,
     pulseAlpha: Float,
     paceMultiplier: Float,
+    compact: Boolean,
     onClick: () -> Unit,
     onPositionedCenter: (Offset) -> Unit,
     modifier: Modifier = Modifier
@@ -910,6 +981,139 @@ private fun CommodityHandCard(
             },
         contentAlignment = Alignment.TopCenter
     ) {
+        if (compact) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .clip(AncientShapes.Button)
+                    .background(cardBgBrush)
+                    .border(
+                        width = borderWidth,
+                        color = borderColor,
+                        shape = AncientShapes.Button
+                    )
+                    .semantics { contentDescription = a11yDescription }
+                    .clickable(onClick = onClick)
+                    .testTag("comm_chip_${commodity.name.lowercase()}")
+                    .padding(horizontal = 4.dp, vertical = 3.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        modifier = Modifier.alpha(if (count == 0 && !isGlowing) 0.55f else 1f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        CommodityEmblem(commodity = commodity, size = 15.dp)
+                        Text(
+                            text = count.toString(),
+                            color = Color.White,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Black,
+                            lineHeight = 13.sp
+                        )
+                    }
+                    when {
+                        isGlowing -> {
+                            Box(
+                                modifier = Modifier
+                                    .clip(AncientShapes.Micro)
+                                    .background(Emerald500)
+                                    .border(0.7.dp, BronzeGoldTrim, AncientShapes.Micro)
+                                    .padding(horizontal = 2.5.dp, vertical = 0.5.dp)
+                            ) {
+                                Text(
+                                    text = "+$harvestGlowCount",
+                                    color = Slate950,
+                                    fontSize = 6.5.sp,
+                                    fontWeight = FontWeight.Black,
+                                    lineHeight = 8.sp
+                                )
+                            }
+                        }
+                        canUpgrade -> {
+                            Box(
+                                modifier = Modifier
+                                    .clip(AncientShapes.Micro)
+                                    .background(Amber400)
+                                    .border(0.7.dp, BronzeGoldTrim, AncientShapes.Micro)
+                                    .padding(horizontal = 2.5.dp, vertical = 0.5.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.commodity_upgrade_badge),
+                                    color = Slate950,
+                                    fontSize = 6.5.sp,
+                                    fontWeight = FontWeight.Black,
+                                    lineHeight = 8.sp
+                                )
+                            }
+                        }
+                        ownsMetropolis -> {
+                            AncientGlyphIcon(
+                                glyph = AncientGlyph.CROWN,
+                                tint = Amber300,
+                                size = 9.dp,
+                                contentDescription = "${track.displayName} Metropolis owned"
+                            )
+                        }
+                        tradeRate < 4 -> {
+                            Text(
+                                text = "$tradeRate:1",
+                                color = Amber300,
+                                fontSize = 6.5.sp,
+                                fontWeight = FontWeight.Black,
+                                lineHeight = 8.sp
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (level > 0 || ownsMetropolis || canUpgrade) 0.96f else 0.72f),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "L$level",
+                        color = if (level > 0) track.accentColor else Slate400,
+                        fontSize = 7.sp,
+                        fontWeight = FontWeight.Black,
+                        lineHeight = 8.sp,
+                        maxLines = 1
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(1.5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        for (step in 1..5) {
+                            val filled = level >= step
+                            val isMilestone = step == 3 || step == 4
+                            Box(
+                                modifier = Modifier
+                                    .size(
+                                        width = if (step == 3) 4.5.dp else 3.5.dp,
+                                        height = if (isMilestone) 4.5.dp else 3.5.dp
+                                    )
+                                    .clip(AncientShapes.Micro)
+                                    .background(
+                                        when {
+                                            filled && step >= 4 && ownsMetropolis -> Amber400
+                                            filled -> track.accentColor
+                                            else -> ObsidianMatteDeep.copy(alpha = 0.85f)
+                                        }
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1089,6 +1293,7 @@ private fun CommodityHandCard(
                     }
                 }
             }
+        }
         }
 
         // Floating +1 / -1 / STOLEN delta badges above this commodity card

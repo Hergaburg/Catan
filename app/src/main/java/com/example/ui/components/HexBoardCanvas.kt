@@ -129,6 +129,7 @@ fun HexBoardCanvas(
     board: GameBoard,
     isPreview: Boolean,
     modifier: Modifier = Modifier,
+    fillPreviewContainer: Boolean = false,
     phase: GamePhase = GamePhase.SETUP,
     currentPlayer: Int = 0,
     players: List<PlayerState> = emptyList(),
@@ -310,7 +311,7 @@ fun HexBoardCanvas(
 
     var currentTransform = remember { BoardViewportTransform() }
 
-    val baseModifier = if (isPreview) {
+    val baseModifier = if (isPreview && !fillPreviewContainer) {
         modifier
             .fillMaxWidth()
             .aspectRatio(bWUnits / bHUnits)

@@ -14,17 +14,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -57,6 +61,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -170,647 +175,117 @@ fun GameScreen(
         state.hapticEvent?.let { haptics.perform(it.pulse) }
     }
 
-    Box(
+    LaunchedEffect(boardTransform.canvasSize, zoomScale) {
+        if (zoomScale <= 1.02f) {
+            if (panOffset != Offset.Zero) panOffset = Offset.Zero
+        } else if (boardTransform.canvasSize.width > 0f && boardTransform.canvasSize.height > 0f) {
+            val maxPanX = boardTransform.canvasSize.width * 0.45f * (zoomScale - 1f)
+            val maxPanY = boardTransform.canvasSize.height * 0.45f * (zoomScale - 1f)
+            val clamped = Offset(
+                x = panOffset.x.coerceIn(-maxPanX, maxPanX),
+                y = panOffset.y.coerceIn(-maxPanY, maxPanY)
+            )
+            if (clamped != panOffset) panOffset = clamped
+        }
+    }
+
+    val handleTransformGesture: (Float, Offset) -> Unit = { zoomChange, panChange ->
+        val newScale = (zoomScale * zoomChange).coerceIn(1f, 2.8f)
+        zoomScale = newScale
+        if (newScale <= 1.02f) {
+            panOffset = Offset.Zero
+        } else {
+            val maxPanX = if (boardTransform.canvasSize.width > 0f) {
+                boardTransform.canvasSize.width * 0.45f * (newScale - 1f)
+            } else 260f * (newScale - 1f)
+            val maxPanY = if (boardTransform.canvasSize.height > 0f) {
+                boardTransform.canvasSize.height * 0.45f * (newScale - 1f)
+            } else 260f * (newScale - 1f)
+            panOffset = Offset(
+                x = (panOffset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
+                y = (panOffset.y + panChange.y).coerceIn(-maxPanY, maxPanY)
+            )
+        }
+    }
+
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(ObsidianVoid)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // =================================================================
-            // 1. STREAMLINED TOP HUD
-            // =================================================================
-            TopGameHud(
+        val isLandscape = maxWidth > maxHeight && maxWidth >= 580.dp
+
+        if (isLandscape) {
+            LandscapeGameLayout(
+                availableWidth = maxWidth,
                 state = state,
                 viewModel = viewModel,
-                onPlayerChipPositioned = { pid, center ->
-                    hudPlayerCenters[pid] = center
-                }
+                zoomScale = zoomScale,
+                panOffset = panOffset,
+                boardTransform = boardTransform,
+                onTransformGesture = handleTransformGesture,
+                onZoomChange = { newScale, newPan ->
+                    zoomScale = newScale
+                    panOffset = newPan
+                },
+                onViewportChanged = { boardTransform = it },
+                onPlayerChipPositioned = { pid, center -> hudPlayerCenters[pid] = center },
+                onResourceCardPositioned = { res, center -> handCardCenters[res] = center },
+                onCommodityCardPositioned = { comm, center -> commodityCardCenters[comm] = center }
             )
-
-            if (state.playMode.isLan) {
-                LanInGameStatusBar(state = state, viewModel = viewModel)
-            }
-
-            // =================================================================
-            // 2. INTERACTIVE ZOOMABLE / PANNABLE HEX ISLAND BOARD
-            // =================================================================
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .clipToBounds()
-            ) {
-                HexBoardCanvas(
-                    board = state.board,
-                    isPreview = false,
-                    phase = state.phase,
-                    currentPlayer = state.currentPlayer,
-                    players = state.players,
-                    localSeatId = state.localSeatId,
-                    uiMode = state.uiMode,
-                    setupLastSettlement = state.setupLastSettlement,
-                    setupRouteIsShip = state.setupRouteIsShip,
-                    roads = state.roads,
-                    buildings = state.buildings,
-                    ships = state.ships,
-                    pirateHex = state.pirateHex,
-                    knights = state.knights,
-                    cityWalls = state.cityWalls,
-                    metropolises = state.metropolises,
-                    merchant = state.merchant,
-                    selectedMoveShipEdge = state.selectedMoveShipEdge,
-                    selectedKnightVertex = state.selectedKnightVertex,
-                    inventorFirstHexId = state.inventorFirstHexId,
-                    turnNumber = state.turnNumber,
-                    robberHex = state.robberHex,
-                    robberInFlight = state.robberInFlight,
-                    robberFlight = state.robberFlight,
-                    pirateInFlight = state.pirateInFlight,
-                    pirateFlight = state.pirateFlight,
-                    robberShockwave = state.robberShockwave,
-                    pieceAnims = state.pieceAnims,
-                    rolledHighlight = state.rolledHighlight,
-                    highlightedRoadEdges = state.highlightedRoadEdges,
-                    highlightedArmyOwner = state.highlightedArmyOwner,
-                    highlightedKnightVertex = state.highlightedKnightVertex,
-                    zoomScale = zoomScale,
-                    panOffset = panOffset,
-                    shakeOffsetPx = Offset.Zero,
-                    onTransformGesture = { zoomChange, panChange ->
-                        val newScale = (zoomScale * zoomChange).coerceIn(1f, 2.8f)
-                        zoomScale = newScale
-                        if (newScale <= 1.02f) {
-                            panOffset = Offset.Zero
-                        } else {
-                            val maxPanX = if (boardTransform.canvasSize.width > 0f) {
-                                boardTransform.canvasSize.width * 0.45f * (newScale - 1f)
-                            } else 260f * (newScale - 1f)
-                            val maxPanY = if (boardTransform.canvasSize.height > 0f) {
-                                boardTransform.canvasSize.height * 0.45f * (newScale - 1f)
-                            } else 260f * (newScale - 1f)
-                            panOffset = Offset(
-                                x = (panOffset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
-                                y = (panOffset.y + panChange.y).coerceIn(-maxPanY, maxPanY)
-                            )
-                        }
-                    },
-                    onViewportChanged = { boardTransform = it },
-                    onVertexTap = { viewModel.onVertexTapped(it) },
-                    onEdgeTap = { viewModel.onEdgeTapped(it) },
-                    onHexTap = { viewModel.onHexTapped(it) },
-                    modifier = Modifier.testTag("game_board_canvas")
+        } else {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // =================================================================
+                // 1. STREAMLINED TOP HUD
+                // =================================================================
+                TopGameHud(
+                    state = state,
+                    viewModel = viewModel,
+                    onPlayerChipPositioned = { pid, center ->
+                        hudPlayerCenters[pid] = center
+                    }
                 )
 
-                // Prompt Banner (Setup / Placement / Expansion / Robber Mode)
-                val isRound2City = state.phase == GamePhase.SETUP &&
-                    state.setupIdx >= state.players.size &&
-                    state.board.expansionMode.hasCitiesAndKnights
-
-                // Check whether both Road and Ship edges are legal during Seafarers setup or free routes
-                val routeToggleChoices = remember(
-                    state.board, state.uiMode, state.currentPlayer, state.setupLastSettlement,
-                    state.players, state.buildings, state.roads, state.ships, state.knights, state.pirateHex
-                ) {
-                    if (!state.board.expansionMode.hasSeafarers ||
-                        (state.uiMode != UiMode.SETUP_ROAD && state.uiMode != UiMode.FREE_ROAD)
-                    ) {
-                        false to false
-                    } else {
-                        val anchor = if (state.uiMode == UiMode.SETUP_ROAD) state.setupLastSettlement else null
-                        val hasRoad = CatanRulesEngine.getValidRoadEdges(
-                            state.currentPlayer, anchor, state.board, state.buildings, state.roads, state.ships, state.knights
-                        ).isNotEmpty()
-                        val shipsLeft = state.players.getOrNull(state.currentPlayer)?.shipsLeft ?: 0
-                        val hasShip = shipsLeft > 0 && ExpansionRulesEngine.getValidShipEdges(
-                            state.currentPlayer, anchor, state.board, state.buildings, state.roads, state.ships, state.knights, state.pirateHex
-                        ).isNotEmpty()
-                        hasRoad to hasShip
-                    }
-                }
-                val showRoutePieceToggle = routeToggleChoices.first && routeToggleChoices.second
-                val effectiveShipMode = routeToggleChoices.second && (state.setupRouteIsShip || !routeToggleChoices.first)
-
-                val promptText = when (state.uiMode) {
-                    UiMode.SETUP_SETTLEMENT -> if (isRound2City) {
-                        "Tap a glowing corner to place your starting City"
-                    } else {
-                        "Tap a glowing corner to place your Settlement"
-                    }
-                    UiMode.SETUP_ROAD -> when {
-                        showRoutePieceToggle && effectiveShipMode -> "Place starting Ship"
-                        showRoutePieceToggle -> "Place starting Road"
-                        effectiveShipMode -> "Tap a glowing coastal edge to launch a Ship"
-                        else -> "Tap a glowing edge next to your Settlement for a Road"
-                    }
-                    UiMode.BUILD_SETTLEMENT -> "Tap a glowing intersection to build a Settlement"
-                    UiMode.BUILD_ROAD -> "Tap a glowing edge to build a Road"
-                    UiMode.FREE_ROAD -> when {
-                        showRoutePieceToggle && effectiveShipMode -> "Free Ship (${state.freeRoadsLeft} left)"
-                        showRoutePieceToggle -> "Free Road (${state.freeRoadsLeft} left)"
-                        effectiveShipMode -> "Tap a sea/coastal edge for a free Ship (${state.freeRoadsLeft} left)"
-                        else -> "Tap a glowing edge for a free route (${state.freeRoadsLeft} left)"
-                    }
-                    UiMode.BUILD_CITY -> "Tap one of your Settlements to upgrade to a City"
-                    UiMode.MOVE_ROBBER -> "Tap any highlighted land hex to move the Robber"
-                    UiMode.MOVE_ROBBER_OR_PIRATE -> "Tap a land hex (Robber) or sea hex (Pirate)"
-                    UiMode.BUILD_SHIP -> "Tap a highlighted sea/coastal edge to build a Ship"
-                    UiMode.MOVE_SHIP_SELECT -> "Tap one of your open Ships to sail it"
-                    UiMode.MOVE_SHIP_DEST -> "Tap a highlighted sea edge to sail your Ship"
-                    UiMode.PLACE_KNIGHT -> "Tap a glowing intersection to recruit a Basic Knight"
-                    UiMode.MOVE_KNIGHT_DEST -> "Tap a glowing intersection to move your Knight"
-                    UiMode.BUILD_CITY_WALL -> "Tap one of your Cities to fortify with a City Wall"
-                    UiMode.PLACE_MERCHANT -> "Tap an adjacent hex to place the Merchant (+1 VP)"
-                    UiMode.INVENTOR_PICK_HEX_1 -> "Inventor: tap first hex to swap its number token"
-                    UiMode.INVENTOR_PICK_HEX_2 -> "Inventor: tap second hex to complete swap"
-                    UiMode.DIPLOMAT_REMOVE_ROAD -> "Diplomat: tap an open road edge to remove"
-                    UiMode.INTRIGUE_REMOVE_KNIGHT -> "Intrigue: tap an opposing Knight to displace"
-                    UiMode.DESERTER_PICK_KNIGHT -> "Deserter: tap an opposing Knight to desert"
-                    UiMode.IDLE -> null
-                }
-                if (promptText != null) {
-                    val canCancel = state.uiMode in setOf(
-                        UiMode.BUILD_SETTLEMENT,
-                        UiMode.BUILD_ROAD,
-                        UiMode.BUILD_CITY,
-                        UiMode.BUILD_SHIP,
-                        UiMode.MOVE_SHIP_SELECT,
-                        UiMode.MOVE_SHIP_DEST,
-                        UiMode.PLACE_KNIGHT,
-                        UiMode.MOVE_KNIGHT_DEST,
-                        UiMode.BUILD_CITY_WALL
-                    )
-                    val promptBorderColor = if (showRoutePieceToggle && effectiveShipMode) {
-                        Color(0xFF38BDF8)
-                    } else {
-                        BronzeHairlineBright
-                    }
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(top = 8.dp, start = 12.dp, end = 12.dp)
-                            .clip(AncientShapes.Panel)
-                            .background(ObsidianMattePanel.copy(alpha = 0.95f))
-                            .border(1.dp, promptBorderColor, AncientShapes.Panel)
-                            .padding(horizontal = 10.dp, vertical = 5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = promptText,
-                            color = if (showRoutePieceToggle && effectiveShipMode) Color(0xFFBAE6FD) else Amber200,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (showRoutePieceToggle) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(AncientShapes.Small)
-                                    .background(ObsidianMatteDeep)
-                                    .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
-                                    .padding(2.dp),
-                                horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                val roadActive = !effectiveShipMode
-                                Row(
-                                    modifier = Modifier
-                                        .heightIn(min = 32.dp)
-                                        .clip(AncientShapes.Micro)
-                                        .background(if (roadActive) ObsidianMatteSelected else Color.Transparent)
-                                        .border(
-                                            width = if (roadActive) 1.dp else 0.dp,
-                                            color = if (roadActive) Amber400 else Color.Transparent,
-                                            shape = AncientShapes.Micro
-                                        )
-                                        .clickable { viewModel.setSetupRouteIsShip(false) }
-                                        .testTag("btn_route_mode_road")
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    AncientGlyphIcon(
-                                        glyph = AncientGlyph.ROAD,
-                                        tint = if (roadActive) Amber300 else Slate400,
-                                        size = 12.dp,
-                                        contentDescription = "Place Road"
-                                    )
-                                    Text(
-                                        text = "Road",
-                                        color = if (roadActive) Amber200 else Slate400,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Black
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .heightIn(min = 32.dp)
-                                        .clip(AncientShapes.Micro)
-                                        .background(if (effectiveShipMode) Color(0xFF0C4A6E) else Color.Transparent)
-                                        .border(
-                                            width = if (effectiveShipMode) 1.dp else 0.dp,
-                                            color = if (effectiveShipMode) Color(0xFF38BDF8) else Color.Transparent,
-                                            shape = AncientShapes.Micro
-                                        )
-                                        .clickable { viewModel.setSetupRouteIsShip(true) }
-                                        .testTag("btn_route_mode_ship")
-                                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    AncientGlyphIcon(
-                                        glyph = AncientGlyph.SHIP,
-                                        tint = if (effectiveShipMode) Color(0xFF38BDF8) else Slate400,
-                                        size = 12.dp,
-                                        contentDescription = "Place Ship"
-                                    )
-                                    Text(
-                                        text = "Ship",
-                                        color = if (effectiveShipMode) Color(0xFFE0F2FE) else Slate400,
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.Black
-                                    )
-                                }
-                            }
-                        }
-                        if (canCancel) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(AncientShapes.Small)
-                                    .background(Rose600)
-                                    .border(1.dp, Rose400, AncientShapes.Small)
-                                    .clickable { viewModel.cancelBuildMode() }
-                                    .testTag("cancel_mode_button")
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = "Cancel",
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    val locatedVid = state.highlightedKnightVertex
-                    val locatedKnight = if (locatedVid != null && state.activeModal == null) state.knights[locatedVid] else null
-                    if (locatedVid != null && locatedKnight != null) {
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .padding(top = 8.dp, start = 12.dp, end = 12.dp)
-                                .clip(AncientShapes.Panel)
-                                .background(ObsidianMattePanel.copy(alpha = 0.96f))
-                                .border(1.5.dp, Color(0xFF38BDF8), AncientShapes.Panel)
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            AncientGlyphIcon(
-                                glyph = AncientGlyph.COMPASS,
-                                tint = Color(0xFF38BDF8),
-                                size = 14.dp,
-                                contentDescription = null
-                            )
-                            Text(
-                                text = stringResource(
-                                    R.string.knights_locating_banner,
-                                    locatedKnight.tierName,
-                                    locatedKnight.strength
-                                ),
-                                color = Color(0xFFE0F2FE),
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .widthIn(min = 48.dp)
-                                    .clip(AncientShapes.Small)
-                                    .background(ObsidianMatteSelected)
-                                    .border(1.dp, BronzeGoldTrim, AncientShapes.Small)
-                                    .clickable {
-                                        viewModel.openModal(ActiveModal.KnightActions(focusedVertexId = locatedVid))
-                                    }
-                                    .testTag("locate_knight_reopen_button")
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.knights_open_command),
-                                    color = Amber200,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .widthIn(min = 48.dp)
-                                    .clip(AncientShapes.Small)
-                                    .background(ObsidianMatteRaised)
-                                    .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
-                                    .clickable { viewModel.clearKnightHighlight() }
-                                    .testTag("locate_knight_dismiss_button")
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.knights_done_locating),
-                                    color = Slate200,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                    }
+                if (state.playMode.isLan) {
+                    LanInGameStatusBar(state = state, viewModel = viewModel)
                 }
 
-                // Active Outgoing Human Trade Offer Pill (only while awaiting responses)
-                val outgoingOffer = state.activeHumanTradeOffer
-                if (outgoingOffer != null && outgoingOffer.proposerId == state.localSeatId && state.activeModal == null) {
-                    Column(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(top = if (promptText != null) 44.dp else 8.dp, end = 8.dp)
-                            .clip(AncientShapes.Panel)
-                            .background(ObsidianMattePanel.copy(alpha = 0.96f))
-                            .border(1.dp, Amber300, AncientShapes.Panel)
-                            .padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = "Trade Offer Sent...",
-                                color = Amber200,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                            Text(
-                                text = "Withdraw",
-                                color = Rose400,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.Black,
-                                modifier = Modifier
-                                    .clip(AncientShapes.Micro)
-                                    .background(ObsidianMatteDeep)
-                                    .border(0.8.dp, Rose400.copy(alpha = 0.6f), AncientShapes.Micro)
-                                    .clickable { viewModel.cancelHumanTradeOffer() }
-                                    .testTag("hud_withdraw_human_trade_button")
-                                    .padding(horizontal = 7.dp, vertical = 3.dp)
-                            )
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            outgoingOffer.give.forEach { (res, qty) ->
-                                if (qty > 0) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        ResourceEmblem(resource = res, size = 14.dp)
-                                        Text("${qty}x ${res.shortCode}", color = Amber200, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                            outgoingOffer.giveComm.forEach { (comm, qty) ->
-                                if (qty > 0) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        CommodityEmblem(commodity = comm, size = 14.dp)
-                                        Text("${qty}x ${comm.displayName}", color = comm.accentColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                            Text("↔", color = BronzeGoldTrim, fontSize = 10.sp, fontWeight = FontWeight.Black)
-                            outgoingOffer.want.forEach { (res, qty) ->
-                                if (qty > 0) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        ResourceEmblem(resource = res, size = 14.dp)
-                                        Text("${qty}x ${res.shortCode}", color = Emerald400, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                            outgoingOffer.wantComm.forEach { (comm, qty) ->
-                                if (qty > 0) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        CommodityEmblem(commodity = comm, size = 14.dp)
-                                        Text("${qty}x ${comm.displayName}", color = comm.accentColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Contextual Undo Placement Pill (Bottom-Left — hidden completely unless undoable)
-                val undoAvailable = state.canUndo &&
-                    !state.busy &&
-                    state.isLocalPlayersTurn &&
-                    state.phase != GamePhase.GAMEOVER &&
-                    state.activeModal == null &&
-                    state.pendingAiTradeOffer == null
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = undoAvailable,
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
-                    exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+                // =================================================================
+                // 2. INTERACTIVE ZOOMABLE / PANNABLE HEX ISLAND BOARD
+                // =================================================================
+                GameBoardStage(
+                    state = state,
+                    viewModel = viewModel,
+                    zoomScale = zoomScale,
+                    panOffset = panOffset,
+                    boardTransform = boardTransform,
+                    onTransformGesture = handleTransformGesture,
+                    onZoomChange = { newScale, newPan ->
+                        zoomScale = newScale
+                        panOffset = newPan
+                    },
+                    onViewportChanged = { boardTransform = it },
+                    isLandscape = false,
                     modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(8.dp)
-                ) {
-                    val undoText = when {
-                        state.lastUndoLabel != null && state.undoCount > 1 -> stringResource(
-                            R.string.undo_action_with_count,
-                            state.lastUndoLabel,
-                            state.undoCount
-                        )
-                        state.lastUndoLabel != null -> stringResource(
-                            R.string.undo_action_label,
-                            state.lastUndoLabel
-                        )
-                        else -> stringResource(R.string.undo_generic)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clip(AncientShapes.Button)
-                            .background(ObsidianMattePanel.copy(alpha = 0.95f))
-                            .border(
-                                width = 1.dp,
-                                color = BronzeHairlineBright,
-                                shape = AncientShapes.Button
-                            )
-                            .clickable { viewModel.undoLastAction() }
-                            .testTag("btn_undo_action")
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        AncientGlyphIcon(
-                            glyph = AncientGlyph.UNDO,
-                            tint = BronzeGoldTrim,
-                            size = 16.dp,
-                            contentDescription = undoText
-                        )
-                        Text(
-                            text = undoText,
-                            color = Amber200,
-                            fontSize = 11.5.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
 
-                // On-Demand Horizontal Zoom Pill (Bottom-Right — hidden at 1.0x, appears once pinched/zoomed)
-                val showZoomPill = zoomScale > 1.02f &&
-                    state.pendingAiTradeOffer == null &&
-                    state.activeModal == null
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = showZoomPill,
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
-                    exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 44.dp)
-                            .clip(AncientShapes.Button)
-                            .background(ObsidianMattePanel.copy(alpha = 0.94f))
-                            .border(1.dp, BronzeHairline, AncientShapes.Button)
-                            .padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ZoomControlButton(
-                            glyph = AncientGlyph.MINUS,
-                            contentDescription = "Zoom out",
-                            onClick = {
-                                SoundSynthesizer.sfxStoneButtonClick()
-                                haptics.perform(TactilePulse.STONE_TAP)
-                                val next = (zoomScale - 0.35f).coerceAtLeast(1f)
-                                zoomScale = next
-                                if (next <= 1.02f) {
-                                    panOffset = Offset.Zero
-                                } else {
-                                    val maxPanX = if (boardTransform.canvasSize.width > 0f) {
-                                        boardTransform.canvasSize.width * 0.45f * (next - 1f)
-                                    } else 260f * (next - 1f)
-                                    val maxPanY = if (boardTransform.canvasSize.height > 0f) {
-                                        boardTransform.canvasSize.height * 0.45f * (next - 1f)
-                                    } else 260f * (next - 1f)
-                                    panOffset = Offset(
-                                        x = panOffset.x.coerceIn(-maxPanX, maxPanX),
-                                        y = panOffset.y.coerceIn(-maxPanY, maxPanY)
-                                    )
-                                }
-                            },
-                            tag = "btn_zoom_out"
-                        )
-                        Box(
-                            modifier = Modifier
-                                .heightIn(min = 36.dp)
-                                .clip(AncientShapes.Small)
-                                .background(ObsidianMatteRaised)
-                                .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
-                                .clickable {
-                                    SoundSynthesizer.sfxStoneButtonClick()
-                                    haptics.perform(TactilePulse.STONE_TAP)
-                                    zoomScale = 1f
-                                    panOffset = Offset.Zero
-                                }
-                                .testTag("btn_zoom_reset")
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "${"%.1f".format(zoomScale)}x Reset",
-                                color = Amber200,
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
-                        ZoomControlButton(
-                            glyph = AncientGlyph.PLUS,
-                            contentDescription = "Zoom in",
-                            onClick = {
-                                SoundSynthesizer.sfxStoneButtonClick()
-                                haptics.perform(TactilePulse.STONE_TAP)
-                                zoomScale = (zoomScale + 0.35f).coerceAtMost(2.8f)
-                            },
-                            tag = "btn_zoom_in"
-                        )
+                // =================================================================
+                // 3. PROMINENT BOTTOM PLAYER INVENTORY & ACTION DOCK
+                // =================================================================
+                BottomPlayerDock(
+                    state = state,
+                    viewModel = viewModel,
+                    shakeOffsetX = 0f,
+                    onResourceCardPositioned = { res, center ->
+                        handCardCenters[res] = center
+                    },
+                    onCommodityCardPositioned = { comm, center ->
+                        commodityCardCenters[comm] = center
                     }
-                }
-
-                // Single Top-Center Priority Slot: Slim Roll Harvest Strip (yields whenever Prompt Banner is active)
-                val harvestBanner = state.rollHarvestBanner
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = harvestBanner != null &&
-                        promptText == null &&
-                        state.diceOverlay == null &&
-                        state.activeModal == null,
-                    enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it / 2 },
-                    exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 2 },
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 6.dp, start = 12.dp, end = 12.dp)
-                ) {
-                    if (harvestBanner != null) {
-                        RollHarvestBannerOverlay(
-                            banner = harvestBanner,
-                            players = state.players,
-                            onDismiss = { viewModel.dismissRollHarvestBanner() }
-                        )
-                    }
-                }
-
-                // Compact Floating AI Trade Offer Bar (non-blocking, docked above Bottom Hand Dock)
-                val pendingAiOffer = state.pendingAiTradeOffer
-                if (pendingAiOffer != null && state.activeModal == null) {
-                    CompactAiTradeOfferBar(
-                        broadcast = pendingAiOffer,
-                        players = state.players,
-                        onAccept = { viewModel.acceptAiTableTradeBroadcast(pendingAiOffer) },
-                        onCounter = { viewModel.openCounterForPendingAiTrade() },
-                        onPass = { viewModel.passAiTableTradeOffer() },
-                        onMute = { viewModel.muteAiTradeOffersAndPass() },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                    )
-                }
-
-                // Centered Obsidian & Hairline Bronze Stone Dice Basin
-                if (state.diceOverlay != null) {
-                    WalnutDiceTrayOverlay(overlay = state.diceOverlay)
-                }
+                )
             }
-
-            // =================================================================
-            // 3. PROMINENT BOTTOM PLAYER INVENTORY & ACTION DOCK
-            // =================================================================
-            BottomPlayerDock(
-                state = state,
-                viewModel = viewModel,
-                shakeOffsetX = 0f,
-                onResourceCardPositioned = { res, center ->
-                    handCardCenters[res] = center
-                },
-                onCommodityCardPositioned = { comm, center ->
-                    commodityCardCenters[comm] = center
-                }
-            )
         }
 
         // =====================================================================
@@ -872,6 +347,615 @@ fun GameScreen(
                 state = state,
                 onReveal = { viewModel.dismissHandoffCurtain() }
             )
+        }
+    }
+}
+
+@Composable
+internal fun GameBoardStage(
+    state: AppUiState,
+    viewModel: GameViewModel,
+    zoomScale: Float,
+    panOffset: Offset,
+    boardTransform: BoardViewportTransform,
+    onTransformGesture: (Float, Offset) -> Unit,
+    onZoomChange: (Float, Offset) -> Unit,
+    onViewportChanged: (BoardViewportTransform) -> Unit,
+    isLandscape: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val haptics = rememberAncientHaptics()
+    val verticalSafeMod = if (isLandscape) {
+        Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Vertical))
+    } else {
+        Modifier
+    }
+
+    Box(
+        modifier = modifier.clipToBounds()
+    ) {
+        HexBoardCanvas(
+            board = state.board,
+            isPreview = false,
+            phase = state.phase,
+            currentPlayer = state.currentPlayer,
+            players = state.players,
+            localSeatId = state.localSeatId,
+            uiMode = state.uiMode,
+            setupLastSettlement = state.setupLastSettlement,
+            setupRouteIsShip = state.setupRouteIsShip,
+            roads = state.roads,
+            buildings = state.buildings,
+            ships = state.ships,
+            pirateHex = state.pirateHex,
+            knights = state.knights,
+            cityWalls = state.cityWalls,
+            metropolises = state.metropolises,
+            merchant = state.merchant,
+            selectedMoveShipEdge = state.selectedMoveShipEdge,
+            selectedKnightVertex = state.selectedKnightVertex,
+            inventorFirstHexId = state.inventorFirstHexId,
+            turnNumber = state.turnNumber,
+            robberHex = state.robberHex,
+            robberInFlight = state.robberInFlight,
+            robberFlight = state.robberFlight,
+            pirateInFlight = state.pirateInFlight,
+            pirateFlight = state.pirateFlight,
+            robberShockwave = state.robberShockwave,
+            pieceAnims = state.pieceAnims,
+            rolledHighlight = state.rolledHighlight,
+            highlightedRoadEdges = state.highlightedRoadEdges,
+            highlightedArmyOwner = state.highlightedArmyOwner,
+            highlightedKnightVertex = state.highlightedKnightVertex,
+            zoomScale = zoomScale,
+            panOffset = panOffset,
+            shakeOffsetPx = Offset.Zero,
+            onTransformGesture = onTransformGesture,
+            onViewportChanged = onViewportChanged,
+            onVertexTap = { viewModel.onVertexTapped(it) },
+            onEdgeTap = { viewModel.onEdgeTapped(it) },
+            onHexTap = { viewModel.onHexTapped(it) },
+            modifier = Modifier.testTag("game_board_canvas")
+        )
+
+        // Prompt Banner (Setup / Placement / Expansion / Robber Mode)
+        val isRound2City = state.phase == GamePhase.SETUP &&
+            state.setupIdx >= state.players.size &&
+            state.board.expansionMode.hasCitiesAndKnights
+
+        val routeToggleChoices = remember(
+            state.board, state.uiMode, state.currentPlayer, state.setupLastSettlement,
+            state.players, state.buildings, state.roads, state.ships, state.knights, state.pirateHex
+        ) {
+            if (!state.board.expansionMode.hasSeafarers ||
+                (state.uiMode != UiMode.SETUP_ROAD && state.uiMode != UiMode.FREE_ROAD)
+            ) {
+                false to false
+            } else {
+                val anchor = if (state.uiMode == UiMode.SETUP_ROAD) state.setupLastSettlement else null
+                val hasRoad = CatanRulesEngine.getValidRoadEdges(
+                    state.currentPlayer, anchor, state.board, state.buildings, state.roads, state.ships, state.knights
+                ).isNotEmpty()
+                val shipsLeft = state.players.getOrNull(state.currentPlayer)?.shipsLeft ?: 0
+                val hasShip = shipsLeft > 0 && ExpansionRulesEngine.getValidShipEdges(
+                    state.currentPlayer, anchor, state.board, state.buildings, state.roads, state.ships, state.knights, state.pirateHex
+                ).isNotEmpty()
+                hasRoad to hasShip
+            }
+        }
+        val showRoutePieceToggle = routeToggleChoices.first && routeToggleChoices.second
+        val effectiveShipMode = routeToggleChoices.second && (state.setupRouteIsShip || !routeToggleChoices.first)
+
+        val promptText = when (state.uiMode) {
+            UiMode.SETUP_SETTLEMENT -> if (isRound2City) {
+                "Tap a glowing corner to place your starting City"
+            } else {
+                "Tap a glowing corner to place your Settlement"
+            }
+            UiMode.SETUP_ROAD -> when {
+                showRoutePieceToggle && effectiveShipMode -> "Place starting Ship"
+                showRoutePieceToggle -> "Place starting Road"
+                effectiveShipMode -> "Tap a glowing coastal edge to launch a Ship"
+                else -> "Tap a glowing edge next to your Settlement for a Road"
+            }
+            UiMode.BUILD_SETTLEMENT -> "Tap a glowing intersection to build a Settlement"
+            UiMode.BUILD_ROAD -> "Tap a glowing edge to build a Road"
+            UiMode.FREE_ROAD -> when {
+                showRoutePieceToggle && effectiveShipMode -> "Free Ship (${state.freeRoadsLeft} left)"
+                showRoutePieceToggle -> "Free Road (${state.freeRoadsLeft} left)"
+                effectiveShipMode -> "Tap a sea/coastal edge for a free Ship (${state.freeRoadsLeft} left)"
+                else -> "Tap a glowing edge for a free route (${state.freeRoadsLeft} left)"
+            }
+            UiMode.BUILD_CITY -> "Tap one of your Settlements to upgrade to a City"
+            UiMode.MOVE_ROBBER -> "Tap any highlighted land hex to move the Robber"
+            UiMode.MOVE_ROBBER_OR_PIRATE -> "Tap a land hex (Robber) or sea hex (Pirate)"
+            UiMode.BUILD_SHIP -> "Tap a highlighted sea/coastal edge to build a Ship"
+            UiMode.MOVE_SHIP_SELECT -> "Tap one of your open Ships to sail it"
+            UiMode.MOVE_SHIP_DEST -> "Tap a highlighted sea edge to sail your Ship"
+            UiMode.PLACE_KNIGHT -> "Tap a glowing intersection to recruit a Basic Knight"
+            UiMode.MOVE_KNIGHT_DEST -> "Tap a glowing intersection to move your Knight"
+            UiMode.BUILD_CITY_WALL -> "Tap one of your Cities to fortify with a City Wall"
+            UiMode.PLACE_MERCHANT -> "Tap an adjacent hex to place the Merchant (+1 VP)"
+            UiMode.INVENTOR_PICK_HEX_1 -> "Inventor: tap first hex to swap its number token"
+            UiMode.INVENTOR_PICK_HEX_2 -> "Inventor: tap second hex to complete swap"
+            UiMode.DIPLOMAT_REMOVE_ROAD -> "Diplomat: tap an open road edge to remove"
+            UiMode.INTRIGUE_REMOVE_KNIGHT -> "Intrigue: tap an opposing Knight to displace"
+            UiMode.DESERTER_PICK_KNIGHT -> "Deserter: tap an opposing Knight to desert"
+            UiMode.IDLE -> null
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(verticalSafeMod)
+        ) {
+            if (promptText != null) {
+                val canCancel = state.uiMode in setOf(
+                    UiMode.BUILD_SETTLEMENT,
+                    UiMode.BUILD_ROAD,
+                    UiMode.BUILD_CITY,
+                    UiMode.BUILD_SHIP,
+                    UiMode.MOVE_SHIP_SELECT,
+                    UiMode.MOVE_SHIP_DEST,
+                    UiMode.PLACE_KNIGHT,
+                    UiMode.MOVE_KNIGHT_DEST,
+                    UiMode.BUILD_CITY_WALL
+                )
+                val promptBorderColor = if (showRoutePieceToggle && effectiveShipMode) {
+                    Color(0xFF38BDF8)
+                } else {
+                    BronzeHairlineBright
+                }
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 6.dp, start = 8.dp, end = 8.dp)
+                        .clip(AncientShapes.Panel)
+                        .background(ObsidianMattePanel.copy(alpha = 0.95f))
+                        .border(1.dp, promptBorderColor, AncientShapes.Panel)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = promptText,
+                        color = if (showRoutePieceToggle && effectiveShipMode) Color(0xFFBAE6FD) else Amber200,
+                        fontSize = if (isLandscape) 11.sp else 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (showRoutePieceToggle) {
+                        Row(
+                            modifier = Modifier
+                                .clip(AncientShapes.Small)
+                                .background(ObsidianMatteDeep)
+                                .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
+                                .padding(2.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val roadActive = !effectiveShipMode
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 32.dp)
+                                    .clip(AncientShapes.Micro)
+                                    .background(if (roadActive) ObsidianMatteSelected else Color.Transparent)
+                                    .border(
+                                        width = if (roadActive) 1.dp else 0.dp,
+                                        color = if (roadActive) Amber400 else Color.Transparent,
+                                        shape = AncientShapes.Micro
+                                    )
+                                    .clickable { viewModel.setSetupRouteIsShip(false) }
+                                    .testTag("btn_route_mode_road")
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                AncientGlyphIcon(
+                                    glyph = AncientGlyph.ROAD,
+                                    tint = if (roadActive) Amber300 else Slate400,
+                                    size = 12.dp,
+                                    contentDescription = "Place Road"
+                                )
+                                Text(
+                                    text = "Road",
+                                    color = if (roadActive) Amber200 else Slate400,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .heightIn(min = 32.dp)
+                                    .clip(AncientShapes.Micro)
+                                    .background(if (effectiveShipMode) Color(0xFF0C4A6E) else Color.Transparent)
+                                    .border(
+                                        width = if (effectiveShipMode) 1.dp else 0.dp,
+                                        color = if (effectiveShipMode) Color(0xFF38BDF8) else Color.Transparent,
+                                        shape = AncientShapes.Micro
+                                    )
+                                    .clickable { viewModel.setSetupRouteIsShip(true) }
+                                    .testTag("btn_route_mode_ship")
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                AncientGlyphIcon(
+                                    glyph = AncientGlyph.SHIP,
+                                    tint = if (effectiveShipMode) Color(0xFF38BDF8) else Slate400,
+                                    size = 12.dp,
+                                    contentDescription = "Place Ship"
+                                )
+                                Text(
+                                    text = "Ship",
+                                    color = if (effectiveShipMode) Color(0xFFE0F2FE) else Slate400,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Black
+                                )
+                            }
+                        }
+                    }
+                    if (canCancel) {
+                        Box(
+                            modifier = Modifier
+                                .clip(AncientShapes.Small)
+                                .background(Rose600)
+                                .border(1.dp, Rose400, AncientShapes.Small)
+                                .clickable { viewModel.cancelBuildMode() }
+                                .testTag("cancel_mode_button")
+                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = "Cancel",
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                    }
+                }
+            } else {
+                val locatedVid = state.highlightedKnightVertex
+                val locatedKnight = if (locatedVid != null && state.activeModal == null) state.knights[locatedVid] else null
+                if (locatedVid != null && locatedKnight != null) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 6.dp, start = 8.dp, end = 8.dp)
+                            .clip(AncientShapes.Panel)
+                            .background(ObsidianMattePanel.copy(alpha = 0.96f))
+                            .border(1.5.dp, Color(0xFF38BDF8), AncientShapes.Panel)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AncientGlyphIcon(
+                            glyph = AncientGlyph.COMPASS,
+                            tint = Color(0xFF38BDF8),
+                            size = 14.dp,
+                            contentDescription = null
+                        )
+                        Text(
+                            text = stringResource(
+                                R.string.knights_locating_banner,
+                                locatedKnight.tierName,
+                                locatedKnight.strength
+                            ),
+                            color = Color(0xFFE0F2FE),
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .widthIn(min = 48.dp)
+                                .clip(AncientShapes.Small)
+                                .background(ObsidianMatteSelected)
+                                .border(1.dp, BronzeGoldTrim, AncientShapes.Small)
+                                .clickable {
+                                    viewModel.openModal(ActiveModal.KnightActions(focusedVertexId = locatedVid))
+                                }
+                                .testTag("locate_knight_reopen_button")
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.knights_open_command),
+                                color = Amber200,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .widthIn(min = 48.dp)
+                                .clip(AncientShapes.Small)
+                                .background(ObsidianMatteRaised)
+                                .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
+                                .clickable { viewModel.clearKnightHighlight() }
+                                .testTag("locate_knight_dismiss_button")
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = stringResource(R.string.knights_done_locating),
+                                color = Slate200,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Active Outgoing Human Trade Offer Pill
+            val outgoingOffer = state.activeHumanTradeOffer
+            if (outgoingOffer != null && outgoingOffer.proposerId == state.localSeatId && state.activeModal == null) {
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = if (promptText != null) 42.dp else 6.dp, end = 8.dp)
+                        .clip(AncientShapes.Panel)
+                        .background(ObsidianMattePanel.copy(alpha = 0.96f))
+                        .border(1.dp, Amber300, AncientShapes.Panel)
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Trade Offer Sent...",
+                            color = Amber200,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "Withdraw",
+                            color = Rose400,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            modifier = Modifier
+                                .clip(AncientShapes.Micro)
+                                .background(ObsidianMatteDeep)
+                                .border(0.8.dp, Rose400.copy(alpha = 0.6f), AncientShapes.Micro)
+                                .clickable { viewModel.cancelHumanTradeOffer() }
+                                .testTag("hud_withdraw_human_trade_button")
+                                .padding(horizontal = 7.dp, vertical = 3.dp)
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        outgoingOffer.give.forEach { (res, qty) ->
+                            if (qty > 0) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    ResourceEmblem(resource = res, size = 14.dp)
+                                    Text("${qty}x ${res.shortCode}", color = Amber200, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        outgoingOffer.giveComm.forEach { (comm, qty) ->
+                            if (qty > 0) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    CommodityEmblem(commodity = comm, size = 14.dp)
+                                    Text("${qty}x ${comm.displayName}", color = comm.accentColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        Text("↔", color = BronzeGoldTrim, fontSize = 10.sp, fontWeight = FontWeight.Black)
+                        outgoingOffer.want.forEach { (res, qty) ->
+                            if (qty > 0) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    ResourceEmblem(resource = res, size = 14.dp)
+                                    Text("${qty}x ${res.shortCode}", color = Emerald400, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                        outgoingOffer.wantComm.forEach { (comm, qty) ->
+                            if (qty > 0) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    CommodityEmblem(commodity = comm, size = 14.dp)
+                                    Text("${qty}x ${comm.displayName}", color = comm.accentColor, fontSize = 9.5.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Contextual Undo Placement Pill (Bottom-Left)
+            val undoAvailable = state.canUndo &&
+                !state.busy &&
+                state.isLocalPlayersTurn &&
+                state.phase != GamePhase.GAMEOVER &&
+                state.activeModal == null &&
+                state.pendingAiTradeOffer == null
+            AnimatedVisibility(
+                visible = undoAvailable,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(8.dp)
+            ) {
+                val undoText = when {
+                    state.lastUndoLabel != null && state.undoCount > 1 -> stringResource(
+                        R.string.undo_action_with_count,
+                        state.lastUndoLabel,
+                        state.undoCount
+                    )
+                    state.lastUndoLabel != null -> stringResource(
+                        R.string.undo_action_label,
+                        state.lastUndoLabel
+                    )
+                    else -> stringResource(R.string.undo_generic)
+                }
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .clip(AncientShapes.Button)
+                        .background(ObsidianMattePanel.copy(alpha = 0.95f))
+                        .border(
+                            width = 1.dp,
+                            color = BronzeHairlineBright,
+                            shape = AncientShapes.Button
+                        )
+                        .clickable { viewModel.undoLastAction() }
+                        .testTag("btn_undo_action")
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.UNDO,
+                        tint = BronzeGoldTrim,
+                        size = 16.dp,
+                        contentDescription = undoText
+                    )
+                    Text(
+                        text = undoText,
+                        color = Amber200,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // On-Demand Horizontal Zoom Pill (Bottom-Right)
+            val showZoomPill = zoomScale > 1.02f &&
+                state.pendingAiTradeOffer == null &&
+                state.activeModal == null
+            AnimatedVisibility(
+                visible = showZoomPill,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(AncientShapes.Button)
+                        .background(ObsidianMattePanel.copy(alpha = 0.94f))
+                        .border(1.dp, BronzeHairline, AncientShapes.Button)
+                        .padding(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ZoomControlButton(
+                        glyph = AncientGlyph.MINUS,
+                        contentDescription = "Zoom out",
+                        onClick = {
+                            SoundSynthesizer.sfxStoneButtonClick()
+                            haptics.perform(TactilePulse.STONE_TAP)
+                            val next = (zoomScale - 0.35f).coerceAtLeast(1f)
+                            val nextPan = if (next <= 1.02f) {
+                                Offset.Zero
+                            } else {
+                                val maxPanX = if (boardTransform.canvasSize.width > 0f) {
+                                    boardTransform.canvasSize.width * 0.45f * (next - 1f)
+                                } else 260f * (next - 1f)
+                                val maxPanY = if (boardTransform.canvasSize.height > 0f) {
+                                    boardTransform.canvasSize.height * 0.45f * (next - 1f)
+                                } else 260f * (next - 1f)
+                                Offset(
+                                    x = panOffset.x.coerceIn(-maxPanX, maxPanX),
+                                    y = panOffset.y.coerceIn(-maxPanY, maxPanY)
+                                )
+                            }
+                            onZoomChange(next, nextPan)
+                        },
+                        tag = "btn_zoom_out"
+                    )
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 36.dp)
+                            .clip(AncientShapes.Small)
+                            .background(ObsidianMatteRaised)
+                            .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
+                            .clickable {
+                                SoundSynthesizer.sfxStoneButtonClick()
+                                haptics.perform(TactilePulse.STONE_TAP)
+                                onZoomChange(1f, Offset.Zero)
+                            }
+                            .testTag("btn_zoom_reset")
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${"%.1f".format(zoomScale)}x Reset",
+                            color = Amber200,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                    ZoomControlButton(
+                        glyph = AncientGlyph.PLUS,
+                        contentDescription = "Zoom in",
+                        onClick = {
+                            SoundSynthesizer.sfxStoneButtonClick()
+                            haptics.perform(TactilePulse.STONE_TAP)
+                            onZoomChange((zoomScale + 0.35f).coerceAtMost(2.8f), panOffset)
+                        },
+                        tag = "btn_zoom_in"
+                    )
+                }
+            }
+
+            // Single Top-Center Priority Slot: Slim Roll Harvest Strip
+            val harvestBanner = state.rollHarvestBanner
+            AnimatedVisibility(
+                visible = harvestBanner != null &&
+                    promptText == null &&
+                    state.diceOverlay == null &&
+                    state.activeModal == null,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { -it / 2 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { -it / 2 },
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 6.dp, start = 8.dp, end = 8.dp)
+            ) {
+                if (harvestBanner != null) {
+                    RollHarvestBannerOverlay(
+                        banner = harvestBanner,
+                        players = state.players,
+                        onDismiss = { viewModel.dismissRollHarvestBanner() }
+                    )
+                }
+            }
+
+            // Compact Floating AI Trade Offer Bar
+            val pendingAiOffer = state.pendingAiTradeOffer
+            if (pendingAiOffer != null && state.activeModal == null) {
+                CompactAiTradeOfferBar(
+                    broadcast = pendingAiOffer,
+                    players = state.players,
+                    onAccept = { viewModel.acceptAiTableTradeBroadcast(pendingAiOffer) },
+                    onCounter = { viewModel.openCounterForPendingAiTrade() },
+                    onPass = { viewModel.passAiTableTradeOffer() },
+                    onMute = { viewModel.muteAiTradeOffersAndPass() },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        // Centered Obsidian & Hairline Bronze Stone Dice Basin
+        if (state.diceOverlay != null) {
+            WalnutDiceTrayOverlay(overlay = state.diceOverlay)
         }
     }
 }
@@ -1021,291 +1105,23 @@ private fun TopGameHud(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 orderedPlayers.forEach { p ->
-                    val pal = state.players.paletteFor(p.id)
-                    val active = p.id == state.currentPlayer && state.phase != GamePhase.GAMEOVER
-                    val pulsed = state.hudPulsePlayerId == p.id
-                    val vp = ExpansionRulesEngine.calcTotalVP(
-                        pid = p.id,
-                        includeSecret = p.id == state.localSeatId || state.phase == GamePhase.GAMEOVER,
-                        players = state.players,
-                        buildings = state.buildings,
-                        longestRoadOwner = state.longestRoadOwner,
-                        largestArmyOwner = state.largestArmyOwner,
-                        metropolises = state.metropolises,
-                        merchant = state.merchant
+                    PlayerScoreSlab(
+                        player = p,
+                        state = state,
+                        onClick = { viewModel.openModal(ActiveModal.VictoryPoints) },
+                        onPositionedCenter = { center -> onPlayerChipPositioned(p.id, center) },
+                        modifier = Modifier.weight(1f)
                     )
-                    val borderColor = when {
-                        pulsed -> BronzeGoldTrim
-                        active -> BronzeHairlineBright
-                        else -> BronzeHairlineDim
-                    }
-                    val cardBg = if (active) ObsidianMatteSelected else ObsidianMattePanel
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .onGloballyPositioned { coords ->
-                                val pos = coords.positionInRoot()
-                                onPlayerChipPositioned(
-                                    p.id,
-                                    Offset(pos.x + coords.size.width / 2f, pos.y + coords.size.height / 2f)
-                                )
-                            }
-                            .clip(AncientShapes.Button)
-                            .background(cardBg)
-                            .border(
-                                width = if (active || pulsed) 1.3.dp else 1.dp,
-                                color = borderColor,
-                                shape = AncientShapes.Button
-                            )
-                            .clickable { viewModel.openModal(ActiveModal.VictoryPoints) }
-                            .testTag("hud_player_card_${p.id}")
-                            .padding(horizontal = 5.dp, vertical = 2.5.dp),
-                        verticalArrangement = Arrangement.spacedBy(1.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(pal.color)
-                                        .border(1.dp, pal.outline, CircleShape)
-                                )
-                                Text(
-                                    text = p.name,
-                                    color = Slate100,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Text(
-                                text = "$vp VP",
-                                color = Amber300,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                AncientGlyphIcon(
-                                    glyph = AncientGlyph.CARDS,
-                                    tint = Slate400,
-                                    size = 9.5.dp
-                                )
-                                Text(
-                                    text = "${p.totalCards}",
-                                    color = Slate400,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                                AncientGlyphIcon(
-                                    glyph = AncientGlyph.SCROLL,
-                                    tint = Slate400,
-                                    size = 9.5.dp
-                                )
-                                val cardDeckCount = if (state.board.expansionMode.hasCitiesAndKnights) {
-                                    p.ordinaryProgressCards.size
-                                } else {
-                                    p.dev.size + p.newDev.size
-                                }
-                                Text(
-                                    text = "$cardDeckCount",
-                                    color = if (state.board.expansionMode.hasCitiesAndKnights &&
-                                        cardDeckCount > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
-                                    ) Amber300 else Slate400,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1
-                                )
-                                val faceUpVpCount = p.allVpProgressCards.size
-                                if (state.board.expansionMode.hasCitiesAndKnights && faceUpVpCount > 0) {
-                                    Row(
-                                        modifier = Modifier
-                                            .clip(AncientShapes.Micro)
-                                            .background(ObsidianMatteDeep)
-                                            .border(0.7.dp, Amber400.copy(alpha = 0.8f), AncientShapes.Micro)
-                                            .padding(horizontal = 3.dp, vertical = 0.5.dp)
-                                            .testTag("hud_faceup_vp_badge_${p.id}"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        AncientGlyphIcon(
-                                            glyph = AncientGlyph.TROPHY,
-                                            tint = Amber300,
-                                            size = 8.5.dp,
-                                            contentDescription = "Face-up Victory Point Progress Cards"
-                                        )
-                                        Text(
-                                            text = "+$faceUpVpCount",
-                                            color = Amber200,
-                                            fontSize = 8.5.sp,
-                                            fontWeight = FontWeight.Black,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                val hasLongestRoad = state.longestRoadOwner == p.id
-                                val hasLargestArmy = state.largestArmyOwner == p.id
-                                Row(
-                                    modifier = if (hasLongestRoad) {
-                                        Modifier
-                                            .clip(AncientShapes.Micro)
-                                            .background(ObsidianMatteDeep)
-                                            .border(0.8.dp, BronzeHairlineBright, AncientShapes.Micro)
-                                            .padding(horizontal = 3.dp, vertical = 1.dp)
-                                    } else {
-                                        Modifier
-                                    },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    AncientGlyphIcon(
-                                        glyph = AncientGlyph.ROAD,
-                                        tint = if (hasLongestRoad) BronzeGoldTrim else Slate400,
-                                        size = 9.5.dp
-                                    )
-                                    Text(
-                                        text = "${p.longestRoadLen}",
-                                        color = if (hasLongestRoad) Amber200 else Slate300,
-                                        fontSize = 9.sp,
-                                        fontWeight = if (hasLongestRoad) FontWeight.Black else FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
-                                Row(
-                                    modifier = if (hasLargestArmy) {
-                                        Modifier
-                                            .clip(AncientShapes.Micro)
-                                            .background(ObsidianMatteDeep)
-                                            .border(0.8.dp, BronzeHairlineBright, AncientShapes.Micro)
-                                            .padding(horizontal = 3.dp, vertical = 1.dp)
-                                    } else {
-                                        Modifier
-                                    },
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    val knightStat = if (state.board.expansionMode.hasCitiesAndKnights) {
-                                        ExpansionRulesEngine.computePlayerActiveKnightStrength(p.id, state.knights)
-                                    } else {
-                                        p.knights
-                                    }
-                                    AncientGlyphIcon(
-                                        glyph = if (state.board.expansionMode.hasCitiesAndKnights) AncientGlyph.SHIELD else AncientGlyph.SWORD,
-                                        tint = if (hasLargestArmy || (state.board.expansionMode.hasCitiesAndKnights && knightStat > 0)) BronzeGoldTrim else Slate400,
-                                        size = 9.5.dp
-                                    )
-                                    Text(
-                                        text = "$knightStat",
-                                        color = if (hasLargestArmy) Amber200 else Slate300,
-                                        fontSize = 9.sp,
-                                        fontWeight = if (hasLargestArmy) FontWeight.Black else FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-                        if (state.board.expansionMode.hasCitiesAndKnights) {
-                            HudPlayerCityTrackBadges(
-                                player = p,
-                                metropolises = state.metropolises
-                            )
-                        }
-                    }
                 }
             }
 
             // Barbarian Fleet Track Strip (Cities & Knights only)
             if (state.board.expansionMode.hasCitiesAndKnights) {
-                val barbStr = ExpansionRulesEngine.computeBarbarianStrength(state.buildings)
-                val knightStr = ExpansionRulesEngine.computeActiveKnightStrength(state.knights)
-                val defended = knightStr >= barbStr
-                val danger = state.barbarianPosition >= 5 && !defended
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(AncientShapes.Small)
-                        .background(if (danger) Rose950.copy(alpha = 0.72f) else ObsidianMattePanel)
-                        .border(1.dp, if (danger) Rose400 else BronzeHairlineDim, AncientShapes.Small)
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
-                        .testTag("barbarian_track_hud"),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        AncientGlyphIcon(
-                            glyph = AncientGlyph.BARBARIAN,
-                            tint = if (danger) Rose400 else BronzeGoldTrim,
-                            size = 12.dp
-                        )
-                        Text(
-                            text = "RAID ${state.barbarianPosition}/7",
-                            color = if (danger) Color(0xFFFECDD3) else Amber200,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            for (step in 1..7) {
-                                val filled = step <= state.barbarianPosition
-                                Box(
-                                    modifier = Modifier
-                                        .size(width = 9.dp, height = 5.dp)
-                                        .clip(AncientShapes.Micro)
-                                        .background(
-                                            when {
-                                                filled && step >= 6 -> Rose400
-                                                filled -> Amber400
-                                                else -> ObsidianMatteDeep
-                                            }
-                                        )
-                                        .border(0.6.dp, BronzeHairlineDim, AncientShapes.Micro)
-                                )
-                            }
-                        }
-                    }
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        AncientGlyphIcon(
-                            glyph = AncientGlyph.SHIELD,
-                            tint = if (defended) Emerald400 else Rose400,
-                            size = 11.dp
-                        )
-                        Text(
-                            text = "Knights $knightStr vs Cities $barbStr",
-                            color = if (defended) Emerald400 else Color(0xFFFECDD3),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                    }
-                }
+                BarbarianRaidStrip(
+                    state = state,
+                    compact = false,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             // Streamlined Event Ticker Bar (tappable shortcut into the Activity Log)
@@ -1350,7 +1166,376 @@ private fun TopGameHud(
 }
 
 @Composable
-private fun HudSlabButton(
+internal fun PlayerScoreSlab(
+    player: PlayerState,
+    state: AppUiState,
+    onClick: () -> Unit,
+    onPositionedCenter: (Offset) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val pal = state.players.paletteFor(player.id)
+    val active = player.id == state.currentPlayer && state.phase != GamePhase.GAMEOVER
+    val pulsed = state.hudPulsePlayerId == player.id
+    val vp = ExpansionRulesEngine.calcTotalVP(
+        pid = player.id,
+        includeSecret = player.id == state.localSeatId || state.phase == GamePhase.GAMEOVER,
+        players = state.players,
+        buildings = state.buildings,
+        longestRoadOwner = state.longestRoadOwner,
+        largestArmyOwner = state.largestArmyOwner,
+        metropolises = state.metropolises,
+        merchant = state.merchant
+    )
+    val borderColor = when {
+        pulsed -> BronzeGoldTrim
+        active -> BronzeHairlineBright
+        else -> BronzeHairlineDim
+    }
+    val cardBg = if (active) ObsidianMatteSelected else ObsidianMattePanel
+    Column(
+        modifier = modifier
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInRoot()
+                onPositionedCenter(
+                    Offset(pos.x + coords.size.width / 2f, pos.y + coords.size.height / 2f)
+                )
+            }
+            .clip(AncientShapes.Button)
+            .background(cardBg)
+            .border(
+                width = if (active || pulsed) 1.3.dp else 1.dp,
+                color = borderColor,
+                shape = AncientShapes.Button
+            )
+            .clickable(onClick = onClick)
+            .testTag("hud_player_card_${player.id}")
+            .padding(horizontal = 5.dp, vertical = 2.5.dp),
+        verticalArrangement = Arrangement.spacedBy(1.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(pal.color)
+                        .border(1.dp, pal.outline, CircleShape)
+                )
+                Text(
+                    text = player.name,
+                    color = Slate100,
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Text(
+                text = "$vp VP",
+                color = Amber300,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.Black
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                AncientGlyphIcon(
+                    glyph = AncientGlyph.CARDS,
+                    tint = Slate400,
+                    size = 9.5.dp
+                )
+                Text(
+                    text = "${player.totalCards}",
+                    color = Slate400,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                AncientGlyphIcon(
+                    glyph = AncientGlyph.SCROLL,
+                    tint = Slate400,
+                    size = 9.5.dp
+                )
+                val cardDeckCount = if (state.board.expansionMode.hasCitiesAndKnights) {
+                    player.ordinaryProgressCards.size
+                } else {
+                    player.dev.size + player.newDev.size
+                }
+                Text(
+                    text = "$cardDeckCount",
+                    color = if (state.board.expansionMode.hasCitiesAndKnights &&
+                        cardDeckCount > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
+                    ) Amber300 else Slate400,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                val faceUpVpCount = player.allVpProgressCards.size
+                if (state.board.expansionMode.hasCitiesAndKnights && faceUpVpCount > 0) {
+                    Row(
+                        modifier = Modifier
+                            .clip(AncientShapes.Micro)
+                            .background(ObsidianMatteDeep)
+                            .border(0.7.dp, Amber400.copy(alpha = 0.8f), AncientShapes.Micro)
+                            .padding(horizontal = 3.dp, vertical = 0.5.dp)
+                            .testTag("hud_faceup_vp_badge_${player.id}"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        AncientGlyphIcon(
+                            glyph = AncientGlyph.TROPHY,
+                            tint = Amber300,
+                            size = 8.5.dp,
+                            contentDescription = "Face-up Victory Point Progress Cards"
+                        )
+                        Text(
+                            text = "+$faceUpVpCount",
+                            color = Amber200,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                val hasLongestRoad = state.longestRoadOwner == player.id
+                val hasLargestArmy = state.largestArmyOwner == player.id
+                Row(
+                    modifier = if (hasLongestRoad) {
+                        Modifier
+                            .clip(AncientShapes.Micro)
+                            .background(ObsidianMatteDeep)
+                            .border(0.8.dp, BronzeHairlineBright, AncientShapes.Micro)
+                            .padding(horizontal = 3.dp, vertical = 1.dp)
+                    } else {
+                        Modifier
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.ROAD,
+                        tint = if (hasLongestRoad) BronzeGoldTrim else Slate400,
+                        size = 9.5.dp
+                    )
+                    Text(
+                        text = "${player.longestRoadLen}",
+                        color = if (hasLongestRoad) Amber200 else Slate300,
+                        fontSize = 9.sp,
+                        fontWeight = if (hasLongestRoad) FontWeight.Black else FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+                Row(
+                    modifier = if (hasLargestArmy) {
+                        Modifier
+                            .clip(AncientShapes.Micro)
+                            .background(ObsidianMatteDeep)
+                            .border(0.8.dp, BronzeHairlineBright, AncientShapes.Micro)
+                            .padding(horizontal = 3.dp, vertical = 1.dp)
+                    } else {
+                        Modifier
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    val knightStat = if (state.board.expansionMode.hasCitiesAndKnights) {
+                        ExpansionRulesEngine.computePlayerActiveKnightStrength(player.id, state.knights)
+                    } else {
+                        player.knights
+                    }
+                    AncientGlyphIcon(
+                        glyph = if (state.board.expansionMode.hasCitiesAndKnights) AncientGlyph.SHIELD else AncientGlyph.SWORD,
+                        tint = if (hasLargestArmy || (state.board.expansionMode.hasCitiesAndKnights && knightStat > 0)) BronzeGoldTrim else Slate400,
+                        size = 9.5.dp
+                    )
+                    Text(
+                        text = "$knightStat",
+                        color = if (hasLargestArmy) Amber200 else Slate300,
+                        fontSize = 9.sp,
+                        fontWeight = if (hasLargestArmy) FontWeight.Black else FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        if (state.board.expansionMode.hasCitiesAndKnights) {
+            HudPlayerCityTrackBadges(
+                player = player,
+                metropolises = state.metropolises
+            )
+        }
+    }
+}
+
+@Composable
+internal fun BarbarianRaidStrip(
+    state: AppUiState,
+    compact: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val barbStr = ExpansionRulesEngine.computeBarbarianStrength(state.buildings)
+    val knightStr = ExpansionRulesEngine.computeActiveKnightStrength(state.knights)
+    val defended = knightStr >= barbStr
+    val danger = state.barbarianPosition >= 5 && !defended
+
+    if (compact) {
+        Column(
+            modifier = modifier
+                .clip(AncientShapes.Small)
+                .background(if (danger) Rose950.copy(alpha = 0.72f) else ObsidianMattePanel)
+                .border(1.dp, if (danger) Rose400 else BronzeHairlineDim, AncientShapes.Small)
+                .padding(horizontal = 6.dp, vertical = 3.dp)
+                .testTag("barbarian_track_hud"),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.BARBARIAN,
+                        tint = if (danger) Rose400 else BronzeGoldTrim,
+                        size = 11.dp
+                    )
+                    Text(
+                        text = "RAID ${state.barbarianPosition}/7",
+                        color = if (danger) Color(0xFFFECDD3) else Amber200,
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.SHIELD,
+                        tint = if (defended) Emerald400 else Rose400,
+                        size = 10.dp
+                    )
+                    Text(
+                        text = "$knightStr vs $barbStr",
+                        color = if (defended) Emerald400 else Color(0xFFFECDD3),
+                        fontSize = 8.5.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                for (step in 1..7) {
+                    val filled = step <= state.barbarianPosition
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(4.5.dp)
+                            .clip(AncientShapes.Micro)
+                            .background(
+                                when {
+                                    filled && step >= 6 -> Rose400
+                                    filled -> Amber400
+                                    else -> ObsidianMatteDeep
+                                }
+                            )
+                            .border(0.6.dp, BronzeHairlineDim, AncientShapes.Micro)
+                    )
+                }
+            }
+        }
+    } else {
+        Row(
+            modifier = modifier
+                .clip(AncientShapes.Small)
+                .background(if (danger) Rose950.copy(alpha = 0.72f) else ObsidianMattePanel)
+                .border(1.dp, if (danger) Rose400 else BronzeHairlineDim, AncientShapes.Small)
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+                .testTag("barbarian_track_hud"),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+                AncientGlyphIcon(
+                    glyph = AncientGlyph.BARBARIAN,
+                    tint = if (danger) Rose400 else BronzeGoldTrim,
+                    size = 12.dp
+                )
+                Text(
+                    text = "RAID ${state.barbarianPosition}/7",
+                    color = if (danger) Color(0xFFFECDD3) else Amber200,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                    for (step in 1..7) {
+                        val filled = step <= state.barbarianPosition
+                        Box(
+                            modifier = Modifier
+                                .size(width = 9.dp, height = 5.dp)
+                                .clip(AncientShapes.Micro)
+                                .background(
+                                    when {
+                                        filled && step >= 6 -> Rose400
+                                        filled -> Amber400
+                                        else -> ObsidianMatteDeep
+                                    }
+                                )
+                                .border(0.6.dp, BronzeHairlineDim, AncientShapes.Micro)
+                        )
+                    }
+                }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AncientGlyphIcon(
+                    glyph = AncientGlyph.SHIELD,
+                    tint = if (defended) Emerald400 else Rose400,
+                    size = 11.dp
+                )
+                Text(
+                    text = "Knights $knightStr vs Cities $barbStr",
+                    color = if (defended) Emerald400 else Color(0xFFFECDD3),
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun HudSlabButton(
     onClick: () -> Unit,
     tag: String,
     glyph: AncientGlyph? = null,
@@ -1856,7 +2041,7 @@ private fun BottomPlayerDock(
 }
 
 @Composable
-private fun DockActionButton(
+internal fun DockActionButton(
     glyph: AncientGlyph,
     label: String,
     enabled: Boolean,
@@ -1872,7 +2057,9 @@ private fun DockActionButton(
     badgeBgColor: Color = ObsidianMatteDeep,
     badgeTextColor: Color = Slate100,
     badgeBorderColor: Color = BronzeHairline,
-    contentDescriptionOverride: String? = null
+    contentDescriptionOverride: String? = null,
+    height: Dp = 37.dp,
+    compact: Boolean = false
 ) {
     val isActiveBuildToggle = highlighted && bgColor == ObsidianMatteRaised
     val finalBg = if (isActiveBuildToggle) Amber400 else bgColor
@@ -1883,7 +2070,7 @@ private fun DockActionButton(
 
     Box(
         modifier = modifier
-            .height(37.dp)
+            .height(height)
             .alpha(if (enabled) 1f else 0.42f)
     ) {
         Row(
@@ -1908,8 +2095,8 @@ private fun DockActionButton(
                 )
                 .testTag(tag)
                 .padding(
-                    start = if (hasBadge) 3.dp else 4.dp,
-                    end = if (hasBadge) 3.dp else 4.dp,
+                    start = if (hasBadge || compact) 3.dp else 4.dp,
+                    end = if (hasBadge || compact) 3.dp else 4.dp,
                     top = if (hasBadge) 3.dp else 0.dp
                 ),
             horizontalArrangement = Arrangement.Center,
@@ -1918,13 +2105,13 @@ private fun DockActionButton(
             AncientGlyphIcon(
                 glyph = glyph,
                 tint = finalGlyphTint,
-                size = 12.5.dp
+                size = if (compact) 11.5.dp else 12.5.dp
             )
-            Spacer(modifier = Modifier.width(if (hasBadge) 2.5.dp else 3.dp))
+            Spacer(modifier = Modifier.width(if (hasBadge || compact) 2.5.dp else 3.dp))
             Text(
                 text = label,
                 color = finalTextColor,
-                fontSize = 10.sp,
+                fontSize = if (compact) 9.5.sp else 10.sp,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
