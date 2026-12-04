@@ -153,8 +153,9 @@ class LocalSaveStore(private val saveDir: File) {
         return runCatching {
             if (!saveDir.exists()) saveDir.mkdirs()
 
+            val primaryHumanId = state.players.firstOrNull { it.isHuman }?.id ?: 0
             val humanVp = ExpansionRulesEngine.calcTotalVP(
-                pid = 0,
+                pid = primaryHumanId,
                 includeSecret = true,
                 players = state.players,
                 buildings = state.buildings,
@@ -484,6 +485,18 @@ internal object SaveJsonCodec {
             is ActiveModal.TradeMonopoly -> linkedMapOf("type" to "TRADE_MONOPOLY")
             is ActiveModal.ResourceMonopoly -> linkedMapOf("type" to "RESOURCE_MONOPOLY")
             is ActiveModal.AlchemistDice -> linkedMapOf("type" to "ALCHEMIST_DICE")
+            is ActiveModal.SpyPicker -> linkedMapOf(
+                "type" to "SPY_PICKER",
+                "targetPlayerIds" to modal.targetPlayerIds
+            )
+            is ActiveModal.MasterMerchantPicker -> linkedMapOf(
+                "type" to "MASTER_MERCHANT_PICKER",
+                "targetPlayerIds" to modal.targetPlayerIds
+            )
+            is ActiveModal.CommercialHarborPicker -> linkedMapOf(
+                "type" to "COMMERCIAL_HARBOR_PICKER",
+                "targetPlayerIds" to modal.targetPlayerIds
+            )
             is ActiveModal.HumanTradeResponse -> linkedMapOf(
                 "type" to "HUMAN_TRADE_RESPONSE",
                 "responderId" to modal.responderId
@@ -782,6 +795,21 @@ internal object SaveJsonCodec {
             "TRADE_MONOPOLY" -> ActiveModal.TradeMonopoly
             "RESOURCE_MONOPOLY" -> ActiveModal.ResourceMonopoly
             "ALCHEMIST_DICE" -> ActiveModal.AlchemistDice
+            "SPY_PICKER" -> {
+                val targets = (pendingModalObj["targetPlayerIds"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() }
+                    ?: emptyList()
+                if (targets.isNotEmpty()) ActiveModal.SpyPicker(targets) else null
+            }
+            "MASTER_MERCHANT_PICKER" -> {
+                val targets = (pendingModalObj["targetPlayerIds"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() }
+                    ?: emptyList()
+                if (targets.isNotEmpty()) ActiveModal.MasterMerchantPicker(targets) else null
+            }
+            "COMMERCIAL_HARBOR_PICKER" -> {
+                val targets = (pendingModalObj["targetPlayerIds"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() }
+                    ?: emptyList()
+                if (targets.isNotEmpty()) ActiveModal.CommercialHarborPicker(targets) else null
+            }
             "FISH_STEAL_PICKER" -> {
                 val targets = (pendingModalObj["targets"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() }
                     ?: emptyList()

@@ -42,6 +42,9 @@ object SoundSynthesizer {
     @Volatile
     private var appBackgrounded: Boolean = false
 
+    @Volatile
+    private var audioHardwareUnavailable: Boolean = false
+
     private val stopRequested = AtomicBoolean(false)
 
     var soundEnabled: Boolean
@@ -259,7 +262,7 @@ object SoundSynthesizer {
         cooldownMs: Long = 55L,
         hushed: Boolean = false
     ) {
-        if (!_soundEnabled || appBackgrounded || buffer.isEmpty()) return
+        if (!_soundEnabled || appBackgrounded || audioHardwareUnavailable || buffer.isEmpty()) return
         if (!shouldAllowTrigger(cueId, cooldownMs)) return
         stopRequested.set(false)
         ensureMixerStarted()
@@ -271,6 +274,7 @@ object SoundSynthesizer {
     }
 
     private fun ensureMixerStarted() {
+        if (audioHardwareUnavailable) return
         if (!mixerStarted.compareAndSet(false, true)) return
         val thread = Thread({ runOnDemandMixerLoop() }, "CatanAcousticMixer").apply {
             isDaemon = true
@@ -282,38 +286,49 @@ object SoundSynthesizer {
     private fun runOnDemandMixerLoop() {
         var track: AudioTrack? = null
         try {
-            val minBufBytes = AudioTrack.getMinBufferSize(
-                SAMPLE_RATE,
-                AudioFormat.CHANNEL_OUT_MONO,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-            if (minBufBytes <= 0) return
+            val built = try {
+                val minBufBytes = AudioTrack.getMinBufferSize(
+                    SAMPLE_RATE,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBufBytes <= 0) {
+                    audioHardwareUnavailable = true
+                    return
+                }
 
-            val targetBufBytes = maxOf(minBufBytes, MIX_FRAME_SAMPLES * 2 * 3)
-            val built = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_GAME)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(targetBufBytes)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
+                val targetBufBytes = maxOf(minBufBytes, MIX_FRAME_SAMPLES * 2 * 3)
+                AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_GAME)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(targetBufBytes)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build()
+            } catch (_: UnsatisfiedLinkError) {
+                audioHardwareUnavailable = true
+                return
+            } catch (_: RuntimeException) {
+                audioHardwareUnavailable = true
+                return
+            }
             track = built
 
             val activeVoices = ArrayList<ActiveVoice>(MAX_ACTIVE_VOICES)
             val mixFrame = ShortArray(MIX_FRAME_SAMPLES)
             val silentFrame = ShortArray(MIX_FRAME_SAMPLES)
 
-            while (!Thread.currentThread().isInterrupted) {
+            outerLoop@ while (!Thread.currentThread().isInterrupted) {
                 // True blocking wait at 0% CPU until an actual sound cue arrives
                 val firstVoice = pendingVoices.take()
                 if (!_soundEnabled || appBackgrounded || stopRequested.get()) {
@@ -340,7 +355,8 @@ object SoundSynthesizer {
 
                     if (activeVoices.isEmpty()) {
                         if (silentTailLeft <= 0) break
-                        built.write(silentFrame, 0, MIX_FRAME_SAMPLES)
+                        val tailWritten = built.write(silentFrame, 0, MIX_FRAME_SAMPLES)
+                        if (tailWritten < 0) break@outerLoop
                         silentTailLeft--
                         continue
                     }
@@ -378,7 +394,7 @@ object SoundSynthesizer {
                     }
 
                     val written = built.write(mixFrame, 0, MIX_FRAME_SAMPLES)
-                    if (written < 0) break
+                    if (written < 0) break@outerLoop
                 }
 
                 // Immediately stop & flush AudioTrack so AudioFlinger releases audio hardware/DSP right away
@@ -388,6 +404,10 @@ object SoundSynthesizer {
                 } catch (_: Throwable) {
                 }
             }
+        } catch (_: UnsatisfiedLinkError) {
+            audioHardwareUnavailable = true
+        } catch (_: RuntimeException) {
+            audioHardwareUnavailable = true
         } catch (_: Throwable) {
             // Safe no-op in headless JVM / Robolectric unit test environments
         } finally {

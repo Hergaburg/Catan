@@ -110,6 +110,16 @@ object AiStrategyEngine {
         v.hexes.forEach { hid ->
             val h = board.hexes[hid]
             if (h.isFog) return@forEach
+            if (h.terrain == TerrainType.LAKE) {
+                // Lake produces fish on 2, 3, 11, 12 (6 total pips, Robber-proof)
+                score += when (difficulty) {
+                    AiDifficulty.EASY -> 6 * 2.1f + 1.5f
+                    AiDifficulty.MEDIUM -> 6 * 3.1f + 2.5f
+                    AiDifficulty.HARD -> 6 * 3.4f + 3.2f
+                    AiDifficulty.MASTER -> 6 * 3.7f + 3.8f
+                }
+                return@forEach
+            }
             val num = h.number ?: return@forEach
             val pips = PIPS[num] ?: 0
 
@@ -215,12 +225,20 @@ object AiStrategyEngine {
         val port = v.port
         if (port != null) {
             val harborScale = if (difficulty >= AiDifficulty.HARD) archetype.harborBias else 1.0f
+            val hmEnabled = board.tradersConfig.enableHarbormaster
             score += when (difficulty) {
-                AiDifficulty.EASY -> 1.0f
-                AiDifficulty.MEDIUM -> if (port == HarborType.ANY) 3.2f else 2.6f
+                AiDifficulty.EASY -> 1.0f + if (hmEnabled) 1.5f else 0f
+                AiDifficulty.MEDIUM -> if (port == HarborType.ANY) {
+                    if (hmEnabled) 5.8f else 3.2f
+                } else {
+                    if (hmEnabled) 5.0f else 2.6f
+                }
                 AiDifficulty.HARD, AiDifficulty.MASTER -> {
+                    val hmBonus = if (hmEnabled) {
+                        (if (difficulty == AiDifficulty.MASTER) 3.4f else 2.8f) * harborScale
+                    } else 0f
                     if (port == HarborType.ANY) {
-                        (if (difficulty == AiDifficulty.MASTER) 5.4f else 4.2f) * harborScale
+                        (if (difficulty == AiDifficulty.MASTER) 5.4f else 4.2f) * harborScale + hmBonus
                     } else {
                         val portRes = port.resource
                         val ownedMatchPips = if (portRes != null) (ownedProfile?.resourcePips?.get(portRes) ?: 0) else 0
@@ -229,11 +247,27 @@ object AiStrategyEngine {
                         if (totalMatchPips > 0) {
                             val base = if (difficulty == AiDifficulty.MASTER) 4.2f else 3.2f
                             val pipFactor = if (difficulty == AiDifficulty.MASTER) 1.25f else 1.0f
-                            (base + totalMatchPips * pipFactor) * harborScale
+                            (base + totalMatchPips * pipFactor) * harborScale + hmBonus
                         } else {
-                            1.8f
+                            1.8f + hmBonus
                         }
                     }
+                }
+            }
+        }
+
+        // Coastal Fishing Grounds yield discrete Fish tokens on their printed numbers (4, 5, 6, 8, 9, 10)
+        board.fishingGrounds.forEach { fg ->
+            if (fg.v1 == vid || fg.v2 == vid) {
+                val fgPips = PIPS[fg.number] ?: 0
+                score += when (difficulty) {
+                    AiDifficulty.EASY -> fgPips * 1.8f + 1.0f
+                    AiDifficulty.MEDIUM -> fgPips * 2.5f + 1.8f
+                    AiDifficulty.HARD -> fgPips * 2.9f + 2.4f
+                    AiDifficulty.MASTER -> fgPips * 3.2f + 2.8f
+                }
+                if (difficulty >= AiDifficulty.HARD && localNumbers.add(fg.number) && fg.number !in ownedNumbers) {
+                    score += if (difficulty == AiDifficulty.MASTER) 1.8f else 1.0f
                 }
             }
         }
@@ -468,9 +502,10 @@ object AiStrategyEngine {
         largestArmyOwner: Int?,
         rng: Random = Random.Default,
         metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
-        merchant: MerchantPiece? = null
+        merchant: MerchantPiece? = null,
+        harbormasterOwner: Int? = null
     ): Int {
-        if (difficulty == AiDifficulty.MEDIUM && metropolises.isEmpty() && merchant == null) {
+        if (difficulty == AiDifficulty.MEDIUM && metropolises.isEmpty() && merchant == null && harbormasterOwner == null) {
             return CatanRulesEngine.chooseAIRobberHex(
                 aiId = aiId,
                 robberHex = robberHex,
@@ -483,7 +518,7 @@ object AiStrategyEngine {
             )
         }
 
-        // Unified visible VP across Base, Seafarers Foreign Islands, and Cities & Knights Metropolises/Merchant
+        // Unified visible VP across Base, Seafarers Foreign Islands, Cities & Knights, and Harbormaster
         val opponentVps = players
             .filter { it.id != aiId }
             .associate { p ->
@@ -495,7 +530,8 @@ object AiStrategyEngine {
                     longestRoadOwner = longestRoadOwner,
                     largestArmyOwner = largestArmyOwner,
                     metropolises = metropolises,
-                    merchant = merchant
+                    merchant = merchant,
+                    harbormasterOwner = harbormasterOwner
                 )
             }
         val topOpponentVp = opponentVps.values.maxOrNull() ?: 0
@@ -595,7 +631,8 @@ object AiStrategyEngine {
         largestArmyOwner: Int?,
         rng: Random = Random.Default,
         metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
-        merchant: MerchantPiece? = null
+        merchant: MerchantPiece? = null,
+        harbormasterOwner: Int? = null
     ): Int {
         if (targets.size <= 1) return targets.first()
         if (difficulty == AiDifficulty.EASY) {
@@ -610,7 +647,8 @@ object AiStrategyEngine {
                 longestRoadOwner = longestRoadOwner,
                 largestArmyOwner = largestArmyOwner,
                 metropolises = metropolises,
-                merchant = merchant
+                merchant = merchant,
+                harbormasterOwner = harbormasterOwner
             )
             val p = players[pid]
             val commBonus = if (p.totalCommodities > 0) 8 else 0
@@ -638,7 +676,8 @@ object AiStrategyEngine {
         ships: Map<Int, ShipPiece> = emptyMap(),
         knights: Map<Int, KnightPiece> = emptyMap(),
         barbarianPosition: Int = 0,
-        metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap()
+        metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
+        damagedRoads: Set<Int> = emptySet()
     ): Map<ResourceType, Int> {
         val drop = player.totalCards / 2
         if (drop <= 0) return emptyMap()
@@ -685,9 +724,10 @@ object AiStrategyEngine {
             knights = knights,
             metropolises = metropolises,
             barbarianPosition = barbarianPosition,
-            devDeckNotEmpty = devDeckNotEmpty
+            devDeckNotEmpty = devDeckNotEmpty,
+            damagedRoads = damagedRoads
         )
-        val targetCost = goal?.cost ?: findBestBuildGoal(player, board, buildings, roads, devDeckNotEmpty)
+        val targetCost = goal?.cost ?: findBestBuildGoal(player, board, buildings, roads, devDeckNotEmpty, damagedRoads)
         val reserve = targetCost?.mapValues { (res, need) ->
             minOf(need, hand[res] ?: 0)
         } ?: emptyMap()
@@ -739,7 +779,8 @@ object AiStrategyEngine {
         largestArmyOwner: Int?,
         rng: Random = Random.Default,
         metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
-        merchant: MerchantPiece? = null
+        merchant: MerchantPiece? = null,
+        harbormasterOwner: Int? = null
     ): Boolean {
         val ai = players[aiId]
         val blockedHex = board.hexes.getOrNull(robberHex)
@@ -759,7 +800,7 @@ object AiStrategyEngine {
                     .filter { it.id != aiId }
                     .any { other ->
                         ExpansionRulesEngine.calcTotalVP(
-                            other.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+                            other.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
                         ) >= vpTarget - 2
                     }
                 blockedMine || wouldClaimArmy || defendsArmy || ai.knights >= 2 || leaderNearWin
@@ -775,7 +816,8 @@ object AiStrategyEngine {
         roads: Map<Int, Int>,
         devDeckNotEmpty: Boolean,
         ships: Map<Int, ShipPiece> = emptyMap(),
-        knights: Map<Int, KnightPiece> = emptyMap()
+        knights: Map<Int, KnightPiece> = emptyMap(),
+        damagedRoads: Set<Int> = emptySet()
     ): Pair<ResourceType, ResourceType> {
         if (difficulty == AiDifficulty.EASY || difficulty == AiDifficulty.MEDIUM) {
             return ResourceType.GRAIN to ResourceType.ORE
@@ -798,7 +840,7 @@ object AiStrategyEngine {
             }
             if (devDeckNotEmpty && !board.expansionMode.hasCitiesAndKnights) add(BUILD_COST_DEV)
             if (board.expansionMode.hasSeafarers && ai.shipsLeft > 0) add(BUILD_COST_SHIP)
-            if (ai.roadsLeft > 0 && CatanRulesEngine.getValidRoadEdges(ai.id, null, board, buildings, roads, ships, knights).isNotEmpty()) {
+            if (ai.roadsLeft > 0 && CatanRulesEngine.getValidRoadEdges(ai.id, null, board, buildings, roads, ships, knights, damagedRoads).isNotEmpty()) {
                 add(BUILD_COST_ROAD)
             }
         }
@@ -845,7 +887,8 @@ object AiStrategyEngine {
         buildings: Map<Int, Building>,
         roads: Map<Int, Int>,
         devDeckNotEmpty: Boolean,
-        rng: Random = Random.Default
+        rng: Random = Random.Default,
+        damagedRoads: Set<Int> = emptySet()
     ): ResourceType? {
         val counts = ResourceType.entries.associateWith { r ->
             players.filter { it.id != aiId }.sumOf { it.res[r] ?: 0 }
@@ -864,7 +907,7 @@ object AiStrategyEngine {
 
         val ai = players[aiId]
         val profile = AiTacticalContext.computeProductionProfile(aiId, board, buildings)
-        val goalCost = findBestBuildGoal(ai, board, buildings, roads, devDeckNotEmpty)
+        val goalCost = findBestBuildGoal(ai, board, buildings, roads, devDeckNotEmpty, damagedRoads)
         val bestEntry = nonZero.maxByOrNull { (res, stolenCount) ->
             val missingForGoal = ((goalCost?.get(res) ?: 0) - (ai.res[res] ?: 0)).coerceAtLeast(0)
             val synergyBonus = if (missingForGoal > 0) minOf(stolenCount, missingForGoal) * 2.5f else 0f
@@ -971,7 +1014,8 @@ object AiStrategyEngine {
         board: GameBoard,
         buildings: Map<Int, Building>,
         roads: Map<Int, Int>,
-        devDeckNotEmpty: Boolean
+        devDeckNotEmpty: Boolean,
+        damagedRoads: Set<Int> = emptySet()
     ): Map<ResourceType, Int>? {
         val candidates = buildList {
             if (ai.citiesLeft > 0 && CatanRulesEngine.getValidCityVertices(ai.id, buildings).isNotEmpty()) {
@@ -983,7 +1027,7 @@ object AiStrategyEngine {
                 add(BUILD_COST_SETTLEMENT)
             }
             if (devDeckNotEmpty) add(BUILD_COST_DEV)
-            if (ai.roadsLeft > 0 && CatanRulesEngine.getValidRoadEdges(ai.id, null, board, buildings, roads).isNotEmpty()) {
+            if (ai.roadsLeft > 0 && CatanRulesEngine.getValidRoadEdges(ai.id, null, board, buildings, roads, damagedRoads = damagedRoads).isNotEmpty()) {
                 add(BUILD_COST_ROAD)
             }
         }

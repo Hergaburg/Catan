@@ -8,6 +8,7 @@ import android.os.Build
 import com.example.model.DiscoveredLanGame
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
@@ -23,7 +24,14 @@ class LanNsdDiscovery(
         appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
     private val wifiManager: WifiManager? =
         appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-    private val resolveExecutor = Executors.newSingleThreadExecutor()
+    private var resolveExecutor: ExecutorService? = null
+
+    @Synchronized
+    private fun getOrCreateResolveExecutor(): ExecutorService {
+        val existing = resolveExecutor
+        if (existing != null && !existing.isShutdown) return existing
+        return Executors.newSingleThreadExecutor().also { resolveExecutor = it }
+    }
 
     private var multicastLock: WifiManager.MulticastLock? = null
     private var registrationListener: NsdManager.RegistrationListener? = null
@@ -138,9 +146,12 @@ class LanNsdDiscovery(
         releaseMulticastLockIfIdle()
     }
 
+    @Synchronized
     fun releaseAll() {
         unregisterHostService()
         stopDiscovery()
+        runCatching { resolveExecutor?.shutdownNow() }
+        resolveExecutor = null
     }
 
     private fun resolveServiceCompat(mgr: NsdManager, serviceInfo: NsdServiceInfo) {
@@ -163,7 +174,8 @@ class LanNsdDiscovery(
                 override fun onServiceInfoCallbackUnregistered() = Unit
             }
             synchronized(this) { activeInfoCallbacks.add(cb) }
-            runCatching { mgr.registerServiceInfoCallback(serviceInfo, resolveExecutor, cb) }
+            val exec = getOrCreateResolveExecutor()
+            runCatching { mgr.registerServiceInfoCallback(serviceInfo, exec, cb) }
         } else {
             @Suppress("DEPRECATION")
             runCatching {

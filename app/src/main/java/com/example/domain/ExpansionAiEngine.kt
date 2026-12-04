@@ -426,7 +426,8 @@ object ExpansionAiEngine {
         largestArmyOwner: Int?,
         rng: Random = Random.Default,
         metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
-        merchant: MerchantPiece? = null
+        merchant: MerchantPiece? = null,
+        harbormasterOwner: Int? = null
     ): Pair<Boolean, Int> {
         val robberTarget = AiStrategyEngine.chooseRobberHex(
             aiId = aiId,
@@ -440,14 +441,15 @@ object ExpansionAiEngine {
             largestArmyOwner = largestArmyOwner,
             rng = rng,
             metropolises = metropolises,
-            merchant = merchant
+            merchant = merchant,
+            harbormasterOwner = harbormasterOwner
         )
 
         if (!board.expansionMode.hasSeafarers) return false to robberTarget
 
         val oppVps = players.filter { it.id != aiId }.associate { p ->
             p.id to ExpansionRulesEngine.calcTotalVP(
-                p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+                p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
             )
         }
         val topOppVp = oppVps.values.maxOrNull() ?: 0
@@ -585,13 +587,14 @@ object ExpansionAiEngine {
         largestArmyOwner: Int?,
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
         merchant: MerchantPiece?,
-        ships: Map<Int, ShipPiece> = emptyMap()
+        ships: Map<Int, ShipPiece> = emptyMap(),
+        harbormasterOwner: Int? = null
     ): Pair<Int, Int>? {
         if (!board.expansionMode.hasCitiesAndKnights || difficulty < AiDifficulty.HARD) return null
 
         val oppVps = players.filter { it.id != aiId }.associate { p ->
             p.id to ExpansionRulesEngine.calcTotalVP(
-                p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+                p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
             )
         }
         val topOppVp = oppVps.values.maxOrNull() ?: 0
@@ -709,7 +712,8 @@ object ExpansionAiEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
-        merchant: MerchantPiece?
+        merchant: MerchantPiece?,
+        harbormasterOwner: Int? = null
     ): Pair<Int, Int>? {
         if (difficulty == AiDifficulty.EASY) return null
         val ai = players.getOrNull(aiId) ?: return null
@@ -718,7 +722,7 @@ object ExpansionAiEngine {
 
         val oppVps = players.filter { it.id != aiId }.associate { p ->
             p.id to ExpansionRulesEngine.calcTotalVP(
-                p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+                p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
             )
         }
         val topOppVp = oppVps.values.maxOrNull() ?: 0
@@ -879,17 +883,19 @@ object ExpansionAiEngine {
         merchant: MerchantPiece?,
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
-        robberHex: Int = board.desertHexId
+        robberHex: Int = board.desertHexId,
+        harbormasterOwner: Int? = null,
+        damagedRoads: Set<Int> = emptySet()
     ): ProgressCardType? {
         val playable = ai.progressCards.filter { !it.isVictoryPoint && it != ProgressCardType.ALCHEMIST }
         if (playable.isEmpty()) return null
 
         val myVp = ExpansionRulesEngine.calcTotalVP(
-            ai.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+            ai.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
         )
         val oppVps = players.filter { it.id != ai.id }.associate { p ->
             p.id to ExpansionRulesEngine.calcTotalVP(
-                p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+                p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
             )
         }
         val topOppVp = oppVps.values.maxOrNull() ?: 0
@@ -912,7 +918,9 @@ object ExpansionAiEngine {
                 metropolises = metropolises,
                 merchant = merchant,
                 longestRoadOwner = longestRoadOwner,
-                robberHex = robberHex
+                robberHex = robberHex,
+                harbormasterOwner = harbormasterOwner,
+                damagedRoads = damagedRoads
             )
             if (sc > 0f) card to sc else null
         }.sortedByDescending { it.second }
@@ -937,7 +945,9 @@ object ExpansionAiEngine {
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
         merchant: MerchantPiece?,
         longestRoadOwner: Int?,
-        robberHex: Int
+        robberHex: Int,
+        harbormasterOwner: Int?,
+        damagedRoads: Set<Int>
     ): Float = when (card) {
         ProgressCardType.IRRIGATION -> {
             val fields = board.hexes.count { h ->
@@ -1022,7 +1032,7 @@ object ExpansionAiEngine {
             if (promotableCount > 0) 50f + minOf(2, promotableCount) * 18f else 0f
         }
         ProgressCardType.ROAD_BUILDING -> {
-            val hasRoad = ai.roadsLeft > 0 && CatanRulesEngine.getValidRoadEdges(ai.id, null, board, buildings, roads, ships, knights).isNotEmpty()
+            val hasRoad = ai.roadsLeft > 0 && CatanRulesEngine.getValidRoadEdges(ai.id, null, board, buildings, roads, ships, knights, damagedRoads).isNotEmpty()
             val hasShip = board.expansionMode.hasSeafarers && ai.shipsLeft > 0 &&
                 ExpansionRulesEngine.getValidShipEdges(ai.id, null, board, buildings, roads, ships, knights).isNotEmpty()
             if (hasRoad || hasShip) 66f else 0f
@@ -1045,7 +1055,7 @@ object ExpansionAiEngine {
             if (robberHex < 0) return 0f
             val targetHex = AiStrategyEngine.chooseRobberHex(
                 ai.id, robberHex, 13, difficulty, board, buildings, players, longestRoadOwner, null,
-                metropolises = metropolises, merchant = merchant
+                metropolises = metropolises, merchant = merchant, harbormasterOwner = harbormasterOwner
             )
             val victims = CatanRulesEngine.getStealTargets(targetHex, ai.id, board, buildings, players).size
             36f + victims * 18f
@@ -1085,7 +1095,8 @@ object ExpansionAiEngine {
         largestArmyOwner: Int?,
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
         merchant: MerchantPiece?,
-        knights: Map<Int, KnightPiece> = emptyMap()
+        knights: Map<Int, KnightPiece> = emptyMap(),
+        harbormasterOwner: Int? = null
     ): Int? {
         val oppRemovable = ExpansionRulesEngine.getRemovableDiplomatRoads(board, buildings, roads)
             .filter { eid -> roads[eid] != aiId }
@@ -1094,7 +1105,7 @@ object ExpansionAiEngine {
         return oppRemovable.maxByOrNull { eid ->
             val owner = roads[eid]!!
             val ownerVp = ExpansionRulesEngine.calcTotalVP(
-                owner, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+                owner, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
             )
             val curLen = CatanRulesEngine.computeLongestRoad(owner, board, buildings, roads, knights)
             val newLen = CatanRulesEngine.computeLongestRoad(owner, board, buildings, roads - eid, knights)
@@ -1131,13 +1142,14 @@ object ExpansionAiEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
-        merchant: MerchantPiece?
+        merchant: MerchantPiece?,
+        harbormasterOwner: Int? = null
     ): Int? {
         return players
             .filter { it.id != aiId && it.progressCards.any { c -> !c.isVictoryPoint } }
             .maxByOrNull { p ->
                 val vp = ExpansionRulesEngine.calcTotalVP(
-                    p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+                    p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
                 )
                 vp * 20 + p.progressCards.count { !it.isVictoryPoint } * 5
             }?.id
@@ -1150,21 +1162,22 @@ object ExpansionAiEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
-        merchant: MerchantPiece?
+        merchant: MerchantPiece?,
+        harbormasterOwner: Int? = null
     ): Int? {
         val myVp = ExpansionRulesEngine.calcTotalVP(
-            aiId, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+            aiId, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
         )
         return players
             .filter { p ->
                 p.id != aiId && p.totalCards >= 2 &&
                     ExpansionRulesEngine.calcTotalVP(
-                        p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+                        p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
                     ) > myVp
             }
             .maxByOrNull { p ->
                 val vp = ExpansionRulesEngine.calcTotalVP(
-                    p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+                    p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
                 )
                 vp * 25 + p.totalCards * 3 + p.totalCommodities * 5
             }?.id
@@ -1182,7 +1195,8 @@ object ExpansionAiEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
-        merchant: MerchantPiece?
+        merchant: MerchantPiece?,
+        harbormasterOwner: Int? = null
     ): Triple<Int, ResourceType, CommodityType>? {
         val profile = AiTacticalContext.computeProductionProfile(ai.id, board, buildings)
         val giveRes = ResourceType.entries
@@ -1197,7 +1211,7 @@ object ExpansionAiEngine {
             .filter { it.id != ai.id && it.totalCommodities > 0 }
             .flatMap { opp ->
                 val oppVp = ExpansionRulesEngine.calcTotalVP(
-                    opp.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+                    opp.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
                 )
                 CommodityType.entries
                     .filter { (opp.commodities[it] ?: 0) > 0 }
@@ -1316,17 +1330,19 @@ object ExpansionAiEngine {
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
         merchant: MerchantPiece?,
         longestRoadOwner: Int? = null,
-        largestArmyOwner: Int? = null
+        largestArmyOwner: Int? = null,
+        harbormasterOwner: Int? = null,
+        damagedRoads: Set<Int> = emptySet()
     ): Int {
         val ordinaryIndices = ai.progressCards.indices.filter { !ai.progressCards[it].isVictoryPoint }
         if (ordinaryIndices.isEmpty()) return -1
 
         val myVp = ExpansionRulesEngine.calcTotalVP(
-            ai.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+            ai.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
         )
         val oppVps = players.filter { it.id != ai.id }.associate { p ->
             p.id to ExpansionRulesEngine.calcTotalVP(
-                p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant
+                p.id, false, players, buildings, longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner
             )
         }
         val isStrictlyAhead = oppVps.values.all { it < myVp }
@@ -1371,7 +1387,7 @@ object ExpansionAiEngine {
                     if (merchant?.ownerId == ai.id) base -= 32
                 }
                 ProgressCardType.ROAD_BUILDING -> {
-                    val hasRoad = ai.roadsLeft > 0 && CatanRulesEngine.getValidRoadEdges(ai.id, null, board, buildings, roads, ships, knights).isNotEmpty()
+                    val hasRoad = ai.roadsLeft > 0 && CatanRulesEngine.getValidRoadEdges(ai.id, null, board, buildings, roads, ships, knights, damagedRoads).isNotEmpty()
                     val hasShip = board.expansionMode.hasSeafarers && ai.shipsLeft > 0
                     if (!hasRoad && !hasShip) base -= 55
                 }

@@ -552,10 +552,16 @@ class GameViewModel : ViewModel() {
         goldPickDeferred = null
         pillageDeferred?.cancel()
         pillageDeferred = null
+        barbarianDeckPickDeferred?.cancel()
+        barbarianDeckPickDeferred = null
         progressDiscardDeferred?.cancel()
         progressDiscardDeferred = null
         opponentCardAlertDeferred?.cancel()
         opponentCardAlertDeferred = null
+        multiHumanWaitDeferred?.cancel()
+        multiHumanWaitDeferred = null
+        earthquakeDeferred?.cancel()
+        earthquakeDeferred = null
         undoStack.clear()
 
         val activePlayerIsHuman = payload.players.getOrNull(payload.currentPlayer)?.isHuman == true
@@ -568,8 +574,10 @@ class GameViewModel : ViewModel() {
                     UiMode.IDLE
                 }
             }
+            payload.pendingEarthquakePlayers.isNotEmpty() -> UiMode.EARTHQUAKE_DAMAGE_ROAD
             !activePlayerIsHuman -> UiMode.IDLE
             payload.freeRoadsLeft > 0 -> UiMode.FREE_ROAD
+            payload.freeShipsFishLeft > 0 -> UiMode.FREE_SHIP_FISH
             payload.uiMode == UiMode.MOVE_ROBBER -> UiMode.MOVE_ROBBER
             payload.uiMode == UiMode.MOVE_ROBBER_OR_PIRATE -> UiMode.MOVE_ROBBER_OR_PIRATE
             else -> UiMode.IDLE
@@ -702,7 +710,8 @@ class GameViewModel : ViewModel() {
             payload.pendingModal is ActiveModal.BarbarianRewardDeckPicker ||
             payload.pendingModal is ActiveModal.ProgressCardOverflow ||
             payload.pendingBarbarianDeckPicks.isNotEmpty() ||
-            payload.pendingProgressCardDiscards.isNotEmpty()
+            payload.pendingProgressCardDiscards.isNotEmpty() ||
+            payload.pendingEarthquakePlayers.isNotEmpty()
         if (payload.phase != GamePhase.GAMEOVER &&
             activePlayer != null &&
             !activePlayer.isHuman &&
@@ -1210,6 +1219,9 @@ class GameViewModel : ViewModel() {
         opponentCardAlertDeferred?.cancel()
         opponentCardAlertDeferred = null
         multiHumanWaitDeferred?.cancel()
+        multiHumanWaitDeferred = null
+        earthquakeDeferred?.cancel()
+        earthquakeDeferred = null
         undoStack.clear()
         val s = _state.value
         val freshPreview = BoardGenerator.generateBoard(
@@ -1255,6 +1267,10 @@ class GameViewModel : ViewModel() {
                 pendingBarbarianDeckPicks = emptyMap(),
                 pendingProgressCardDiscards = emptyMap(),
                 activeHumanTradeOffer = null,
+                activeEventOverlay = null,
+                pendingEarthquakePlayers = emptyList(),
+                epidemicActiveThisRoll = false,
+                freeShipsFishLeft = 0,
                 playMode = when (it.playMode) {
                     PlayMode.LAN_CLIENT -> PlayMode.LAN_HOST
                     else -> it.playMode
@@ -2726,7 +2742,16 @@ class GameViewModel : ViewModel() {
             if (remaining.isEmpty()) {
                 val def = earthquakeDeferred
                 earthquakeDeferred = null
-                def?.complete(Unit)
+                if (def != null) {
+                    def.complete(Unit)
+                } else {
+                    val curr = _state.value
+                    if (curr.phase != GamePhase.GAMEOVER &&
+                        curr.players.getOrNull(curr.currentPlayer)?.isHuman != true
+                    ) {
+                        runAITurn()
+                    }
+                }
             } else {
                 val nextPid = remaining.first()
                 if (_state.value.playMode == PlayMode.PASS_AND_PLAY) {
@@ -3437,8 +3462,8 @@ class GameViewModel : ViewModel() {
                     msg
                 } else {
                     val winners = orderedPids.filter { (scores[it] ?: 0) == maxScore }
-                    val summaryParts = mutableListOf<String>()
-                    for (winnerId in winners) {
+                    if (winners.size == 1) {
+                        val winnerId = winners.first()
                         val stNow = _state.value
                         val victim = stNow.players
                             .filter { it.id != winnerId && it.totalCards > 0 }
@@ -3457,13 +3482,14 @@ class GameViewModel : ViewModel() {
                             }
                         if (victim != null) {
                             performSteal(thiefId = winnerId, victimId = victim.id)
-                            summaryParts.add("${stNow.players[winnerId].name} took 1 card from ${victim.name}")
+                            "${stNow.players[winnerId].name} took 1 card from ${victim.name}"
+                        } else {
+                            "Conflict: No rivals held cards to take."
                         }
-                    }
-                    if (summaryParts.isEmpty()) {
-                        "Conflict: No rivals held cards to take."
                     } else {
-                        summaryParts.joinToString("; ")
+                        val msg = "Conflict: Tied for most Knights — no card stolen."
+                        addLog(msg, AncientGlyph.SWORD)
+                        msg
                     }
                 }
             }
@@ -3936,7 +3962,9 @@ class GameViewModel : ViewModel() {
                 metropolises = stNow.metropolises,
                 merchant = stNow.merchant,
                 longestRoadOwner = stNow.longestRoadOwner,
-                largestArmyOwner = stNow.largestArmyOwner
+                largestArmyOwner = stNow.largestArmyOwner,
+                harbormasterOwner = stNow.harbormasterOwner,
+                damagedRoads = stNow.damagedRoads
             )
             if (dropIdx !in ai.progressCards.indices) return
             val returned = ai.progressCards[dropIdx]
@@ -4532,6 +4560,7 @@ class GameViewModel : ViewModel() {
                 epidemicActive = isEpidemic
             )
             fishDrawnByPlayer = fishResult.drawnTokensByPlayer
+            playersWhoProduced.addAll(fishDrawnByPlayer.keys)
             if (fishDrawnByPlayer.isNotEmpty() || fishResult.newlyDrawnBootHolderId != null) {
                 _state.update { st ->
                     st.copy(
@@ -4924,7 +4953,8 @@ class GameViewModel : ViewModel() {
                     ships = snap.ships,
                     knights = snap.knights,
                     barbarianPosition = snap.barbarianPosition,
-                    metropolises = snap.metropolises
+                    metropolises = snap.metropolises,
+                    damagedRoads = snap.damagedRoads
                 )
                 var newRes = CatanRulesEngine.spendResources(p.res, discardRes)
                 var leftToDrop = (mustDrop - discardRes.values.sum()).coerceAtLeast(0)
@@ -5027,7 +5057,8 @@ class GameViewModel : ViewModel() {
                 longestRoadOwner = sNow.longestRoadOwner,
                 largestArmyOwner = sNow.largestArmyOwner,
                 metropolises = sNow.metropolises,
-                merchant = sNow.merchant
+                merchant = sNow.merchant,
+                harbormasterOwner = sNow.harbormasterOwner
             )
             if (movePirate) {
                 executePirateArrival(rollerId, targetHex)
@@ -5201,7 +5232,8 @@ class GameViewModel : ViewModel() {
                 longestRoadOwner = s.longestRoadOwner,
                 largestArmyOwner = s.largestArmyOwner,
                 metropolises = s.metropolises,
-                merchant = s.merchant
+                merchant = s.merchant,
+                harbormasterOwner = s.harbormasterOwner
             )
         }
         performSteal(thiefId, victimId)
@@ -5257,7 +5289,8 @@ class GameViewModel : ViewModel() {
                 longestRoadOwner = s.longestRoadOwner,
                 largestArmyOwner = s.largestArmyOwner,
                 metropolises = s.metropolises,
-                merchant = s.merchant
+                merchant = s.merchant,
+                harbormasterOwner = s.harbormasterOwner
             )
         }
 
@@ -5489,7 +5522,9 @@ class GameViewModel : ViewModel() {
             devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty(),
             playerGivesComm = giveCommMap,
             playerRequestsComm = getCommMap,
-            proposerId = pid
+            proposerId = pid,
+            harbormasterOwner = s.harbormasterOwner,
+            damagedRoads = s.damagedRoads
         )
         _state.update {
             it.copy(
@@ -5701,7 +5736,9 @@ class GameViewModel : ViewModel() {
             devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty(),
             playerGivesComm = activeGivesComm,
             playerRequestsComm = activeGetsComm,
-            proposerId = pid
+            proposerId = pid,
+            harbormasterOwner = s.harbormasterOwner,
+            damagedRoads = s.damagedRoads
         )
 
         if (proposal.decision == RivalTradeDecision.ACCEPT &&
@@ -5799,7 +5836,9 @@ class GameViewModel : ViewModel() {
             devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty(),
             playerGivesComm = activeGivesComm,
             playerRequestsComm = activeGetsComm,
-            proposerId = pid
+            proposerId = pid,
+            harbormasterOwner = s.harbormasterOwner,
+            damagedRoads = s.damagedRoads
         )
 
         if (evaluation.decision == RivalTradeDecision.ACCEPT &&
@@ -6032,7 +6071,9 @@ class GameViewModel : ViewModel() {
                 devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty(),
                 playerGivesComm = activeGivesComm,
                 playerRequestsComm = activeWantsComm,
-                proposerId = pid
+                proposerId = pid,
+                harbormasterOwner = s.harbormasterOwner,
+                damagedRoads = s.damagedRoads
             )
             round.responses.forEach { prop ->
                 if (prop.rivalId in aiTargets) {
@@ -7959,7 +8000,8 @@ class GameViewModel : ViewModel() {
                                 longestRoadOwner = sPre.longestRoadOwner,
                                 largestArmyOwner = sPre.largestArmyOwner,
                                 metropolises = sPre.metropolises,
-                                merchant = sPre.merchant
+                                merchant = sPre.merchant,
+                                harbormasterOwner = sPre.harbormasterOwner
                             )
                         if (playKnight) {
                             val newDev = aiPre.dev.toMutableList().apply { removeAt(knightIdx) }
@@ -7992,7 +8034,8 @@ class GameViewModel : ViewModel() {
                                     longestRoadOwner = sAfterKnight.longestRoadOwner,
                                     largestArmyOwner = sAfterKnight.largestArmyOwner,
                                     metropolises = sAfterKnight.metropolises,
-                                    merchant = sAfterKnight.merchant
+                                    merchant = sAfterKnight.merchant,
+                                    harbormasterOwner = sAfterKnight.harbormasterOwner
                                 )
                                 movedPirate = movePirate
                                 chosenTargetHex = targetHex
@@ -8010,7 +8053,8 @@ class GameViewModel : ViewModel() {
                                     longestRoadOwner = sAfterKnight.longestRoadOwner,
                                     largestArmyOwner = sAfterKnight.largestArmyOwner,
                                     metropolises = sAfterKnight.metropolises,
-                                    merchant = sAfterKnight.merchant
+                                    merchant = sAfterKnight.merchant,
+                                    harbormasterOwner = sAfterKnight.harbormasterOwner
                                 )
                                 chosenTargetHex = targetHex
                                 executeRobberArrival(pid, targetHex)
@@ -8074,7 +8118,8 @@ class GameViewModel : ViewModel() {
                                 longestRoadOwner = sAlch.longestRoadOwner,
                                 largestArmyOwner = sAlch.largestArmyOwner,
                                 metropolises = sAlch.metropolises,
-                                merchant = sAlch.merchant
+                                merchant = sAlch.merchant,
+                                harbormasterOwner = sAlch.harbormasterOwner
                             )
                             if (chosenPair != null) {
                                 alchemistDice = chosenPair
@@ -8138,7 +8183,9 @@ class GameViewModel : ViewModel() {
                             merchant = sProg.merchant,
                             longestRoadOwner = sProg.longestRoadOwner,
                             largestArmyOwner = sProg.largestArmyOwner,
-                            robberHex = sProg.robberHex
+                            robberHex = sProg.robberHex,
+                            harbormasterOwner = sProg.harbormasterOwner,
+                            damagedRoads = sProg.damagedRoads
                         ) ?: break
                         val cardIdx = aiProg.progressCards.indexOf(chosenCard)
                         if (cardIdx < 0) break
@@ -8170,7 +8217,10 @@ class GameViewModel : ViewModel() {
                                 board = sDev.board,
                                 buildings = sDev.buildings,
                                 roads = sDev.roads,
-                                devDeckNotEmpty = sDev.devDeck.isNotEmpty()
+                                devDeckNotEmpty = sDev.devDeck.isNotEmpty(),
+                                ships = sDev.ships,
+                                knights = sDev.knights,
+                                damagedRoads = sDev.damagedRoads
                             )
                             val newDev = aiDev.dev.toMutableList().apply { removeAt(yopIdx) }
                             val newRes = aiDev.res.toMutableMap().apply {
@@ -8192,7 +8242,8 @@ class GameViewModel : ViewModel() {
                                 board = sDev.board,
                                 buildings = sDev.buildings,
                                 roads = sDev.roads,
-                                devDeckNotEmpty = sDev.devDeck.isNotEmpty()
+                                devDeckNotEmpty = sDev.devDeck.isNotEmpty(),
+                                damagedRoads = sDev.damagedRoads
                             )
                             if (chosenMono != null) {
                                 val newDev = aiDev.dev.toMutableList().apply { removeAt(monoIdx) }
@@ -8296,7 +8347,8 @@ class GameViewModel : ViewModel() {
                         knights = sTrade.knights,
                         cityWalls = sTrade.cityWalls,
                         barbarianPosition = sTrade.barbarianPosition,
-                        metropolises = sTrade.metropolises
+                        metropolises = sTrade.metropolises,
+                        damagedRoads = sTrade.damagedRoads
                     )
                 } else null
                 if (tableOffer != null) {
@@ -8313,7 +8365,8 @@ class GameViewModel : ViewModel() {
                         vpTarget = sTrade.vpTarget,
                         difficulty = difficulty,
                         metropolises = sTrade.metropolises,
-                        merchant = sTrade.merchant
+                        merchant = sTrade.merchant,
+                        harbormasterOwner = sTrade.harbormasterOwner
                     )
                     val totalSeats = sTrade.players.size.coerceAtLeast(1)
                     val lowestVpWillingAi = willingOtherAis.minWithOrNull(
@@ -8626,7 +8679,8 @@ class GameViewModel : ViewModel() {
                                     longestRoadOwner = sChaseNow.longestRoadOwner,
                                     largestArmyOwner = sChaseNow.largestArmyOwner,
                                     metropolises = sChaseNow.metropolises,
-                                    merchant = sChaseNow.merchant
+                                    merchant = sChaseNow.merchant,
+                                    harbormasterOwner = sChaseNow.harbormasterOwner
                                 )
                                 if (movePirate) executePirateArrival(pid, targetHex)
                                 else executeRobberArrival(pid, targetHex)
@@ -8642,7 +8696,8 @@ class GameViewModel : ViewModel() {
                                     longestRoadOwner = sChaseNow.longestRoadOwner,
                                     largestArmyOwner = sChaseNow.largestArmyOwner,
                                     metropolises = sChaseNow.metropolises,
-                                    merchant = sChaseNow.merchant
+                                    merchant = sChaseNow.merchant,
+                                    harbormasterOwner = sChaseNow.harbormasterOwner
                                 )
                                 executeRobberArrival(pid, targetHex)
                             }
@@ -8667,7 +8722,8 @@ class GameViewModel : ViewModel() {
                         largestArmyOwner = sKnightMove.largestArmyOwner,
                         metropolises = sKnightMove.metropolises,
                         merchant = sKnightMove.merchant,
-                        ships = sKnightMove.ships
+                        ships = sKnightMove.ships,
+                        harbormasterOwner = sKnightMove.harbormasterOwner
                     )
                     if (knightMove != null) {
                         val (fromVid, toVid) = knightMove
@@ -8781,7 +8837,9 @@ class GameViewModel : ViewModel() {
                         robberHex = stLoop.robberHex,
                         barbarianPosition = stLoop.barbarianPosition,
                         devDeckNotEmpty = !isCK && stLoop.devDeck.isNotEmpty(),
-                        medicineDiscountActive = stLoop.medicineDiscountActive
+                        medicineDiscountActive = stLoop.medicineDiscountActive,
+                        harbormasterOwner = stLoop.harbormasterOwner,
+                        damagedRoads = stLoop.damagedRoads
                     )
 
                     val chosenTrack = if (isCK) {
@@ -9378,7 +9436,8 @@ class GameViewModel : ViewModel() {
                     longestRoadOwner = cur.longestRoadOwner,
                     largestArmyOwner = cur.largestArmyOwner,
                     metropolises = cur.metropolises,
-                    merchant = cur.merchant
+                    merchant = cur.merchant,
+                    harbormasterOwner = cur.harbormasterOwner
                 )
                 executeRobberArrival(pid, targetHex, stealFromAll = true)
                 val post = _state.value
@@ -9497,7 +9556,8 @@ class GameViewModel : ViewModel() {
                     largestArmyOwner = cur.largestArmyOwner,
                     metropolises = cur.metropolises,
                     merchant = cur.merchant,
-                    knights = cur.knights
+                    knights = cur.knights,
+                    harbormasterOwner = cur.harbormasterOwner
                 )
                 if (oppRoad != null) {
                     val owner = cur.roads[oppRoad]!!
@@ -9636,7 +9696,8 @@ class GameViewModel : ViewModel() {
                     longestRoadOwner = cur.longestRoadOwner,
                     largestArmyOwner = cur.largestArmyOwner,
                     metropolises = cur.metropolises,
-                    merchant = cur.merchant
+                    merchant = cur.merchant,
+                    harbormasterOwner = cur.harbormasterOwner
                 )
                 if (victimId != null) {
                     val victim = cur.players[victimId]
@@ -9677,7 +9738,8 @@ class GameViewModel : ViewModel() {
                     longestRoadOwner = cur.longestRoadOwner,
                     largestArmyOwner = cur.largestArmyOwner,
                     metropolises = cur.metropolises,
-                    merchant = cur.merchant
+                    merchant = cur.merchant,
+                    harbormasterOwner = cur.harbormasterOwner
                 )
                 if (victimId != null) {
                     val victimName = cur.players[victimId].name
@@ -9698,7 +9760,9 @@ class GameViewModel : ViewModel() {
                         metropolises = cur.metropolises,
                         merchant = cur.merchant,
                         robberHex = cur.robberHex,
-                        barbarianPosition = cur.barbarianPosition
+                        barbarianPosition = cur.barbarianPosition,
+                        harbormasterOwner = cur.harbormasterOwner,
+                        damagedRoads = cur.damagedRoads
                     )
                     var stolenCount = 0
                     _state.update { st ->
@@ -9777,7 +9841,8 @@ class GameViewModel : ViewModel() {
                     longestRoadOwner = cur.longestRoadOwner,
                     largestArmyOwner = cur.largestArmyOwner,
                     metropolises = cur.metropolises,
-                    merchant = cur.merchant
+                    merchant = cur.merchant,
+                    harbormasterOwner = cur.harbormasterOwner
                 )
                 if (action != null) {
                     val (victimId, giveRes, takeComm) = action

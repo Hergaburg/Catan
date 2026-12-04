@@ -188,7 +188,8 @@ fun GameScreen(
         val cancellableModes = setOf(
             UiMode.BUILD_ROAD, UiMode.BUILD_SETTLEMENT, UiMode.BUILD_CITY,
             UiMode.BUILD_SHIP, UiMode.MOVE_SHIP_SELECT, UiMode.MOVE_SHIP_DEST,
-            UiMode.PLACE_KNIGHT, UiMode.MOVE_KNIGHT_DEST, UiMode.BUILD_CITY_WALL
+            UiMode.PLACE_KNIGHT, UiMode.MOVE_KNIGHT_DEST, UiMode.BUILD_CITY_WALL,
+            UiMode.REPAIR_DAMAGED_ROAD
         )
         if (state.opponentCardAlert != null) {
             viewModel.dismissOpponentCardAlert()
@@ -530,7 +531,8 @@ internal fun GameBoardStage(
 
         val routeToggleChoices = remember(
             state.board, state.uiMode, state.currentPlayer, state.setupLastSettlement,
-            state.players, state.buildings, state.roads, state.ships, state.knights, state.pirateHex
+            state.players, state.buildings, state.roads, state.ships, state.knights, state.pirateHex,
+            state.damagedRoads
         ) {
             if (!state.board.expansionMode.hasSeafarers ||
                 (state.uiMode != UiMode.SETUP_ROAD && state.uiMode != UiMode.FREE_ROAD)
@@ -539,7 +541,8 @@ internal fun GameBoardStage(
             } else {
                 val anchor = if (state.uiMode == UiMode.SETUP_ROAD) state.setupLastSettlement else null
                 val hasRoad = CatanRulesEngine.getValidRoadEdges(
-                    state.currentPlayer, anchor, state.board, state.buildings, state.roads, state.ships, state.knights
+                    state.currentPlayer, anchor, state.board, state.buildings, state.roads, state.ships, state.knights,
+                    state.damagedRoads
                 ).isNotEmpty()
                 val shipsLeft = state.players.getOrNull(state.currentPlayer)?.shipsLeft ?: 0
                 val hasShip = shipsLeft > 0 && ExpansionRulesEngine.getValidShipEdges(

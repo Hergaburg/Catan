@@ -1613,7 +1613,11 @@ class ExampleUnitTest {
                 devDeck = listOf(DevCardType.VP, DevCardType.ROAD_BUILDING)
             )
             val maskedForClient = LanProtocol.maskStateForRecipient(secretHostState, recipientSeatId = 1)
-            assertTrue("Draw deck must be stripped before transmission", maskedForClient.devDeck.isEmpty())
+            assertEquals("Draw deck size must be preserved for UI counts", 2, maskedForClient.devDeck.size)
+            assertTrue(
+                "Draw deck card identities must be masked before transmission",
+                maskedForClient.devDeck.all { it == DevCardType.KNIGHT }
+            )
             assertEquals(2, maskedForClient.players[0].dev.size)
             assertFalse(
                 "Host secret VP card must be masked from Client",

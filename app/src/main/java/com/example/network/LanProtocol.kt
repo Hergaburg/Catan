@@ -217,10 +217,16 @@ object LanProtocol {
             emptyList()
         }
 
+        val maskedDevDeck = List(state.devDeck.size) { DevCardType.KNIGHT }
+        val maskedProgressDecks = state.progressDecks.mapValues { (deck, cards) ->
+            val placeholder = ProgressCardType.entries.firstOrNull { it.deck == deck } ?: ProgressCardType.SMITH
+            List(cards.size) { placeholder }
+        }
+
         return state.copy(
             players = maskedPlayers,
-            devDeck = emptyList(),
-            progressDecks = emptyMap(),
+            devDeck = maskedDevDeck,
+            progressDecks = maskedProgressDecks,
             eventDeck = maskedEventDeck,
             fishPool = List(state.fishPool.size) { 1 },
             activeModal = recipientModal,

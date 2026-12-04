@@ -222,7 +222,9 @@ object AiTacticalContext {
         robberHex: Int? = null,
         barbarianPosition: Int = 0,
         devDeckNotEmpty: Boolean = false,
-        medicineDiscountActive: Boolean = false
+        medicineDiscountActive: Boolean = false,
+        harbormasterOwner: Int? = null,
+        damagedRoads: Set<Int> = emptySet()
     ): AiTacticalSnapshot {
         val visibleVp = players.associate { p ->
             p.id to ExpansionRulesEngine.calcTotalVP(
@@ -233,7 +235,8 @@ object AiTacticalContext {
                 longestRoadOwner = longestRoadOwner,
                 largestArmyOwner = largestArmyOwner,
                 metropolises = metropolises,
-                merchant = merchant
+                merchant = merchant,
+                harbormasterOwner = harbormasterOwner
             )
         }
         val selfVp = visibleVp[aiId] ?: 0
@@ -266,7 +269,8 @@ object AiTacticalContext {
                 longestRoadOwner = longestRoadOwner,
                 largestArmyOwner = largestArmyOwner,
                 vpTarget = vpTarget,
-                selfVp = selfVp
+                selfVp = selfVp,
+                damagedRoads = damagedRoads
             )
         } else null
 
@@ -302,7 +306,8 @@ object AiTacticalContext {
         longestRoadOwner: Int? = null,
         largestArmyOwner: Int? = null,
         vpTarget: Int = 10,
-        selfVp: Int = 0
+        selfVp: Int = 0,
+        damagedRoads: Set<Int> = emptySet()
     ): AiBuildGoal? {
         val isCK = board.expansionMode.hasCitiesAndKnights
         val isSeafarers = board.expansionMode.hasSeafarers
@@ -408,7 +413,7 @@ object AiTacticalContext {
         }
 
         if (ai.roadsLeft > 0) {
-            val validRoads = CatanRulesEngine.getValidRoadEdges(ai.id, null, board, buildings, roads, ships, knights)
+            val validRoads = CatanRulesEngine.getValidRoadEdges(ai.id, null, board, buildings, roads, ships, knights, damagedRoads)
             if (validRoads.isNotEmpty()) {
                 val miss = missingCount(BUILD_COST_ROAD)
                 val roadUrgency = when {

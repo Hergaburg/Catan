@@ -829,21 +829,22 @@ private fun SetupMatchOptionsContent(
                         Column(modifier = Modifier.fillMaxWidth()) {
                             SectionLabel("VICTORY POINT TARGET")
                             Spacer(modifier = Modifier.height(5.dp))
+                            val hmOffset = if (state.tradersConfig.enableHarbormaster) 1 else 0
                             val vpOptions = when (state.expansionMode) {
                                 ExpansionMode.BASE -> listOf(
-                                    8 to "8 VP (Quick)",
-                                    10 to "10 VP (Default)",
-                                    12 to "12 VP (Long)"
+                                    (8 + hmOffset) to "${8 + hmOffset} VP (Quick)",
+                                    (10 + hmOffset) to "${10 + hmOffset} VP (Default)",
+                                    (12 + hmOffset) to "${12 + hmOffset} VP (Long)"
                                 )
                                 ExpansionMode.SEAFARERS, ExpansionMode.CITIES_AND_KNIGHTS -> listOf(
-                                    10 to "10 VP (Quick)",
-                                    13 to "13 VP (Default)",
-                                    15 to "15 VP (Epic)"
+                                    (10 + hmOffset) to "${10 + hmOffset} VP (Quick)",
+                                    (13 + hmOffset) to "${13 + hmOffset} VP (Default)",
+                                    (15 + hmOffset) to "${15 + hmOffset} VP (Epic)"
                                 )
                                 ExpansionMode.SEAFARERS_CITIES_AND_KNIGHTS -> listOf(
-                                    12 to "12 VP (Quick)",
-                                    14 to "14 VP (Default)",
-                                    16 to "16 VP (Epic)"
+                                    (12 + hmOffset) to "${12 + hmOffset} VP (Quick)",
+                                    (14 + hmOffset) to "${14 + hmOffset} VP (Default)",
+                                    (16 + hmOffset) to "${16 + hmOffset} VP (Epic)"
                                 )
                             }
                             Row(

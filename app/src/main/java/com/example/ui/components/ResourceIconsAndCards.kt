@@ -1083,7 +1083,8 @@ fun GlobalFxOverlay(
                 FlyingStealCardItem(
                     anim = flyingStealCard,
                     fromScreen = fromScreen,
-                    toScreen = toScreen
+                    toScreen = toScreen,
+                    localSeatId = localSeatId
                 )
             }
         }
@@ -1888,7 +1889,8 @@ private fun FlyingResourceCardItem(
 private fun FlyingStealCardItem(
     anim: FlyingStealCardAnim,
     fromScreen: Offset,
-    toScreen: Offset
+    toScreen: Offset,
+    localSeatId: Int
 ) {
     val progress = remember { Animatable(0f) }
     LaunchedEffect(anim.id) {
@@ -1900,9 +1902,9 @@ private fun FlyingStealCardItem(
     val density = LocalDensity.current
     val halfW = with(density) { 34.dp.toPx() }
     val halfH = with(density) { 44.dp.toPx() }
-    val showResourceFront by remember(anim.id, anim.showFace, anim.victimId) {
+    val showResourceFront by remember(anim.id, anim.showFace, anim.victimId, localSeatId) {
         androidx.compose.runtime.derivedStateOf {
-            anim.showFace && (anim.victimId == 0 || progress.value > 0.35f)
+            anim.showFace && (anim.victimId == localSeatId || progress.value > 0.35f)
         }
     }
     val frontBrush = remember(anim.resource) {

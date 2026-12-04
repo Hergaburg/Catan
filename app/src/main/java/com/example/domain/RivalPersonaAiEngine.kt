@@ -51,7 +51,9 @@ object RivalPersonaAiEngine {
         devDeckNotEmpty: Boolean = true,
         playerGivesComm: Map<CommodityType, Int> = emptyMap(),
         playerRequestsComm: Map<CommodityType, Int> = emptyMap(),
-        proposerId: Int = 0
+        proposerId: Int = 0,
+        harbormasterOwner: Int? = null,
+        damagedRoads: Set<Int> = emptySet()
     ): TableTradeRoundResult {
         val human = players.firstOrNull { it.id == proposerId }
             ?: players.firstOrNull { it.isHuman }
@@ -84,7 +86,9 @@ object RivalPersonaAiEngine {
                 metropolises = metropolises,
                 merchant = merchant,
                 barbarianPosition = barbarianPosition,
-                devDeckNotEmpty = devDeckNotEmpty
+                devDeckNotEmpty = devDeckNotEmpty,
+                harbormasterOwner = harbormasterOwner,
+                damagedRoads = damagedRoads
             )
         }
 
@@ -122,7 +126,9 @@ object RivalPersonaAiEngine {
         devDeckNotEmpty: Boolean = true,
         playerGivesComm: Map<CommodityType, Int> = emptyMap(),
         playerRequestsComm: Map<CommodityType, Int> = emptyMap(),
-        proposerId: Int = 0
+        proposerId: Int = 0,
+        harbormasterOwner: Int? = null,
+        damagedRoads: Set<Int> = emptySet()
     ): RivalTradeProposal {
         val human = players.firstOrNull { it.id == proposerId }
             ?: players.firstOrNull { it.isHuman }
@@ -169,7 +175,9 @@ object RivalPersonaAiEngine {
             metropolises = metropolises,
             merchant = merchant,
             barbarianPosition = barbarianPosition,
-            devDeckNotEmpty = devDeckNotEmpty
+            devDeckNotEmpty = devDeckNotEmpty,
+            harbormasterOwner = harbormasterOwner,
+            damagedRoads = damagedRoads
         )
     }
 
@@ -194,13 +202,15 @@ object RivalPersonaAiEngine {
         metropolises: Map<CityImprovementTrack, MetropolisClaim>,
         merchant: MerchantPiece?,
         barbarianPosition: Int,
-        devDeckNotEmpty: Boolean
+        devDeckNotEmpty: Boolean,
+        harbormasterOwner: Int?,
+        damagedRoads: Set<Int>
     ): RivalTradeProposal {
         val persona = getPersona(rival.id)
         val archetype = AiTacticalContext.archetypeForSeat(rival.id)
         val rivalName = rival.name
 
-        // Expansion-aware visible VP (includes Metropolises, Merchant, Defender VP, Foreign Islands)
+        // Expansion-aware visible VP (includes Metropolises, Merchant, Defender VP, Foreign Islands, Harbormaster)
         val humanVp = ExpansionRulesEngine.calcTotalVP(
             pid = human.id,
             includeSecret = false,
@@ -209,7 +219,8 @@ object RivalPersonaAiEngine {
             longestRoadOwner = longestRoadOwner,
             largestArmyOwner = largestArmyOwner,
             metropolises = metropolises,
-            merchant = merchant
+            merchant = merchant,
+            harbormasterOwner = harbormasterOwner
         )
         val rivalVp = ExpansionRulesEngine.calcTotalVP(
             pid = rival.id,
@@ -219,7 +230,8 @@ object RivalPersonaAiEngine {
             longestRoadOwner = longestRoadOwner,
             largestArmyOwner = largestArmyOwner,
             metropolises = metropolises,
-            merchant = merchant
+            merchant = merchant,
+            harbormasterOwner = harbormasterOwner
         )
 
         val embargoMargin = when (difficulty) {
@@ -261,7 +273,8 @@ object RivalPersonaAiEngine {
                 longestRoadOwner = longestRoadOwner,
                 largestArmyOwner = largestArmyOwner,
                 vpTarget = vpTarget,
-                selfVp = rivalVp
+                selfVp = rivalVp,
+                damagedRoads = damagedRoads
             )
         }
         val goalCost = rivalGoal?.cost ?: emptyMap()

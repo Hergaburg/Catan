@@ -538,7 +538,8 @@ object CatanRulesEngine {
         knights: Map<Int, com.example.model.KnightPiece> = emptyMap(),
         cityWalls: Set<Int> = emptySet(),
         barbarianPosition: Int = 0,
-        metropolises: Map<com.example.model.CityImprovementTrack, com.example.model.MetropolisClaim> = emptyMap()
+        metropolises: Map<com.example.model.CityImprovementTrack, com.example.model.MetropolisClaim> = emptyMap(),
+        damagedRoads: Set<Int> = emptySet()
     ): com.example.model.AiTurnTableOfferCandidate? {
         if (ai.totalCards < 2) return null
 
@@ -590,7 +591,7 @@ object CatanRulesEngine {
             if (!isCK && devDeckNotEmpty) {
                 add(BuildTarget(BUILD_COST_DEV, "Dev Card", isMajor = false))
             }
-            if (ai.roadsLeft > 0 && getValidRoadEdges(ai.id, null, board, buildings, roads, ships, knights).isNotEmpty()) {
+            if (ai.roadsLeft > 0 && getValidRoadEdges(ai.id, null, board, buildings, roads, ships, knights, damagedRoads).isNotEmpty()) {
                 add(BuildTarget(BUILD_COST_ROAD, "Road", isMajor = false))
             }
         }
@@ -682,7 +683,8 @@ object CatanRulesEngine {
         vpTarget: Int,
         difficulty: AiDifficulty = AiDifficulty.MEDIUM,
         metropolises: Map<com.example.model.CityImprovementTrack, com.example.model.MetropolisClaim> = emptyMap(),
-        merchant: com.example.model.MerchantPiece? = null
+        merchant: com.example.model.MerchantPiece? = null,
+        harbormasterOwner: Int? = null
     ): PlayerState? {
         val proposerVp = ExpansionRulesEngine.calcTotalVP(
             pid = proposerId,
@@ -692,7 +694,8 @@ object CatanRulesEngine {
             longestRoadOwner = longestRoadOwner,
             largestArmyOwner = largestArmyOwner,
             metropolises = metropolises,
-            merchant = merchant
+            merchant = merchant,
+            harbormasterOwner = harbormasterOwner
         )
         val embargoMargin = when (difficulty) {
             AiDifficulty.EASY -> 0
@@ -727,7 +730,8 @@ object CatanRulesEngine {
         vpTarget: Int,
         difficulty: AiDifficulty = AiDifficulty.MEDIUM,
         metropolises: Map<com.example.model.CityImprovementTrack, com.example.model.MetropolisClaim> = emptyMap(),
-        merchant: com.example.model.MerchantPiece? = null
+        merchant: com.example.model.MerchantPiece? = null,
+        harbormasterOwner: Int? = null
     ): List<PlayerState> {
         val proposerVp = ExpansionRulesEngine.calcTotalVP(
             pid = proposerId,
@@ -737,7 +741,8 @@ object CatanRulesEngine {
             longestRoadOwner = longestRoadOwner,
             largestArmyOwner = largestArmyOwner,
             metropolises = metropolises,
-            merchant = merchant
+            merchant = merchant,
+            harbormasterOwner = harbormasterOwner
         )
         val embargoMargin = when (difficulty) {
             AiDifficulty.EASY -> 0

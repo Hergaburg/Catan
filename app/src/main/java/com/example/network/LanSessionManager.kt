@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -58,7 +59,9 @@ class LanSessionManager(
         val seatId: Int,
         val token: String,
         val socket: Socket,
-        val writer: BufferedWriter
+        val writer: BufferedWriter,
+        val outbox: Channel<() -> String>,
+        val writerJob: Job
     )
 
     private var scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -72,6 +75,8 @@ class LanSessionManager(
     // Client state
     private var clientSocket: Socket? = null
     private var clientWriter: BufferedWriter? = null
+    private var clientOutbox: Channel<String>? = null
+    private var clientWriterJob: Job? = null
     private var clientReadJob: Job? = null
     private var clientTargetHost: String = ""
     private var clientTargetPort: Int = 0
@@ -117,6 +122,7 @@ class LanSessionManager(
         val peerId = UUID.randomUUID().toString().take(12)
         var assignedSeat: Int? = null
         var assignedToken: String? = null
+        var assignedPeer: ConnectedPeer? = null
         var voluntaryLeave = false
         try {
             val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
@@ -126,7 +132,14 @@ class LanSessionManager(
                 val line = reader.readLine() ?: break
                 val msg = LanProtocol.parseEnvelope(line) ?: continue
                 when (msg["type"] as? String) {
-                    "PING" -> sendLineLocked(writer, LanProtocol.encodePong())
+                    "PING" -> {
+                        val existing = assignedPeer
+                        if (existing != null) {
+                            existing.outbox.trySend { LanProtocol.encodePong() }
+                        } else {
+                            sendLineLocked(writer, LanProtocol.encodePong())
+                        }
+                    }
                     "JOIN" -> {
                         val name = LanProtocol.sanitizeName(msg["name"] as? String, "Player")
                         val color = TokenColor.fromNameOrDefault(msg["preferredColor"] as? String, 1)
@@ -140,13 +153,25 @@ class LanSessionManager(
                         assignedSeat = seatId
                         assignedToken = token
                         // Close stale socket if reconnecting to the same seat
-                        peersBySeat.remove(seatId)?.let { old -> runCatching { old.socket.close() } }
-                        val peer = ConnectedPeer(peerId, seatId, token, socket, writer)
+                        peersBySeat.remove(seatId)?.let { old ->
+                            old.outbox.close()
+                            old.writerJob.cancel()
+                            runCatching { old.socket.close() }
+                        }
+                        val outbox = Channel<() -> String>(Channel.UNLIMITED)
+                        val writerJob = scope.launch {
+                            for (encodeFrame in outbox) {
+                                val frame = runCatching { encodeFrame() }.getOrNull() ?: continue
+                                sendLineLocked(writer, frame)
+                            }
+                        }
+                        val peer = ConnectedPeer(peerId, seatId, token, socket, writer, outbox, writerJob)
+                        assignedPeer = peer
                         peersBySeat[seatId] = peer
                         tokenToSeat[token] = seatId
 
                         val lobbySnap = callbacks.getHostLobbySnapshot()
-                        sendLineLocked(writer, LanProtocol.encodeWelcome(seatId, token, lobbySnap))
+                        peer.outbox.trySend { LanProtocol.encodeWelcome(seatId, token, lobbySnap) }
 
                         // Broadcast updated lobby to all peers; if match is already running, send snapshot
                         broadcastLobby(lobbySnap)
@@ -179,6 +204,10 @@ class LanSessionManager(
         } catch (_: Exception) {
             // Socket dropped; handled in finally
         } finally {
+            assignedPeer?.let { p ->
+                p.outbox.close()
+                p.writerJob.cancel()
+            }
             runCatching { socket.close() }
             val seat = assignedSeat
             if (seat != null && peersBySeat[seat]?.peerId == peerId) {
@@ -199,31 +228,31 @@ class LanSessionManager(
 
     fun broadcastLobby(lobby: LanLobbySnapshot) {
         val encoded = LanProtocol.encodeLobbyState(lobby)
-        scope.launch {
-            peersBySeat.values.forEach { peer ->
-                sendLineLocked(peer.writer, encoded)
-            }
+        peersBySeat.values.forEach { peer ->
+            peer.outbox.trySend { encoded }
         }
     }
 
     fun broadcastMatchState(state: AppUiState, disconnectedSeats: Set<Int>) {
-        scope.launch {
-            peersBySeat.values.forEach { peer ->
-                val encoded = LanProtocol.encodeMatchStateForSeat(state, peer.seatId, disconnectedSeats)
-                sendLineLocked(peer.writer, encoded)
+        peersBySeat.values.forEach { peer ->
+            peer.outbox.trySend {
+                LanProtocol.encodeMatchStateForSeat(state, peer.seatId, disconnectedSeats)
             }
         }
     }
 
     private fun sendMatchStateToSeat(seatId: Int, state: AppUiState, disconnectedSeats: Set<Int>) {
         val peer = peersBySeat[seatId] ?: return
-        val encoded = LanProtocol.encodeMatchStateForSeat(state, seatId, disconnectedSeats)
-        scope.launch { sendLineLocked(peer.writer, encoded) }
+        peer.outbox.trySend {
+            LanProtocol.encodeMatchStateForSeat(state, seatId, disconnectedSeats)
+        }
     }
 
     fun clearSeatToken(seatId: Int) {
         peersBySeat.remove(seatId)?.let { old ->
             tokenToSeat.remove(old.token)
+            old.outbox.close()
+            old.writerJob.cancel()
             runCatching { old.socket.close() }
         }
     }
@@ -250,10 +279,15 @@ class LanSessionManager(
 
         clientReadJob = scope.launch {
             var attempt = 0
+            var hasConnectedOnce = false
             while (isActive && !clientVoluntaryClose) {
                 val connected = runClientLoopOnce()
+                if (connected) {
+                    hasConnectedOnce = true
+                    attempt = 0
+                }
                 if (clientVoluntaryClose) break
-                if (connected && clientToken != null && attempt < 4) {
+                if (hasConnectedOnce && clientToken != null && attempt < 4) {
                     attempt++
                     callbacks.onClientConnectionLost(
                         reconnecting = true,
@@ -261,7 +295,7 @@ class LanSessionManager(
                     )
                     delay(1_200L * attempt)
                 } else {
-                    if (!connected && attempt == 0) {
+                    if (!hasConnectedOnce && attempt == 0) {
                         callbacks.onClientConnectionLost(
                             reconnecting = false,
                             reason = "Could not reach host at $clientTargetHost:$clientTargetPort."
@@ -289,8 +323,15 @@ class LanSessionManager(
             val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
             val writer = BufferedWriter(OutputStreamWriter(sock.getOutputStream(), Charsets.UTF_8))
             clientWriter = writer
+            val outbox = Channel<String>(Channel.UNLIMITED)
+            clientOutbox = outbox
+            clientWriterJob = scope.launch {
+                for (msg in outbox) {
+                    sendLineLocked(writer, msg)
+                }
+            }
 
-            sendLineLocked(writer, LanProtocol.encodeJoin(clientName, clientColor, clientToken))
+            outbox.trySend(LanProtocol.encodeJoin(clientName, clientColor, clientToken))
 
             while (scope.isActive && !sock.isClosed && !clientVoluntaryClose) {
                 val line = reader.readLine() ?: break
@@ -338,6 +379,10 @@ class LanSessionManager(
         } finally {
             runCatching { sock.close() }
             if (clientSocket === sock) {
+                clientOutbox?.close()
+                clientWriterJob?.cancel()
+                clientOutbox = null
+                clientWriterJob = null
                 clientSocket = null
                 clientWriter = null
             }
@@ -347,31 +392,29 @@ class LanSessionManager(
 
     fun sendClientLobbyUpdate(name: String? = null, color: TokenColor? = null, isReady: Boolean? = null) {
         val token = clientToken ?: return
-        val writer = clientWriter ?: return
+        val outbox = clientOutbox ?: return
         if (name != null) clientName = LanProtocol.sanitizeName(name, clientName)
         if (color != null) clientColor = color
         val msg = LanProtocol.encodeLobbyUpdate(token, name, color, isReady)
-        scope.launch { sendLineLocked(writer, msg) }
+        outbox.trySend(msg)
     }
 
     fun sendClientAction(action: String, payload: Map<String, Any?> = emptyMap()) {
         val token = clientToken ?: return
-        val writer = clientWriter ?: return
+        val outbox = clientOutbox ?: return
         val msg = LanProtocol.encodeAction(token, action, payload)
-        scope.launch { sendLineLocked(writer, msg) }
+        outbox.trySend(msg)
     }
 
     fun stopAll() {
         clientVoluntaryClose = true
-        // Notify peers cleanly if hosting
+        // Snapshot sockets/writers so HOST_CLOSED and LEAVE writes execute off the Main thread
         val hostPeers = peersBySeat.values.toList()
         peersBySeat.clear()
         tokenToSeat.clear()
         hostPeers.forEach { peer ->
-            runCatching {
-                sendLineLocked(peer.writer, LanProtocol.encodeHostClosed("Host left the lobby."))
-                peer.socket.close()
-            }
+            peer.outbox.close()
+            peer.writerJob.cancel()
         }
         runCatching { serverSocket?.close() }
         serverSocket = null
@@ -380,17 +423,35 @@ class LanSessionManager(
 
         val tok = clientToken
         val cw = clientWriter
-        if (tok != null && cw != null) {
-            runCatching { sendLineLocked(cw, LanProtocol.encodeLeave(tok)) }
-        }
-        runCatching { clientSocket?.close() }
+        val cs = clientSocket
+        clientOutbox?.close()
+        clientOutbox = null
+        clientWriterJob?.cancel()
+        clientWriterJob = null
         clientSocket = null
         clientWriter = null
         clientToken = null
         clientReadJob?.cancel()
         clientReadJob = null
 
-        runCatching { scope.cancel() }
+        val oldScope = scope
+        runCatching { oldScope.cancel() }
+
+        if (hostPeers.isNotEmpty() || cs != null || (tok != null && cw != null)) {
+            CoroutineScope(Dispatchers.IO).launch {
+                val closedFrame = LanProtocol.encodeHostClosed("Host left the lobby.")
+                hostPeers.forEach { peer ->
+                    runCatching {
+                        sendLineLocked(peer.writer, closedFrame)
+                        peer.socket.close()
+                    }
+                }
+                if (tok != null && cw != null) {
+                    runCatching { sendLineLocked(cw, LanProtocol.encodeLeave(tok)) }
+                }
+                runCatching { cs?.close() }
+            }
+        }
     }
 
     private fun sendLineLocked(writer: BufferedWriter, line: String) {

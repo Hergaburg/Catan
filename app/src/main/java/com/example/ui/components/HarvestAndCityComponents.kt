@@ -225,6 +225,9 @@ fun RollHarvestBannerOverlay(
                         if (localSummary.goldPicks > 0) {
                             HarvestGoldPill(picks = localSummary.goldPicks)
                         }
+                        if (localSummary.fishTokensDrawn.isNotEmpty()) {
+                            HarvestFishPill(tokens = localSummary.fishTokensDrawn)
+                        }
                     }
                 } else {
                     val statusColor = when {
@@ -751,6 +754,29 @@ private fun HarvestGoldPill(picks: Int) {
 }
 
 @Composable
+private fun HarvestFishPill(tokens: List<Int>) {
+    val fishTotal = tokens.sum()
+    val label = if (tokens.size > 1) "+$fishTotal Fish (${tokens.size})" else "+$fishTotal Fish"
+    Row(
+        modifier = Modifier
+            .clip(AncientShapes.Micro)
+            .background(Color(0xFF0A3A40))
+            .border(1.dp, Color(0xFF14B8A6), AncientShapes.Micro)
+            .padding(horizontal = 5.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        AncientGlyphIcon(glyph = AncientGlyph.FISH, tint = Color(0xFF5EEAD4), size = 12.dp)
+        Text(
+            text = label,
+            color = Color(0xFFCCFBF1),
+            fontSize = 9.5.sp,
+            fontWeight = FontWeight.Black
+        )
+    }
+}
+
+@Composable
 private fun RivalHarvestMiniChip(
     summary: PlayerHarvestSummary,
     players: List<PlayerState>
@@ -766,6 +792,7 @@ private fun RivalHarvestMiniChip(
             if (n > 0) add("+$n ${comm.displayName}")
         }
         if (summary.goldPicks > 0) add("+${summary.goldPicks} Gold")
+        if (summary.fishTokensDrawn.isNotEmpty()) add("+${summary.fishTokensDrawn.size} Fish")
     }
     Row(
         modifier = Modifier

@@ -449,8 +449,8 @@ object ExpansionRulesEngine {
     /**
      * Finds all legal destination vertices reachable by an active Knight moving along the player's
      * connected road/ship network.
-     * - Can pass through own settlements/cities, own knights, AND enemy knights along own connected roads/ships.
-     * - Cannot pass through opponent settlements/cities.
+     * - Can pass through own settlements/cities and own knights along own connected roads/ships.
+     * - Cannot pass through opponent settlements/cities or opponent knights.
      * - Can stop on an empty visible land vertex OR displace a strictly weaker enemy knight.
      */
     fun getValidKnightMoveVertices(
@@ -493,8 +493,7 @@ object ExpansionRulesEngine {
                 } else if (k.owner == pid) {
                     queue.add(next) // May pass through own knights
                 } else {
-                    // Own active knights may pass through enemy knights along their own connected roads/ships
-                    queue.add(next)
+                    // Opposing knights block passage along roads — never enqueue `next`
                     if (k.strength < strength) {
                         // Can stop and displace a strictly weaker enemy knight
                         destinations.add(next)
@@ -545,8 +544,8 @@ object ExpansionRulesEngine {
                         retreatSpots.add(next)
                     }
                     queue.add(next)
-                } else {
-                    queue.add(next)
+                } else if (k.owner == ownerId) {
+                    queue.add(next) // May pass through own knights, never opponent knights
                 }
             }
         }

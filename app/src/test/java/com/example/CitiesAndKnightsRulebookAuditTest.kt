@@ -305,8 +305,8 @@ class CitiesAndKnightsRulebookAuditTest {
         val validNextRoads = CatanRulesEngine.getValidRoadEdges(0, null, board, emptyMap(), halfRoads, emptyMap(), knightsWithEnemy)
         assertFalse("Enemy knight at verts[2] must block building edge[2] past it", validNextRoads.contains(edges[2]))
 
-        // 3. Player 0's active Strong knight at verts[0] CAN pass through enemy knight at verts[2]
-        //    to reach verts[3] and verts[4], AND can also stop on verts[2] to displace weaker enemy knight
+        // 3. Player 0's active Strong knight at verts[0] can stop on verts[2] to displace weaker enemy knight,
+        //    but opposing knights block passage along roads to verts[3] and verts[4]
         val moveDests = ExpansionRulesEngine.getValidKnightMoveVertices(
             fromVid = verts[0],
             pid = 0,
@@ -317,10 +317,10 @@ class CitiesAndKnightsRulebookAuditTest {
             knights = knightsWithEnemy
         )
         assertTrue("Strong knight should be able to displace weaker enemy at verts[2]", moveDests.contains(verts[2]))
-        assertTrue("Own active knight should pass through enemy knight to verts[3]", moveDests.contains(verts[3]))
-        assertTrue("Own active knight should pass through enemy knight to verts[4]", moveDests.contains(verts[4]))
+        assertFalse("Opposing knight at verts[2] must block passage to verts[3]", moveDests.contains(verts[3]))
+        assertFalse("Opposing knight at verts[2] must block passage to verts[4]", moveDests.contains(verts[4]))
 
-        // 4. Equal-strength enemy knight at verts[2]: CANNOT displace, CAN still pass through to verts[3]
+        // 4. Equal-strength enemy knight at verts[2]: CANNOT displace and CANNOT pass through to verts[3]
         val equalEnemy = mapOf(
             verts[0] to KnightPiece(owner = 0, strength = 2, isActive = true, activatedTurn = 1),
             verts[2] to KnightPiece(owner = 1, strength = 2, isActive = false, builtTurn = 1)
@@ -335,7 +335,7 @@ class CitiesAndKnightsRulebookAuditTest {
             knights = equalEnemy
         )
         assertFalse("Cannot displace equal-strength enemy knight", equalDests.contains(verts[2]))
-        assertTrue("Can pass through equal-strength enemy knight along own connected roads", equalDests.contains(verts[3]))
+        assertFalse("Opposing equal-strength knight must block passage to verts[3]", equalDests.contains(verts[3]))
 
         // 5. Displacement retreat: enemy knight has a connected retreat road -> relocates there instead of disappearing
         val enemyRetreatEdge = board.vertices[verts[2]].edges.firstOrNull { eid -> eid !in edges }

@@ -96,6 +96,7 @@ private data class PlayerVpBreakdown(
     val secretVp: Int,
     val roadLen: Int,
     val knights: Int,
+    val activeKnightStrength: Int,
     val defenderVp: Int,
     val foreignIslandVp: Int,
     val merchantVp: Int
@@ -126,6 +127,7 @@ fun VictoryPointsModalContent(
         state.oldBootHolderId,
         state.metropolises,
         state.merchant,
+        state.knights,
         state.localSeatId,
         revealAllSecrets
     ) {
@@ -153,6 +155,10 @@ fun VictoryPointsModalContent(
             } else {
                 0
             }
+            val activeStrength = com.example.domain.ExpansionRulesEngine.computePlayerActiveKnightStrength(
+                p.id,
+                state.knights
+            )
             PlayerVpBreakdown(
                 playerId = p.id,
                 name = p.name,
@@ -172,6 +178,7 @@ fun VictoryPointsModalContent(
                 secretVp = vpCards,
                 roadLen = p.longestRoadLen,
                 knights = p.knights,
+                activeKnightStrength = activeStrength,
                 defenderVp = p.defenderVp,
                 foreignIslandVp = p.foreignIslandVp,
                 merchantVp = merchantVp
@@ -658,12 +665,12 @@ private fun VpTooltipInspectorCard(
                         fontWeight = FontWeight.Bold
                     )
                     AncientGlyphIcon(
-                        glyph = AncientGlyph.SWORD,
+                        glyph = if (hasCitiesAndKnights) AncientGlyph.HELMET else AncientGlyph.SWORD,
                         tint = Slate400,
                         size = 11.dp
                     )
                     Text(
-                        text = "${breakdown.knights}",
+                        text = "${if (hasCitiesAndKnights) breakdown.activeKnightStrength else breakdown.knights}",
                         color = Slate400,
                         fontSize = 10.5.sp,
                         fontWeight = FontWeight.Bold

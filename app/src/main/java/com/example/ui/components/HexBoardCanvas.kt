@@ -268,7 +268,14 @@ fun HexBoardCanvas(
                 val fromE = selectedMoveShipEdge
                 val dests = if (fromE != null) {
                     ExpansionRulesEngine.getValidMoveShipDestinations(
-                        fromE, currentPlayer, board, buildings, roads, ships, knights, pirateHex
+                        pid = currentPlayer,
+                        sourceEdgeId = fromE,
+                        board = board,
+                        buildings = buildings,
+                        roads = roads,
+                        ships = ships,
+                        knights = knights,
+                        pirateHex = pirateHex
                     )
                 } else emptyList()
                 dests to true

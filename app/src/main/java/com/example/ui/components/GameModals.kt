@@ -3050,34 +3050,34 @@ private fun DetailsModalContent(state: AppUiState) {
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             GlyphRow(
-                glyph = if (state.longestRoadOwner == 0) AncientGlyph.TROPHY else AncientGlyph.ROAD,
-                tint = if (state.longestRoadOwner == 0) BronzeGoldTrim else Slate400,
+                glyph = if (state.longestRoadOwner == localPid) AncientGlyph.TROPHY else AncientGlyph.ROAD,
+                tint = if (state.longestRoadOwner == localPid) BronzeGoldTrim else Slate400,
                 iconSize = 12.dp,
                 spacing = 4.dp
             ) {
                 Text(
-                    text = "${if (expansion.hasSeafarers) "Trade Route" else "Road"}: ${p.longestRoadLen}" + if (state.longestRoadOwner == 0) " (+2 VP)" else "",
-                    color = if (state.longestRoadOwner == 0) Amber200 else Slate200,
+                    text = "${if (expansion.hasSeafarers) "Trade Route" else "Road"}: ${p.longestRoadLen}" + if (state.longestRoadOwner == localPid) " (+2 VP)" else "",
+                    color = if (state.longestRoadOwner == localPid) Amber200 else Slate200,
                     fontSize = 11.5.sp,
-                    fontWeight = if (state.longestRoadOwner == 0) FontWeight.Bold else FontWeight.Normal
+                    fontWeight = if (state.longestRoadOwner == localPid) FontWeight.Bold else FontWeight.Normal
                 )
             }
             if (!expansion.hasCitiesAndKnights) {
                 GlyphRow(
                     glyph = AncientGlyph.SWORD,
-                    tint = if (state.largestArmyOwner == 0) BronzeGoldTrim else Slate400,
+                    tint = if (state.largestArmyOwner == localPid) BronzeGoldTrim else Slate400,
                     iconSize = 12.dp,
                     spacing = 4.dp
                 ) {
                     Text(
-                        text = "Knights: ${p.knights}" + if (state.largestArmyOwner == 0) " (+2 VP)" else "",
-                        color = if (state.largestArmyOwner == 0) Amber200 else Slate200,
+                        text = "Knights: ${p.knights}" + if (state.largestArmyOwner == localPid) " (+2 VP)" else "",
+                        color = if (state.largestArmyOwner == localPid) Amber200 else Slate200,
                         fontSize = 11.5.sp,
-                        fontWeight = if (state.largestArmyOwner == 0) FontWeight.Bold else FontWeight.Normal
+                        fontWeight = if (state.largestArmyOwner == localPid) FontWeight.Bold else FontWeight.Normal
                     )
                 }
             } else {
-                val activeStr = ExpansionRulesEngine.computePlayerActiveKnightStrength(0, state.knights)
+                val activeStr = ExpansionRulesEngine.computePlayerActiveKnightStrength(localPid, state.knights)
                 GlyphRow(
                     glyph = AncientGlyph.HELMET,
                     tint = BronzeGoldTrim,
