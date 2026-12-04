@@ -132,8 +132,13 @@ object CatanRulesEngine {
         buildings: Map<Int, Building>,
         roads: Map<Int, Int>,
         ships: Map<Int, ShipPiece> = emptyMap(),
-        knights: Map<Int, KnightPiece> = emptyMap()
+        knights: Map<Int, KnightPiece> = emptyMap(),
+        damagedRoads: Set<Int> = emptySet()
     ): List<Int> {
+        // Earthquake Event Card rule: a player with any damaged road cannot build new roads until repaired
+        if (anchorVertex == null && TradersRulesEngine.hasDamagedRoad(pid, roads, damagedRoads)) {
+            return emptyList()
+        }
         return board.edges.filter { e ->
             if (e.edgeTerrain == EdgeTerrain.SEA) return@filter false
             if (roads.containsKey(e.id) || ships.containsKey(e.id)) return@filter false
@@ -277,6 +282,9 @@ object CatanRulesEngine {
             if (h.terrain == TerrainType.GOLD && num != null) {
                 val p = PIPS[num] ?: 0
                 score += p * 4.4f + 4.0f
+            } else if (h.terrain == TerrainType.LAKE) {
+                // Lake produces fish on 2, 3, 11, 12 (6 total pips, Robber-proof)
+                score += 6 * 3.1f + 2.5f
             } else if (res != null && num != null) {
                 val p = PIPS[num] ?: 0
                 score += p * 3.2f
@@ -289,9 +297,16 @@ object CatanRulesEngine {
             }
         }
         when (v.port) {
-            HarborType.ANY -> score += 3.2f
+            HarborType.ANY -> score += if (board.tradersConfig.enableHarbormaster) 5.8f else 3.2f
             null -> {}
-            else -> score += 2.6f
+            else -> score += if (board.tradersConfig.enableHarbormaster) 5.0f else 2.6f
+        }
+        // Fishing Grounds yield discrete Fish tokens on their printed numbers (4, 5, 6, 8, 9, 10)
+        board.fishingGrounds.forEach { fg ->
+            if (fg.v1 == vid || fg.v2 == vid) {
+                val p = PIPS[fg.number] ?: 0
+                score += p * 2.5f + 1.8f
+            }
         }
         return score + Random.nextFloat() * 0.6f
     }
@@ -306,7 +321,7 @@ object CatanRulesEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?
     ): Int {
-        val landHexes = board.hexes.filter { it.isVisibleLand && it.id != robberHex }
+        val landHexes = board.hexes.filter { it.isVisibleLand && it.terrain.isRobberAllowed && it.id != robberHex }
         if (landHexes.isEmpty()) return robberHex
         var bestId = landHexes.first().id
         var bestScore = -999f
@@ -695,6 +710,53 @@ object CatanRulesEngine {
             difficulty = difficulty
         )
         return partner
+    }
+
+    /**
+     * Evaluates every other AI bot at the table individually for an AI-initiated table offer,
+     * returning all AI seats that are willing and able to fulfill the request.
+     */
+    fun evaluateAllOtherAiTableAcceptors(
+        proposerId: Int,
+        proposerOffers: Map<ResourceType, Int>,
+        proposerRequests: Map<ResourceType, Int>,
+        players: List<PlayerState>,
+        buildings: Map<Int, Building>,
+        longestRoadOwner: Int?,
+        largestArmyOwner: Int?,
+        vpTarget: Int,
+        difficulty: AiDifficulty = AiDifficulty.MEDIUM,
+        metropolises: Map<com.example.model.CityImprovementTrack, com.example.model.MetropolisClaim> = emptyMap(),
+        merchant: com.example.model.MerchantPiece? = null
+    ): List<PlayerState> {
+        val proposerVp = ExpansionRulesEngine.calcTotalVP(
+            pid = proposerId,
+            includeSecret = false,
+            players = players,
+            buildings = buildings,
+            longestRoadOwner = longestRoadOwner,
+            largestArmyOwner = largestArmyOwner,
+            metropolises = metropolises,
+            merchant = merchant
+        )
+        val embargoMargin = when (difficulty) {
+            AiDifficulty.EASY -> 0
+            AiDifficulty.MEDIUM -> 2
+            AiDifficulty.HARD -> 2
+            AiDifficulty.MASTER -> 3
+        }
+        if (proposerVp >= vpTarget - embargoMargin) return emptyList()
+
+        return players.filter { candidate ->
+            if (candidate.isHuman || candidate.id == proposerId) return@filter false
+            val (partner, _) = evaluateAiTradePartner(
+                giveMap = proposerOffers,
+                getMap = proposerRequests,
+                candidates = listOf(candidate),
+                difficulty = difficulty
+            )
+            partner != null
+        }
     }
 }
 

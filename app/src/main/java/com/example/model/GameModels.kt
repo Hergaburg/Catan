@@ -78,11 +78,13 @@ enum class TerrainType(val resource: ResourceType?) {
     FIELDS(ResourceType.GRAIN),
     MOUNTAINS(ResourceType.ORE),
     DESERT(null),
+    LAKE(null),
     GOLD(null),
     SEA(null);
 
     val isWater: Boolean get() = this == SEA
     val isLand: Boolean get() = this != SEA
+    val isRobberAllowed: Boolean get() = isLand && this != LAKE
     val producesResourceOrGold: Boolean get() = resource != null || this == GOLD
     val commodity: CommodityType?
         get() = when (this) {
@@ -99,6 +101,7 @@ enum class TerrainType(val resource: ResourceType?) {
             FIELDS -> "Fields"
             MOUNTAINS -> "Mountains"
             DESERT -> "Desert"
+            LAKE -> "Lake"
             GOLD -> "Gold River"
             SEA -> "Sea"
         }
@@ -352,7 +355,9 @@ data class GameBoard(
     val minY: Float = 0f,
     val maxY: Float = VIEW_H,
     val islandCoastLoops: List<List<PointF2D>> = if (coastLoop.isNotEmpty()) listOf(coastLoop) else emptyList(),
-    val initialPirateHexId: Int? = null
+    val initialPirateHexId: Int? = null,
+    val fishingGrounds: List<FishingGroundAnchor> = emptyList(),
+    val tradersConfig: TradersVariantConfig = TradersVariantConfig()
 )
 
 enum class BuildingType {
@@ -440,7 +445,8 @@ data class PlayerState(
     val defenderVp: Int = 0,
     val foreignIslandVp: Int = 0,
     val claimedIslands: Set<Int> = emptySet(),
-    val homeIslandId: Int? = null
+    val homeIslandId: Int? = null,
+    val fishTokens: List<Int> = emptyList()
 ) {
     val palette: PlayerPalette
         get() = tokenColor.toPalette(name)
@@ -488,7 +494,10 @@ enum class UiMode {
     INVENTOR_PICK_HEX_2,
     DIPLOMAT_REMOVE_ROAD,
     INTRIGUE_REMOVE_KNIGHT,
-    DESERTER_PICK_KNIGHT
+    DESERTER_PICK_KNIGHT,
+    EARTHQUAKE_DAMAGE_ROAD,
+    REPAIR_DAMAGED_ROAD,
+    FREE_SHIP_FISH
 }
 
 data class LogEntry(
@@ -615,10 +624,11 @@ data class PlayerHarvestSummary(
     val playerName: String,
     val resources: Map<ResourceType, Int> = emptyMap(),
     val commodities: Map<CommodityType, Int> = emptyMap(),
-    val goldPicks: Int = 0
+    val goldPicks: Int = 0,
+    val fishTokensDrawn: List<Int> = emptyList()
 ) {
     val totalCards: Int
-        get() = resources.values.sum() + commodities.values.sum() + goldPicks
+        get() = resources.values.sum() + commodities.values.sum() + goldPicks + fishTokensDrawn.size
 }
 
 data class RollHarvestBannerState(
@@ -691,6 +701,10 @@ enum class AwardType(
     FOREIGN_ISLAND(
         title = "ISLAND DISCOVERY",
         glyph = AncientGlyph.COMPASS
+    ),
+    HARBORMASTER(
+        title = "HARBORMASTER",
+        glyph = AncientGlyph.HARBOR_PORT
     )
 }
 
@@ -846,7 +860,8 @@ data class SaveSlotSummary(
     val difficulty: AiDifficulty,
     val currentPlayerName: String,
     val expansionMode: ExpansionMode = ExpansionMode.BASE,
-    val seafarersScenario: SeafarersScenario = SeafarersScenario.NEW_SHORES
+    val seafarersScenario: SeafarersScenario = SeafarersScenario.NEW_SHORES,
+    val tradersConfig: TradersVariantConfig = TradersVariantConfig()
 )
 
 sealed class ActiveModal {
@@ -856,6 +871,7 @@ sealed class ActiveModal {
         val startInCounterMode: Boolean = false
     ) : ActiveModal()
     data class HumanTradeResponse(val offer: HumanTradeOffer, val responderId: Int) : ActiveModal()
+    data class TableTradeBoard(val offer: HumanTradeOffer) : ActiveModal()
     data object DevCards : ActiveModal()
     data class YearOfPlenty(val picks: List<ResourceType> = emptyList()) : ActiveModal()
     data object Monopoly : ActiveModal()
@@ -893,6 +909,11 @@ sealed class ActiveModal {
     data class SpyPicker(val targetPlayerIds: List<Int>) : ActiveModal()
     data class MasterMerchantPicker(val targetPlayerIds: List<Int>) : ActiveModal()
     data class CommercialHarborPicker(val targetPlayerIds: List<Int>) : ActiveModal()
+    // Traders & Barbarians variant modals
+    data object FishMarket : ActiveModal()
+    data class FishStealPicker(val targets: List<Int>) : ActiveModal()
+    data object FishFreeRoadOrShipPicker : ActiveModal()
+    data object FishProgressDeckPicker : ActiveModal()
 }
 
 

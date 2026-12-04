@@ -3,11 +3,14 @@ package com.example.network
 import com.example.data.SaveJsonCodec
 import com.example.data.SavedMatchPayload
 import com.example.domain.BoardGenerator
+import com.example.domain.TradersRulesEngine
 import com.example.model.ActiveModal
 import com.example.model.AiDifficulty
 import com.example.model.AiSpeed
 import com.example.model.BoardRandomizerConfig
 import com.example.model.DevCardType
+import com.example.model.EventCard
+import com.example.model.EventCardKind
 import com.example.model.ExpansionMode
 import com.example.model.GameBoard
 import com.example.model.GamePhase
@@ -19,6 +22,7 @@ import com.example.model.SeafarersScenario
 import com.example.model.SeatConfig
 import com.example.model.TerrainType
 import com.example.model.TokenColor
+import com.example.model.TradersVariantConfig
 import com.example.model.UiMode
 import com.example.viewmodel.AppUiState
 
@@ -35,7 +39,8 @@ data class LanLobbySnapshot(
     val aiSpeed: AiSpeed,
     val randomizerConfig: BoardRandomizerConfig,
     val seats: List<SeatConfig>,
-    val previewBoard: GameBoard
+    val previewBoard: GameBoard,
+    val tradersConfig: TradersVariantConfig = TradersVariantConfig()
 )
 
 /**
@@ -159,12 +164,13 @@ object LanProtocol {
             if (p.id == recipientSeatId || isGameOver) {
                 p
             } else {
-                // Keep exact card counts while masking secret VP/Dev/Progress card identities;
-                // revealedVpProgressCards remain face-up and visible to all players.
+                // Keep exact card & fish token counts while masking secret VP/Dev/Progress/Fish identities;
+                // revealedVpProgressCards and Old Boot ownership remain face-up and visible to all players.
                 p.copy(
                     dev = List(p.dev.size) { DevCardType.KNIGHT },
                     newDev = List(p.newDev.size) { DevCardType.KNIGHT },
-                    progressCards = List(p.progressCards.size) { ProgressCardType.SMITH }
+                    progressCards = List(p.progressCards.size) { ProgressCardType.SMITH },
+                    fishTokens = List(p.fishTokens.size) { 0 }
                 )
             }
         }
@@ -186,6 +192,10 @@ object LanProtocol {
                     isEndTurnCheck = false
                 )
             state.activeHumanTradeOffer != null &&
+                !state.activeHumanTradeOffer.isAiInitiated &&
+                state.activeHumanTradeOffer.proposerId == recipientSeatId ->
+                ActiveModal.TableTradeBoard(state.activeHumanTradeOffer)
+            state.activeHumanTradeOffer != null &&
                 state.activeHumanTradeOffer.responses[recipientSeatId] == HumanTradeDecision.PENDING ->
                 ActiveModal.HumanTradeResponse(state.activeHumanTradeOffer, recipientSeatId)
             state.currentPlayer == recipientSeatId -> state.activeModal
@@ -193,12 +203,26 @@ object LanProtocol {
         }
 
         // Only force interactive placement uiModes on the seat that is actually acting
-        val recipientUiMode = if (state.currentPlayer == recipientSeatId) state.uiMode else UiMode.IDLE
+        val recipientUiMode = when {
+            state.pendingEarthquakePlayers.firstOrNull() == recipientSeatId -> UiMode.EARTHQUAKE_DAMAGE_ROAD
+            state.currentPlayer == recipientSeatId -> state.uiMode
+            else -> UiMode.IDLE
+        }
+
+        val maskedEventDeck = if (state.tradersConfig.enableEventCards) {
+            val remainingBeforeNewYear = TradersRulesEngine.cardsRemainingBeforeNewYear(state.eventDeck)
+            List(remainingBeforeNewYear) { EventCard("masked", 0, EventCardKind.CALM_HARVEST) } +
+                TradersRulesEngine.NEW_YEAR_CARD
+        } else {
+            emptyList()
+        }
 
         return state.copy(
             players = maskedPlayers,
             devDeck = emptyList(),
             progressDecks = emptyMap(),
+            eventDeck = maskedEventDeck,
+            fishPool = List(state.fishPool.size) { 1 },
             activeModal = recipientModal,
             uiMode = recipientUiMode
         )
@@ -223,7 +247,8 @@ object LanProtocol {
             difficulty = masked.activeAiDifficulty,
             currentPlayerName = masked.players.getOrNull(masked.currentPlayer)?.name ?: "Player",
             expansionMode = masked.board.expansionMode,
-            seafarersScenario = masked.board.seafarersScenario
+            seafarersScenario = masked.board.seafarersScenario,
+            tradersConfig = masked.tradersConfig
         )
         val snapshotJson = SaveJsonCodec.encode(summary, masked)
         val winnerId = (masked.activeModal as? ActiveModal.Victory)?.winnerId
@@ -250,6 +275,11 @@ object LanProtocol {
         "vpTarget" to lobby.vpTarget,
         "aiDifficulty" to lobby.aiDifficulty.name,
         "aiSpeed" to lobby.aiSpeed.name,
+        "tradersConfig" to linkedMapOf(
+            "enableHarbormaster" to lobby.tradersConfig.enableHarbormaster,
+            "enableEventCards" to lobby.tradersConfig.enableEventCards,
+            "enableFishermen" to lobby.tradersConfig.enableFishermen
+        ),
         "randomizerConfig" to linkedMapOf(
             "randomizeHexes" to lobby.randomizerConfig.randomizeHexes,
             "randomizeNumbers" to lobby.randomizerConfig.randomizeNumbers,
@@ -272,7 +302,9 @@ object LanProtocol {
             "hexNumbers" to lobby.previewBoard.hexes.map { it.number },
             "hexIsFog" to lobby.previewBoard.hexes.map { it.isFog },
             "harborTypes" to lobby.previewBoard.harbors.map { it.type.name },
-            "harborEdgeIds" to lobby.previewBoard.harbors.map { it.edgeId }
+            "harborEdgeIds" to lobby.previewBoard.harbors.map { it.edgeId },
+            "fishingGroundEdgeIds" to lobby.previewBoard.fishingGrounds.map { it.edgeId },
+            "fishingGroundNumbers" to lobby.previewBoard.fishingGrounds.map { it.number }
         )
     )
 
@@ -285,6 +317,12 @@ object LanProtocol {
         val scen = (obj["seafarersScenario"] as? String)?.let {
             runCatching { SeafarersScenario.valueOf(it) }.getOrNull()
         } ?: SeafarersScenario.NEW_SHORES
+        val tradersObj = obj["tradersConfig"] as? Map<String, Any?> ?: emptyMap()
+        val tradersCfg = TradersVariantConfig(
+            enableHarbormaster = tradersObj["enableHarbormaster"] as? Boolean ?: false,
+            enableEventCards = tradersObj["enableEventCards"] as? Boolean ?: false,
+            enableFishermen = tradersObj["enableFishermen"] as? Boolean ?: false
+        )
         val randObj = obj["randomizerConfig"] as? Map<String, Any?> ?: emptyMap()
         val randCfg = BoardRandomizerConfig(
             randomizeHexes = randObj["randomizeHexes"] as? Boolean ?: true,
@@ -316,6 +354,8 @@ object LanProtocol {
             (it as? String)?.let { n -> runCatching { HarborType.valueOf(n) }.getOrNull() }
         } ?: return null
         val harborEdgeIds = (boardObj["harborEdgeIds"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() }
+        val fgEdgeIds = (boardObj["fishingGroundEdgeIds"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() }
+        val fgNumbers = (boardObj["fishingGroundNumbers"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() }
 
         val previewBoard = BoardGenerator.buildBoardFromSavedLayout(
             terrains = terrains,
@@ -325,7 +365,10 @@ object LanProtocol {
             expansionMode = exp,
             seafarersScenario = scen,
             hexIsFog = hexIsFog,
-            harborEdgeIds = harborEdgeIds
+            harborEdgeIds = harborEdgeIds,
+            tradersConfig = tradersCfg,
+            fishingGroundEdgeIds = fgEdgeIds,
+            fishingGroundNumbers = fgNumbers
         )
 
         return LanLobbySnapshot(
@@ -333,7 +376,7 @@ object LanProtocol {
             expansionMode = exp,
             seafarersScenario = scen,
             playerCount = ((obj["playerCount"] as? Number)?.toInt() ?: seats.size).coerceIn(3, 4),
-            vpTarget = (obj["vpTarget"] as? Number)?.toInt() ?: exp.defaultVp,
+            vpTarget = (obj["vpTarget"] as? Number)?.toInt() ?: TradersRulesEngine.defaultVpTarget(exp, tradersCfg),
             aiDifficulty = (obj["aiDifficulty"] as? String)?.let {
                 runCatching { AiDifficulty.valueOf(it) }.getOrNull()
             } ?: AiDifficulty.MEDIUM,
@@ -342,7 +385,8 @@ object LanProtocol {
             } ?: AiSpeed.NORMAL,
             randomizerConfig = randCfg,
             seats = seats,
-            previewBoard = previewBoard
+            previewBoard = previewBoard,
+            tradersConfig = tradersCfg
         )
     }
 }

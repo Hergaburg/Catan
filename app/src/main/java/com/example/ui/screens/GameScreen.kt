@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -44,6 +46,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,12 +66,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.example.R
 import com.example.audio.SoundSynthesizer
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionRulesEngine
+import com.example.domain.TradersRulesEngine
 import com.example.model.ActiveModal
 import com.example.model.AncientGlyph
 import com.example.model.BUILD_COST_CITY
@@ -93,6 +100,7 @@ import com.example.ui.components.BoardViewportTransform
 import com.example.ui.components.CityImprovementTrackDockStrip
 import com.example.ui.components.CommodityEmblem
 import com.example.ui.components.CompactAiTradeOfferBar
+import com.example.ui.components.EventCardRevealOverlay
 import com.example.ui.components.GameModalHost
 import com.example.ui.components.GlobalFxOverlay
 import com.example.ui.components.HexBoardCanvas
@@ -112,6 +120,10 @@ import com.example.ui.theme.Amber300
 import com.example.ui.theme.Amber400
 import com.example.ui.theme.AncientShapes
 import com.example.ui.theme.BronzeGoldTrim
+import com.example.ui.theme.SeaTeal200
+import com.example.ui.theme.SeaTeal400
+import com.example.ui.theme.SeaTeal800
+import com.example.ui.theme.SeaTeal900
 import com.example.ui.theme.BronzeHairline
 import com.example.ui.theme.BronzeHairlineBright
 import com.example.ui.theme.BronzeHairlineDim
@@ -147,9 +159,30 @@ fun GameScreen(
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var boardTransform by remember { mutableStateOf(BoardViewportTransform()) }
+    val cameraScope = rememberCoroutineScope()
+    var cameraAnimJob by remember { mutableStateOf<Job?>(null) }
     val hudPlayerCenters = remember { mutableStateMapOf<Int, Offset>() }
     val handCardCenters = remember { mutableStateMapOf<ResourceType, Offset>() }
     val commodityCardCenters = remember { mutableStateMapOf<CommodityType, Offset>() }
+
+    val boardWUnits = (state.board.maxX - state.board.minX).coerceAtLeast(1f)
+    val boardHUnits = (state.board.maxY - state.board.minY).coerceAtLeast(1f)
+    val boardAspectRatio = boardWUnits / boardHUnits
+
+    val fillViewportScale = remember(boardTransform.canvasSize, boardWUnits, boardHUnits) {
+        computeFillViewportScale(
+            canvasSize = boardTransform.canvasSize,
+            boardWUnits = boardWUnits,
+            boardHUnits = boardHUnits
+        )
+    }
+
+    // Reset camera cleanly whenever a new match board or expansion loads
+    LaunchedEffect(state.board.expansionMode, state.board.hexes.size, state.board.minX, state.board.maxX) {
+        cameraAnimJob?.cancel()
+        zoomScale = 1f
+        panOffset = Offset.Zero
+    }
 
     BackHandler {
         val cancellableModes = setOf(
@@ -175,37 +208,66 @@ fun GameScreen(
         state.hapticEvent?.let { haptics.perform(it.pulse) }
     }
 
-    LaunchedEffect(boardTransform.canvasSize, zoomScale) {
-        if (zoomScale <= 1.02f) {
-            if (panOffset != Offset.Zero) panOffset = Offset.Zero
-        } else if (boardTransform.canvasSize.width > 0f && boardTransform.canvasSize.height > 0f) {
-            val maxPanX = boardTransform.canvasSize.width * 0.45f * (zoomScale - 1f)
-            val maxPanY = boardTransform.canvasSize.height * 0.45f * (zoomScale - 1f)
-            val clamped = Offset(
-                x = panOffset.x.coerceIn(-maxPanX, maxPanX),
-                y = panOffset.y.coerceIn(-maxPanY, maxPanY)
-            )
-            if (clamped != panOffset) panOffset = clamped
+    LaunchedEffect(boardTransform.canvasSize, zoomScale, boardWUnits, boardHUnits) {
+        val clamped = clampBoardPanOffset(
+            panOffset = panOffset,
+            canvasSize = boardTransform.canvasSize,
+            boardWUnits = boardWUnits,
+            boardHUnits = boardHUnits,
+            zoomScale = zoomScale
+        )
+        if (clamped != panOffset) panOffset = clamped
+    }
+
+    val animateCameraTo: (Float, Offset) -> Unit = { targetScale, targetPan ->
+        val safeScale = targetScale.coerceIn(1f, 2.8f)
+        val safePan = clampBoardPanOffset(
+            panOffset = targetPan,
+            canvasSize = boardTransform.canvasSize,
+            boardWUnits = boardWUnits,
+            boardHUnits = boardHUnits,
+            zoomScale = safeScale
+        )
+        cameraAnimJob?.cancel()
+        val startScale = zoomScale
+        val startPan = panOffset
+        cameraAnimJob = cameraScope.launch {
+            animate(
+                initialValue = 0f,
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 210, easing = FastOutSlowInEasing)
+            ) { progress, _ ->
+                zoomScale = startScale + (safeScale - startScale) * progress
+                panOffset = Offset(
+                    x = startPan.x + (safePan.x - startPan.x) * progress,
+                    y = startPan.y + (safePan.y - startPan.y) * progress
+                )
+            }
+        }
+    }
+
+    val toggleFitFillViewport: () -> Unit = {
+        SoundSynthesizer.sfxStoneButtonClick()
+        haptics.perform(TactilePulse.STONE_TAP)
+        if (zoomScale > 1.05f) {
+            animateCameraTo(1f, Offset.Zero)
+        } else {
+            val targetFill = if (fillViewportScale >= 1.10f) fillViewportScale else 1.45f
+            animateCameraTo(targetFill, Offset.Zero)
         }
     }
 
     val handleTransformGesture: (Float, Offset) -> Unit = { zoomChange, panChange ->
+        cameraAnimJob?.cancel()
         val newScale = (zoomScale * zoomChange).coerceIn(1f, 2.8f)
         zoomScale = newScale
-        if (newScale <= 1.02f) {
-            panOffset = Offset.Zero
-        } else {
-            val maxPanX = if (boardTransform.canvasSize.width > 0f) {
-                boardTransform.canvasSize.width * 0.45f * (newScale - 1f)
-            } else 260f * (newScale - 1f)
-            val maxPanY = if (boardTransform.canvasSize.height > 0f) {
-                boardTransform.canvasSize.height * 0.45f * (newScale - 1f)
-            } else 260f * (newScale - 1f)
-            panOffset = Offset(
-                x = (panOffset.x + panChange.x).coerceIn(-maxPanX, maxPanX),
-                y = (panOffset.y + panChange.y).coerceIn(-maxPanY, maxPanY)
-            )
-        }
+        panOffset = clampBoardPanOffset(
+            panOffset = panOffset + panChange,
+            canvasSize = boardTransform.canvasSize,
+            boardWUnits = boardWUnits,
+            boardHUnits = boardHUnits,
+            zoomScale = newScale
+        )
     }
 
     BoxWithConstraints(
@@ -213,21 +275,36 @@ fun GameScreen(
             .fillMaxSize()
             .background(ObsidianVoid)
     ) {
-        val isLandscape = maxWidth > maxHeight && maxWidth >= 580.dp
-
-        if (isLandscape) {
-            LandscapeGameLayout(
+        val layoutProfile = remember(
+            maxWidth,
+            maxHeight,
+            state.board.expansionMode,
+            state.players.size,
+            state.playMode.isLan,
+            boardAspectRatio
+        ) {
+            computeMatchLayoutProfile(
                 availableWidth = maxWidth,
+                availableHeight = maxHeight,
+                expansionMode = state.board.expansionMode,
+                playerCount = state.players.size,
+                isLan = state.playMode.isLan,
+                boardAspectRatio = boardAspectRatio
+            )
+        }
+
+        if (layoutProfile.isLandscape) {
+            LandscapeGameLayout(
+                layoutProfile = layoutProfile,
                 state = state,
                 viewModel = viewModel,
                 zoomScale = zoomScale,
                 panOffset = panOffset,
+                fillViewportScale = fillViewportScale,
                 boardTransform = boardTransform,
                 onTransformGesture = handleTransformGesture,
-                onZoomChange = { newScale, newPan ->
-                    zoomScale = newScale
-                    panOffset = newPan
-                },
+                onZoomChange = animateCameraTo,
+                onToggleFitFill = toggleFitFillViewport,
                 onViewportChanged = { boardTransform = it },
                 onPlayerChipPositioned = { pid, center -> hudPlayerCenters[pid] = center },
                 onResourceCardPositioned = { res, center -> handCardCenters[res] = center },
@@ -236,11 +313,12 @@ fun GameScreen(
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
                 // =================================================================
-                // 1. STREAMLINED TOP HUD
+                // 1. ADAPTIVE TOP HUD
                 // =================================================================
                 TopGameHud(
                     state = state,
                     viewModel = viewModel,
+                    layoutProfile = layoutProfile,
                     onPlayerChipPositioned = { pid, center ->
                         hudPlayerCenters[pid] = center
                     }
@@ -258,12 +336,11 @@ fun GameScreen(
                     viewModel = viewModel,
                     zoomScale = zoomScale,
                     panOffset = panOffset,
+                    fillViewportScale = fillViewportScale,
                     boardTransform = boardTransform,
                     onTransformGesture = handleTransformGesture,
-                    onZoomChange = { newScale, newPan ->
-                        zoomScale = newScale
-                        panOffset = newPan
-                    },
+                    onZoomChange = animateCameraTo,
+                    onToggleFitFill = toggleFitFillViewport,
                     onViewportChanged = { boardTransform = it },
                     isLandscape = false,
                     modifier = Modifier
@@ -272,11 +349,12 @@ fun GameScreen(
                 )
 
                 // =================================================================
-                // 3. PROMINENT BOTTOM PLAYER INVENTORY & ACTION DOCK
+                // 3. ADAPTIVE BOTTOM PLAYER INVENTORY & ACTION DOCK
                 // =================================================================
                 BottomPlayerDock(
                     state = state,
                     viewModel = viewModel,
+                    layoutProfile = layoutProfile,
                     shakeOffsetX = 0f,
                     onResourceCardPositioned = { res, center ->
                         handCardCenters[res] = center
@@ -335,6 +413,28 @@ fun GameScreen(
         }
 
         // =====================================================================
+        // 4d. CATAN EVENT CARD REVEAL OVERLAY
+        // =====================================================================
+        val eventOverlay = state.activeEventOverlay
+        if (eventOverlay != null &&
+            state.activeModal == null &&
+            state.handoffCurtain == null
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 62.dp, start = 14.dp, end = 14.dp),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                EventCardRevealOverlay(
+                    overlay = eventOverlay,
+                    onDismiss = { viewModel.dismissEventCardOverlay() }
+                )
+            }
+        }
+
+        // =====================================================================
         // 5. MODAL CONTAINER
         // =====================================================================
         GameModalHost(state = state, viewModel = viewModel)
@@ -357,9 +457,11 @@ internal fun GameBoardStage(
     viewModel: GameViewModel,
     zoomScale: Float,
     panOffset: Offset,
+    fillViewportScale: Float,
     boardTransform: BoardViewportTransform,
     onTransformGesture: (Float, Offset) -> Unit,
     onZoomChange: (Float, Offset) -> Unit,
+    onToggleFitFill: () -> Unit,
     onViewportChanged: (BoardViewportTransform) -> Unit,
     isLandscape: Boolean,
     modifier: Modifier = Modifier
@@ -385,6 +487,8 @@ internal fun GameBoardStage(
             setupLastSettlement = state.setupLastSettlement,
             setupRouteIsShip = state.setupRouteIsShip,
             roads = state.roads,
+            damagedRoads = state.damagedRoads,
+            pendingEarthquakePlayers = state.pendingEarthquakePlayers,
             buildings = state.buildings,
             ships = state.ships,
             pirateHex = state.pirateHex,
@@ -415,6 +519,7 @@ internal fun GameBoardStage(
             onVertexTap = { viewModel.onVertexTapped(it) },
             onEdgeTap = { viewModel.onEdgeTapped(it) },
             onHexTap = { viewModel.onHexTapped(it) },
+            onDoubleTapBoard = onToggleFitFill,
             modifier = Modifier.testTag("game_board_canvas")
         )
 
@@ -481,6 +586,9 @@ internal fun GameBoardStage(
             UiMode.DIPLOMAT_REMOVE_ROAD -> "Diplomat: tap an open road edge to remove"
             UiMode.INTRIGUE_REMOVE_KNIGHT -> "Intrigue: tap an opposing Knight to displace"
             UiMode.DESERTER_PICK_KNIGHT -> "Deserter: tap an opposing Knight to desert"
+            UiMode.EARTHQUAKE_DAMAGE_ROAD -> "Earthquake! Tap one of your roads to mark it Damaged"
+            UiMode.REPAIR_DAMAGED_ROAD -> "Tap your damaged road to repair (1 Lumber + 1 Brick)"
+            UiMode.FREE_SHIP_FISH -> "Fish Market: tap a sea/coastal edge for a free Ship"
             UiMode.IDLE -> null
         }
 
@@ -493,6 +601,7 @@ internal fun GameBoardStage(
                 val canCancel = state.uiMode in setOf(
                     UiMode.BUILD_SETTLEMENT,
                     UiMode.BUILD_ROAD,
+                    UiMode.REPAIR_DAMAGED_ROAD,
                     UiMode.BUILD_CITY,
                     UiMode.BUILD_SHIP,
                     UiMode.MOVE_SHIP_SELECT,
@@ -832,85 +941,106 @@ internal fun GameBoardStage(
                 }
             }
 
-            // On-Demand Horizontal Zoom Pill (Bottom-Right)
-            val showZoomPill = zoomScale > 1.02f &&
+            // Smart Fit/Fill & Zoom Pill (Bottom-Right)
+            val isZoomed = zoomScale > 1.02f
+            val canOfferFill = fillViewportScale >= 1.10f
+            val showViewportPill = (isZoomed || canOfferFill) &&
                 state.pendingAiTradeOffer == null &&
                 state.activeModal == null
             AnimatedVisibility(
-                visible = showZoomPill,
+                visible = showViewportPill,
                 enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
                 exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(8.dp)
             ) {
-                Row(
-                    modifier = Modifier
-                        .heightIn(min = 44.dp)
-                        .clip(AncientShapes.Button)
-                        .background(ObsidianMattePanel.copy(alpha = 0.94f))
-                        .border(1.dp, BronzeHairline, AncientShapes.Button)
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ZoomControlButton(
-                        glyph = AncientGlyph.MINUS,
-                        contentDescription = "Zoom out",
-                        onClick = {
-                            SoundSynthesizer.sfxStoneButtonClick()
-                            haptics.perform(TactilePulse.STONE_TAP)
-                            val next = (zoomScale - 0.35f).coerceAtLeast(1f)
-                            val nextPan = if (next <= 1.02f) {
-                                Offset.Zero
-                            } else {
-                                val maxPanX = if (boardTransform.canvasSize.width > 0f) {
-                                    boardTransform.canvasSize.width * 0.45f * (next - 1f)
-                                } else 260f * (next - 1f)
-                                val maxPanY = if (boardTransform.canvasSize.height > 0f) {
-                                    boardTransform.canvasSize.height * 0.45f * (next - 1f)
-                                } else 260f * (next - 1f)
-                                Offset(
-                                    x = panOffset.x.coerceIn(-maxPanX, maxPanX),
-                                    y = panOffset.y.coerceIn(-maxPanY, maxPanY)
-                                )
-                            }
-                            onZoomChange(next, nextPan)
-                        },
-                        tag = "btn_zoom_out"
-                    )
-                    Box(
+                if (!isZoomed) {
+                    Row(
                         modifier = Modifier
-                            .heightIn(min = 36.dp)
-                            .clip(AncientShapes.Small)
-                            .background(ObsidianMatteRaised)
-                            .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
-                            .clickable {
-                                SoundSynthesizer.sfxStoneButtonClick()
-                                haptics.perform(TactilePulse.STONE_TAP)
-                                onZoomChange(1f, Offset.Zero)
+                            .heightIn(min = 44.dp)
+                            .clip(AncientShapes.Button)
+                            .background(ObsidianMattePanel.copy(alpha = 0.90f))
+                            .border(1.dp, BronzeHairline, AncientShapes.Button)
+                            .clickable(onClick = onToggleFitFill)
+                            .semantics(mergeDescendants = true) {
+                                contentDescription = "Zoom map to fill screen"
                             }
-                            .testTag("btn_zoom_reset")
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center
+                            .testTag("btn_viewport_fill")
+                            .padding(horizontal = 11.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        AncientGlyphIcon(
+                            glyph = AncientGlyph.PLUS,
+                            tint = BronzeGoldTrim,
+                            size = 13.dp
+                        )
                         Text(
-                            text = "${"%.1f".format(zoomScale)}x Reset",
+                            text = stringResource(R.string.board_viewport_fill),
                             color = Amber200,
-                            fontSize = 10.sp,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
-                    ZoomControlButton(
-                        glyph = AncientGlyph.PLUS,
-                        contentDescription = "Zoom in",
-                        onClick = {
-                            SoundSynthesizer.sfxStoneButtonClick()
-                            haptics.perform(TactilePulse.STONE_TAP)
-                            onZoomChange((zoomScale + 0.35f).coerceAtMost(2.8f), panOffset)
-                        },
-                        tag = "btn_zoom_in"
-                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 44.dp)
+                            .clip(AncientShapes.Button)
+                            .background(ObsidianMattePanel.copy(alpha = 0.94f))
+                            .border(1.dp, BronzeHairline, AncientShapes.Button)
+                            .padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ZoomControlButton(
+                            glyph = AncientGlyph.MINUS,
+                            contentDescription = "Zoom out",
+                            onClick = {
+                                SoundSynthesizer.sfxStoneButtonClick()
+                                haptics.perform(TactilePulse.STONE_TAP)
+                                val next = (zoomScale - 0.35f).coerceAtLeast(1f)
+                                onZoomChange(next, if (next <= 1.02f) Offset.Zero else panOffset)
+                            },
+                            tag = "btn_zoom_out"
+                        )
+                        Box(
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .clip(AncientShapes.Small)
+                                .background(ObsidianMatteRaised)
+                                .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
+                                .clickable {
+                                    SoundSynthesizer.sfxStoneButtonClick()
+                                    haptics.perform(TactilePulse.STONE_TAP)
+                                    onZoomChange(1f, Offset.Zero)
+                                }
+                                .semantics(mergeDescendants = true) {
+                                    contentDescription = "Reset map to fit entire island"
+                                }
+                                .testTag("btn_zoom_reset")
+                                .padding(horizontal = 9.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "${stringResource(R.string.board_viewport_fit)} (${"%.1f".format(zoomScale)}x)",
+                                color = Amber200,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                        }
+                        ZoomControlButton(
+                            glyph = AncientGlyph.PLUS,
+                            contentDescription = "Zoom in",
+                            onClick = {
+                                SoundSynthesizer.sfxStoneButtonClick()
+                                haptics.perform(TactilePulse.STONE_TAP)
+                                onZoomChange((zoomScale + 0.35f).coerceAtMost(2.8f), panOffset)
+                            },
+                            tag = "btn_zoom_in"
+                        )
+                    }
                 }
             }
 
@@ -990,6 +1120,7 @@ private fun ZoomControlButton(
 private fun TopGameHud(
     state: AppUiState,
     viewModel: GameViewModel,
+    layoutProfile: MatchLayoutProfile,
     onPlayerChipPositioned: (Int, Offset) -> Unit
 ) {
     val cur = state.players.getOrNull(state.currentPlayer)
@@ -1011,8 +1142,8 @@ private fun TopGameHud(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+                .padding(horizontal = layoutProfile.hudOuterPadH, vertical = layoutProfile.hudOuterPadV),
+            verticalArrangement = Arrangement.spacedBy(layoutProfile.hudRowGap)
         ) {
             // Top Utility Strip
             Row(
@@ -1027,15 +1158,17 @@ private fun TopGameHud(
                 ) {
                     Box(
                         modifier = Modifier
+                            .heightIn(min = layoutProfile.hudButtonMinHeight)
                             .clip(AncientShapes.Small)
                             .background(ObsidianMatteSelected)
                             .border(1.dp, BronzeHairline, AncientShapes.Small)
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                            .padding(horizontal = 8.dp, vertical = layoutProfile.turnBadgePadV),
+                        contentAlignment = Alignment.CenterStart
                     ) {
                         Text(
                             text = turnBadgeText,
                             color = Amber200,
-                            fontSize = 10.5.sp,
+                            fontSize = layoutProfile.turnBadgeFontSize,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -1045,17 +1178,25 @@ private fun TopGameHud(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     HudSlabButton(
                         glyph = if (state.soundEnabled) AncientGlyph.SOUND_ON else AncientGlyph.SOUND_OFF,
                         glyphTint = if (state.soundEnabled) BronzeGoldTrim else Slate400,
                         contentDescription = if (state.soundEnabled) "Mute sound" else "Enable sound",
+                        minHeight = layoutProfile.hudButtonMinHeight,
+                        horizontalPad = layoutProfile.hudButtonPadH,
+                        glyphSize = layoutProfile.hudButtonGlyphSize,
+                        fontSize = layoutProfile.hudButtonFontSize,
                         onClick = { viewModel.toggleSound() },
                         tag = "btn_sound"
                     )
                     HudSlabButton(
                         text = "Pace: ${state.aiSpeed.label}",
+                        minHeight = layoutProfile.hudButtonMinHeight,
+                        horizontalPad = layoutProfile.hudButtonPadH,
+                        glyphSize = layoutProfile.hudButtonGlyphSize,
+                        fontSize = layoutProfile.hudButtonFontSize,
                         onClick = { viewModel.toggleAiSpeed() },
                         tag = "btn_speed"
                     )
@@ -1063,6 +1204,10 @@ private fun TopGameHud(
                         HudSlabButton(
                             text = "Offers: Off",
                             textColor = Rose400,
+                            minHeight = layoutProfile.hudButtonMinHeight,
+                            horizontalPad = layoutProfile.hudButtonPadH,
+                            glyphSize = layoutProfile.hudButtonGlyphSize,
+                            fontSize = layoutProfile.hudButtonFontSize,
                             onClick = { viewModel.toggleAiTradeOffersMuted() },
                             tag = "btn_unmute_ai_trades"
                         )
@@ -1072,6 +1217,10 @@ private fun TopGameHud(
                         glyphTint = BronzeGoldTrim,
                         text = "VP",
                         textColor = Amber200,
+                        minHeight = layoutProfile.hudButtonMinHeight,
+                        horizontalPad = layoutProfile.hudButtonPadH,
+                        glyphSize = layoutProfile.hudButtonGlyphSize,
+                        fontSize = layoutProfile.hudButtonFontSize,
                         onClick = { viewModel.openModal(ActiveModal.VictoryPoints) },
                         tag = "btn_vp_summary"
                     )
@@ -1079,6 +1228,10 @@ private fun TopGameHud(
                         glyph = AncientGlyph.SCROLL,
                         glyphTint = Slate300,
                         text = "Log",
+                        minHeight = layoutProfile.hudButtonMinHeight,
+                        horizontalPad = layoutProfile.hudButtonPadH,
+                        glyphSize = layoutProfile.hudButtonGlyphSize,
+                        fontSize = layoutProfile.hudButtonFontSize,
                         onClick = { viewModel.openModal(ActiveModal.Log) },
                         tag = "btn_log"
                     )
@@ -1086,13 +1239,17 @@ private fun TopGameHud(
                         glyph = AncientGlyph.MENU,
                         glyphTint = BronzeGoldTrim,
                         contentDescription = "Open menu",
+                        minHeight = layoutProfile.hudButtonMinHeight,
+                        horizontalPad = layoutProfile.hudButtonPadH,
+                        glyphSize = layoutProfile.hudButtonGlyphSize,
+                        fontSize = layoutProfile.hudButtonFontSize,
                         onClick = { viewModel.openModal(ActiveModal.Menu) },
                         tag = "btn_menu"
                     )
                 }
             }
 
-            // Player Score Slabs Row (displayed left-to-right in randomized turn order)
+            // Player Score Slabs (single row for 3-4p or wide screens; balanced 2-row grid for 5-6p narrow Portrait)
             val orderedPlayers = remember(state.players, state.turnOrder) {
                 if (state.turnOrder.size == state.players.size) {
                     state.turnOrder.mapNotNull { pid -> state.players.getOrNull(pid) }
@@ -1100,18 +1257,45 @@ private fun TopGameHud(
                     state.players
                 }
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                orderedPlayers.forEach { p ->
-                    PlayerScoreSlab(
-                        player = p,
-                        state = state,
-                        onClick = { viewModel.openModal(ActiveModal.VictoryPoints) },
-                        onPositionedCenter = { center -> onPlayerChipPositioned(p.id, center) },
-                        modifier = Modifier.weight(1f)
-                    )
+            if (layoutProfile.portraitPlayerGridRows == 2 && orderedPlayers.size >= 5) {
+                val splitIdx = (orderedPlayers.size + 1) / 2
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(layoutProfile.hudRowGap)
+                ) {
+                    listOf(orderedPlayers.take(splitIdx), orderedPlayers.drop(splitIdx)).forEach { rowPlayers ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowPlayers.forEach { p ->
+                                PlayerScoreSlab(
+                                    player = p,
+                                    state = state,
+                                    layoutProfile = layoutProfile,
+                                    onClick = { viewModel.openModal(ActiveModal.VictoryPoints) },
+                                    onPositionedCenter = { center -> onPlayerChipPositioned(p.id, center) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    orderedPlayers.forEach { p ->
+                        PlayerScoreSlab(
+                            player = p,
+                            state = state,
+                            layoutProfile = layoutProfile,
+                            onClick = { viewModel.openModal(ActiveModal.VictoryPoints) },
+                            onPositionedCenter = { center -> onPlayerChipPositioned(p.id, center) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
@@ -1133,7 +1317,7 @@ private fun TopGameHud(
                     .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
                     .clickable { viewModel.openModal(ActiveModal.Log) }
                     .testTag("hud_event_ticker")
-                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                    .padding(horizontal = 8.dp, vertical = layoutProfile.tickerPadV),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -1141,13 +1325,13 @@ private fun TopGameHud(
                     AncientGlyphIcon(
                         glyph = glyph,
                         tint = BronzeGoldTrim,
-                        size = 11.dp
+                        size = layoutProfile.playerStatGlyphSize + 1.5.dp
                     )
                 }
                 Text(
                     text = state.eventTicker,
                     color = Slate300,
-                    fontSize = 10.5.sp,
+                    fontSize = layoutProfile.tickerFontSize,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1171,6 +1355,7 @@ internal fun PlayerScoreSlab(
     state: AppUiState,
     onClick: () -> Unit,
     onPositionedCenter: (Offset) -> Unit,
+    layoutProfile: MatchLayoutProfile? = null,
     modifier: Modifier = Modifier
 ) {
     val pal = state.players.paletteFor(player.id)
@@ -1184,14 +1369,25 @@ internal fun PlayerScoreSlab(
         longestRoadOwner = state.longestRoadOwner,
         largestArmyOwner = state.largestArmyOwner,
         metropolises = state.metropolises,
-        merchant = state.merchant
+        merchant = state.merchant,
+        harbormasterOwner = state.harbormasterOwner
     )
+    val hasHarbormaster = state.harbormasterOwner == player.id
+    val hasOldBoot = state.oldBootHolderId == player.id
     val borderColor = when {
         pulsed -> BronzeGoldTrim
         active -> BronzeHairlineBright
         else -> BronzeHairlineDim
     }
     val cardBg = if (active) ObsidianMatteSelected else ObsidianMattePanel
+    val padH = layoutProfile?.playerSlabPadH ?: 5.dp
+    val padV = layoutProfile?.playerSlabPadV ?: 2.5.dp
+    val nameFontSize = layoutProfile?.playerNameFontSize ?: 10.5.sp
+    val vpFontSize = layoutProfile?.playerVpFontSize ?: 10.5.sp
+    val statFontSize = layoutProfile?.playerStatFontSize ?: 9.sp
+    val statGlyphSize = layoutProfile?.playerStatGlyphSize ?: 9.5.dp
+    val rowSpacing = if (layoutProfile?.densityTier == MatchDensityTier.SPACIOUS) 3.dp else 1.5.dp
+
     Column(
         modifier = modifier
             .onGloballyPositioned { coords ->
@@ -1209,8 +1405,8 @@ internal fun PlayerScoreSlab(
             )
             .clickable(onClick = onClick)
             .testTag("hud_player_card_${player.id}")
-            .padding(horizontal = 5.dp, vertical = 2.5.dp),
-        verticalArrangement = Arrangement.spacedBy(1.dp)
+            .padding(horizontal = padH, vertical = padV),
+        verticalArrangement = Arrangement.spacedBy(rowSpacing, Alignment.CenterVertically)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1224,7 +1420,7 @@ internal fun PlayerScoreSlab(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(8.dp)
+                        .size(if (layoutProfile?.densityTier == MatchDensityTier.SPACIOUS) 9.dp else 8.dp)
                         .clip(CircleShape)
                         .background(pal.color)
                         .border(1.dp, pal.outline, CircleShape)
@@ -1232,18 +1428,31 @@ internal fun PlayerScoreSlab(
                 Text(
                     text = player.name,
                     color = Slate100,
-                    fontSize = 10.5.sp,
+                    fontSize = nameFontSize,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Text(
-                text = "$vp VP",
-                color = Amber300,
-                fontSize = 10.5.sp,
-                fontWeight = FontWeight.Black
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                if (hasOldBoot) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.OLD_BOOT,
+                        tint = Rose400,
+                        size = statGlyphSize + 1.dp,
+                        contentDescription = "Holds Old Boot (+1 VP needed to win)"
+                    )
+                }
+                Text(
+                    text = if (hasOldBoot) "$vp/${state.vpTarget + 1}" else "$vp VP",
+                    color = if (hasOldBoot) Rose400 else Amber300,
+                    fontSize = vpFontSize,
+                    fontWeight = FontWeight.Black
+                )
+            }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1257,19 +1466,19 @@ internal fun PlayerScoreSlab(
                 AncientGlyphIcon(
                     glyph = AncientGlyph.CARDS,
                     tint = Slate400,
-                    size = 9.5.dp
+                    size = statGlyphSize
                 )
                 Text(
                     text = "${player.totalCards}",
                     color = Slate400,
-                    fontSize = 9.sp,
+                    fontSize = statFontSize,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
                 AncientGlyphIcon(
                     glyph = AncientGlyph.SCROLL,
                     tint = Slate400,
-                    size = 9.5.dp
+                    size = statGlyphSize
                 )
                 val cardDeckCount = if (state.board.expansionMode.hasCitiesAndKnights) {
                     player.ordinaryProgressCards.size
@@ -1281,7 +1490,7 @@ internal fun PlayerScoreSlab(
                     color = if (state.board.expansionMode.hasCitiesAndKnights &&
                         cardDeckCount > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
                     ) Amber300 else Slate400,
-                    fontSize = 9.sp,
+                    fontSize = statFontSize,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1
                 )
@@ -1300,13 +1509,13 @@ internal fun PlayerScoreSlab(
                         AncientGlyphIcon(
                             glyph = AncientGlyph.TROPHY,
                             tint = Amber300,
-                            size = 8.5.dp,
+                            size = statGlyphSize - 1.dp,
                             contentDescription = "Face-up Victory Point Progress Cards"
                         )
                         Text(
                             text = "+$faceUpVpCount",
                             color = Amber200,
-                            fontSize = 8.5.sp,
+                            fontSize = statFontSize,
                             fontWeight = FontWeight.Black,
                             maxLines = 1
                         )
@@ -1335,12 +1544,12 @@ internal fun PlayerScoreSlab(
                     AncientGlyphIcon(
                         glyph = AncientGlyph.ROAD,
                         tint = if (hasLongestRoad) BronzeGoldTrim else Slate400,
-                        size = 9.5.dp
+                        size = statGlyphSize
                     )
                     Text(
                         text = "${player.longestRoadLen}",
                         color = if (hasLongestRoad) Amber200 else Slate300,
-                        fontSize = 9.sp,
+                        fontSize = statFontSize,
                         fontWeight = if (hasLongestRoad) FontWeight.Black else FontWeight.Bold,
                         maxLines = 1
                     )
@@ -1366,15 +1575,63 @@ internal fun PlayerScoreSlab(
                     AncientGlyphIcon(
                         glyph = if (state.board.expansionMode.hasCitiesAndKnights) AncientGlyph.SHIELD else AncientGlyph.SWORD,
                         tint = if (hasLargestArmy || (state.board.expansionMode.hasCitiesAndKnights && knightStat > 0)) BronzeGoldTrim else Slate400,
-                        size = 9.5.dp
+                        size = statGlyphSize
                     )
                     Text(
                         text = "$knightStat",
                         color = if (hasLargestArmy) Amber200 else Slate300,
-                        fontSize = 9.sp,
+                        fontSize = statFontSize,
                         fontWeight = if (hasLargestArmy) FontWeight.Black else FontWeight.Bold,
                         maxLines = 1
                     )
+                }
+                if (state.tradersConfig.enableHarbormaster) {
+                    val hPts = TradersRulesEngine.calcHarborPoints(player.id, state.board, state.buildings)
+                    Row(
+                        modifier = if (hasHarbormaster) {
+                            Modifier
+                                .clip(AncientShapes.Micro)
+                                .background(SeaTeal900)
+                                .border(0.8.dp, SeaTeal400, AncientShapes.Micro)
+                                .padding(horizontal = 3.dp, vertical = 1.dp)
+                        } else {
+                            Modifier
+                        },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        AncientGlyphIcon(
+                            glyph = AncientGlyph.HARBOR_PORT,
+                            tint = if (hasHarbormaster) SeaTeal200 else Slate400,
+                            size = statGlyphSize
+                        )
+                        Text(
+                            text = "$hPts",
+                            color = if (hasHarbormaster) SeaTeal200 else Slate300,
+                            fontSize = statFontSize,
+                            fontWeight = if (hasHarbormaster) FontWeight.Black else FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
+                }
+                if (state.tradersConfig.enableFishermen) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        AncientGlyphIcon(
+                            glyph = AncientGlyph.FISH,
+                            tint = if (player.fishTokens.isNotEmpty()) SeaTeal400 else Slate400,
+                            size = statGlyphSize
+                        )
+                        Text(
+                            text = "${player.fishTokens.size}",
+                            color = if (player.fishTokens.isNotEmpty()) SeaTeal200 else Slate400,
+                            fontSize = statFontSize,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -1542,17 +1799,21 @@ internal fun HudSlabButton(
     glyphTint: Color = Slate200,
     text: String? = null,
     textColor: Color = Slate200,
-    contentDescription: String? = null
+    contentDescription: String? = null,
+    minHeight: Dp = 27.dp,
+    horizontalPad: Dp = 6.dp,
+    glyphSize: Dp = 13.dp,
+    fontSize: TextUnit = 11.sp
 ) {
     Row(
         modifier = Modifier
-            .heightIn(min = 25.dp)
+            .heightIn(min = minHeight)
             .clip(AncientShapes.Small)
             .background(ObsidianMatteRaised)
             .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
             .clickable(onClick = onClick)
             .testTag(tag)
-            .padding(horizontal = 6.dp, vertical = 3.dp),
+            .padding(horizontal = horizontalPad, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -1560,7 +1821,7 @@ internal fun HudSlabButton(
             AncientGlyphIcon(
                 glyph = glyph,
                 tint = glyphTint,
-                size = 13.dp,
+                size = glyphSize,
                 contentDescription = contentDescription
             )
         }
@@ -1568,7 +1829,7 @@ internal fun HudSlabButton(
             Text(
                 text = text,
                 color = textColor,
-                fontSize = 11.sp,
+                fontSize = fontSize,
                 fontWeight = FontWeight.ExtraBold
             )
         }
@@ -1579,6 +1840,7 @@ internal fun HudSlabButton(
 private fun BottomPlayerDock(
     state: AppUiState,
     viewModel: GameViewModel,
+    layoutProfile: MatchLayoutProfile,
     shakeOffsetX: Float,
     onResourceCardPositioned: (ResourceType, Offset) -> Unit,
     onCommodityCardPositioned: (CommodityType, Offset) -> Unit
@@ -1594,14 +1856,25 @@ private fun BottomPlayerDock(
     val blockingModes = setOf(
         UiMode.MOVE_ROBBER, UiMode.MOVE_ROBBER_OR_PIRATE, UiMode.PLACE_MERCHANT,
         UiMode.INVENTOR_PICK_HEX_1, UiMode.INVENTOR_PICK_HEX_2,
-        UiMode.DIPLOMAT_REMOVE_ROAD, UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT
+        UiMode.DIPLOMAT_REMOVE_ROAD, UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT,
+        UiMode.EARTHQUAKE_DAMAGE_ROAD, UiMode.FREE_SHIP_FISH
     )
     val myTurn = state.phase == GamePhase.PLAY && state.isLocalPlayersTurn && !state.busy
-    val canAct = myTurn && state.hasRolled && state.uiMode !in blockingModes && state.freeRoadsLeft == 0
+    val canAct = myTurn && state.hasRolled && state.uiMode !in blockingModes &&
+        state.freeRoadsLeft == 0 && state.freeShipsFishLeft == 0
 
-    val canRoad = canAct && p.roadsLeft > 0 &&
+    val hasDamagedRoad = TradersRulesEngine.hasDamagedRoad(localPid, state.roads, state.damagedRoads)
+    val canRepairRoad = canAct && hasDamagedRoad && CatanRulesEngine.canAfford(p, BUILD_COST_ROAD)
+    val canRoad = canAct && !hasDamagedRoad && p.roadsLeft > 0 &&
             CatanRulesEngine.canAfford(p, BUILD_COST_ROAD) &&
-            CatanRulesEngine.getValidRoadEdges(localPid, null, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
+            CatanRulesEngine.getValidRoadEdges(
+                localPid, null, state.board, state.buildings, state.roads, state.ships, state.knights, state.damagedRoads
+            ).isNotEmpty()
+    val hasFishermen = state.tradersConfig.enableFishermen
+    val hasEventCards = state.tradersConfig.enableEventCards
+    val canOpenFishMarket = hasFishermen && state.phase == GamePhase.PLAY &&
+        state.uiMode !in blockingModes && !state.busy &&
+        state.freeRoadsLeft == 0 && state.freeShipsFishLeft == 0
 
     val canSettle = canAct && p.settlementsLeft > 0 &&
             CatanRulesEngine.canAfford(p, BUILD_COST_SETTLEMENT) &&
@@ -1654,14 +1927,14 @@ private fun BottomPlayerDock(
             modifier = Modifier
                 .fillMaxWidth()
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                .padding(horizontal = layoutProfile.dockOuterPadH, vertical = layoutProfile.dockOuterPadV),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Column(
                 modifier = Modifier
-                    .widthIn(max = 640.dp)
+                    .widthIn(max = layoutProfile.dockMaxContentWidth)
                     .fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(3.5.dp)
+                verticalArrangement = Arrangement.spacedBy(layoutProfile.dockSectionGap)
             ) {
                 // 1. Hand Summary Strip
                 Row(
@@ -1675,7 +1948,7 @@ private fun BottomPlayerDock(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(9.dp)
+                                .size(if (layoutProfile.densityTier == MatchDensityTier.SPACIOUS) 10.dp else 9.dp)
                                 .clip(CircleShape)
                                 .background(localPal.color)
                                 .border(1.dp, localPal.outline, CircleShape)
@@ -1683,7 +1956,7 @@ private fun BottomPlayerDock(
                         Text(
                             text = if (p.name.equals("You", ignoreCase = true)) "YOUR HAND" else "${p.name.uppercase()}'S HAND",
                             color = Amber300,
-                            fontSize = 10.5.sp,
+                            fontSize = layoutProfile.handHeaderFontSize,
                             fontWeight = FontWeight.Black,
                             letterSpacing = 0.9.sp
                         )
@@ -1697,12 +1970,12 @@ private fun BottomPlayerDock(
                                     color = if (risk) Rose400 else BronzeHairlineDim,
                                     shape = AncientShapes.Small
                                 )
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .padding(horizontal = 8.dp, vertical = 2.5.dp)
                         ) {
                             Text(
                                 text = if (risk) "$total/$handLimit • Robber Risk!" else "$total/$handLimit",
                                 color = if (risk) Color(0xFFFECDD3) else Slate200,
-                                fontSize = 10.sp,
+                                fontSize = layoutProfile.handChipFontSize,
                                 fontWeight = FontWeight.Black
                             )
                         }
@@ -1714,52 +1987,54 @@ private fun BottomPlayerDock(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                AncientGlyphIcon(AncientGlyph.ROAD, tint = Slate400, size = 11.dp)
-                                Text("${p.roadsLeft}", color = Slate400, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                AncientGlyphIcon(AncientGlyph.ROAD, tint = Slate400, size = layoutProfile.handCounterGlyphSize)
+                                Text("${p.roadsLeft}", color = Slate400, fontSize = layoutProfile.handChipFontSize, fontWeight = FontWeight.Bold)
                             }
                             if (isSeafarers) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    AncientGlyphIcon(AncientGlyph.SHIP, tint = Color(0xFF38BDF8), size = 11.dp)
-                                    Text("${p.shipsLeft}", color = Slate300, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    AncientGlyphIcon(AncientGlyph.SHIP, tint = Color(0xFF38BDF8), size = layoutProfile.handCounterGlyphSize)
+                                    Text("${p.shipsLeft}", color = Slate300, fontSize = layoutProfile.handChipFontSize, fontWeight = FontWeight.Bold)
                                 }
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                AncientGlyphIcon(AncientGlyph.SETTLEMENT, tint = Slate400, size = 11.dp)
-                                Text("${p.settlementsLeft}", color = Slate400, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                AncientGlyphIcon(AncientGlyph.SETTLEMENT, tint = Slate400, size = layoutProfile.handCounterGlyphSize)
+                                Text("${p.settlementsLeft}", color = Slate400, fontSize = layoutProfile.handChipFontSize, fontWeight = FontWeight.Bold)
                             }
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                AncientGlyphIcon(AncientGlyph.CITY, tint = Slate400, size = 11.dp)
-                                Text("${p.citiesLeft}", color = Slate400, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                AncientGlyphIcon(AncientGlyph.CITY, tint = Slate400, size = layoutProfile.handCounterGlyphSize)
+                                Text("${p.citiesLeft}", color = Slate400, fontSize = layoutProfile.handChipFontSize, fontWeight = FontWeight.Bold)
                             }
                         }
                         Box(
                             modifier = Modifier
+                                .heightIn(min = if (layoutProfile.densityTier == MatchDensityTier.SPACIOUS) 30.dp else 26.dp)
                                 .clip(AncientShapes.Small)
                                 .background(ObsidianMatteRaised)
                                 .border(1.dp, BronzeHairline, AncientShapes.Small)
                                 .clickable { viewModel.openModal(ActiveModal.Details) }
                                 .testTag("btn_inventory_details")
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .padding(horizontal = 9.dp, vertical = 3.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = "Details",
                                 color = Amber200,
-                                fontSize = 10.5.sp,
+                                fontSize = layoutProfile.handHeaderFontSize,
                                 fontWeight = FontWeight.ExtraBold
                             )
                         }
@@ -1775,6 +2050,9 @@ private fun BottomPlayerDock(
                         commodityDeltaPops = state.commodityDeltaPops,
                         harvestGlowCommodities = state.harvestGlowCommodities,
                         paceMultiplier = state.aiSpeed.multiplier,
+                        cardMinHeight = layoutProfile.commodityCardMinHeight,
+                        emblemSize = layoutProfile.commodityEmblemSize,
+                        countFontSize = layoutProfile.commodityCountFontSize,
                         onOpenTrack = { track ->
                             viewModel.openModal(ActiveModal.CityImprovements(initialTrack = track))
                         },
@@ -1782,10 +2060,10 @@ private fun BottomPlayerDock(
                     )
                 }
 
-                // 2. 5 Chamfered Resource Tablets
+                // 2. 5 Chamfered Resource Tablets (adaptively scaled by MatchLayoutProfile)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(layoutProfile.resourceCardGap)
                 ) {
                     ResourceType.entries.forEach { res ->
                         val count = p.res[res] ?: 0
@@ -1800,6 +2078,13 @@ private fun BottomPlayerDock(
                             deltaPops = pops,
                             harvestGlowCount = state.harvestGlowResources[res] ?: 0,
                             paceMultiplier = state.aiSpeed.multiplier,
+                            minHeight = layoutProfile.resourceCardMinHeight,
+                            emblemSize = layoutProfile.resourceEmblemSize,
+                            labelFontSize = layoutProfile.resourceLabelFontSize,
+                            countFontSize = layoutProfile.resourceCountFontSize,
+                            badgeFontSize = layoutProfile.resourceBadgeFontSize,
+                            verticalPad = layoutProfile.resourceCardPadV,
+                            useShortLabel = layoutProfile.resourceCardShortLabel,
                             onClick = {
                                 if (canAct && count >= 1) {
                                     viewModel.openModal(ActiveModal.Trade(preselectedGive = res))
@@ -1815,105 +2100,66 @@ private fun BottomPlayerDock(
                     }
                 }
 
-                // 3. Primary Chamfered Action Slab Controls Row
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    if (!state.hasRolled && myTurn) {
+                // 3. Adaptive Action Controls Grid
+                if (layoutProfile.useTwoRowPortraitActions) {
+                    // ROOMY 2-ROW HERO ACTION GRID (Base Game & Spacious/Balanced Seafarers-only):
+                    // Row 1: Prominent Roll Dice / End Turn CTA + Trade + Dev Cards
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(layoutProfile.actionButtonGap)
+                    ) {
+                        if (!state.hasRolled && myTurn) {
+                            DockActionButton(
+                                glyph = if (hasEventCards) AncientGlyph.EVENT_CARD else AncientGlyph.DICE,
+                                label = if (hasEventCards) "Draw Event" else "Roll Dice",
+                                enabled = true,
+                                highlighted = true,
+                                bgColor = Amber400,
+                                borderColor = BronzeGoldTrim,
+                                textColor = Slate950,
+                                glyphTint = Slate950,
+                                height = layoutProfile.primaryCtaHeight,
+                                glyphSize = layoutProfile.primaryCtaGlyphSize,
+                                fontSize = layoutProfile.primaryCtaFontSize,
+                                onClick = { viewModel.rollDiceAction() },
+                                tag = "act_roll_button",
+                                modifier = Modifier.weight(1.85f)
+                            )
+                        } else {
+                            DockActionButton(
+                                glyph = AncientGlyph.END_TURN,
+                                label = "End Turn",
+                                enabled = canAct,
+                                highlighted = canAct,
+                                bgColor = Emerald500,
+                                borderColor = Emerald400,
+                                textColor = Slate950,
+                                glyphTint = Slate950,
+                                height = layoutProfile.primaryCtaHeight,
+                                glyphSize = layoutProfile.primaryCtaGlyphSize,
+                                fontSize = layoutProfile.primaryCtaFontSize,
+                                onClick = { viewModel.endTurnAction() },
+                                tag = "act_end_button",
+                                modifier = Modifier.weight(1.85f)
+                            )
+                        }
+
                         DockActionButton(
-                            glyph = AncientGlyph.DICE,
-                            label = "Roll Dice",
-                            enabled = true,
-                            highlighted = true,
-                            bgColor = Amber400,
-                            borderColor = BronzeGoldTrim,
-                            textColor = Slate950,
-                            glyphTint = Slate950,
-                            onClick = { viewModel.rollDiceAction() },
-                            tag = "act_roll_button",
-                            modifier = Modifier.weight(1.65f)
-                        )
-                    } else {
-                        DockActionButton(
-                            glyph = AncientGlyph.END_TURN,
-                            label = "End Turn",
+                            glyph = AncientGlyph.BALANCE_SCALES,
+                            label = "Trade",
                             enabled = canAct,
-                            highlighted = canAct,
-                            bgColor = Emerald500,
-                            borderColor = Emerald400,
-                            textColor = Slate950,
-                            glyphTint = Slate950,
-                            onClick = { viewModel.endTurnAction() },
-                            tag = "act_end_button",
-                            modifier = Modifier.weight(1.65f)
+                            highlighted = false,
+                            bgColor = TerracottaDark,
+                            borderColor = TerracottaBronze.copy(alpha = 0.7f),
+                            glyphTint = BronzeGoldTrim,
+                            height = layoutProfile.primaryCtaHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
+                            onClick = { viewModel.openModal(ActiveModal.Trade()) },
+                            tag = "act_trade_button",
+                            modifier = Modifier.weight(1.05f)
                         )
-                    }
 
-                    DockActionButton(
-                        glyph = AncientGlyph.ROAD,
-                        label = "Road",
-                        enabled = canRoad,
-                        highlighted = state.uiMode == UiMode.BUILD_ROAD,
-                        onClick = { viewModel.toggleBuildMode(UiMode.BUILD_ROAD) },
-                        tag = "act_road_button",
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    DockActionButton(
-                        glyph = AncientGlyph.SETTLEMENT,
-                        label = "Settle",
-                        enabled = canSettle,
-                        highlighted = state.uiMode == UiMode.BUILD_SETTLEMENT,
-                        onClick = { viewModel.toggleBuildMode(UiMode.BUILD_SETTLEMENT) },
-                        tag = "act_settle_button",
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    DockActionButton(
-                        glyph = AncientGlyph.CITY,
-                        label = "City",
-                        enabled = canCity,
-                        highlighted = state.uiMode == UiMode.BUILD_CITY,
-                        onClick = { viewModel.toggleBuildMode(UiMode.BUILD_CITY) },
-                        tag = "act_city_button",
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    DockActionButton(
-                        glyph = AncientGlyph.BALANCE_SCALES,
-                        label = "Trade",
-                        enabled = canAct,
-                        highlighted = false,
-                        bgColor = TerracottaDark,
-                        borderColor = TerracottaBronze.copy(alpha = 0.7f),
-                        glyphTint = BronzeGoldTrim,
-                        onClick = { viewModel.openModal(ActiveModal.Trade()) },
-                        tag = "act_trade_button",
-                        modifier = Modifier.weight(1f)
-                    )
-
-                    if (isCK) {
-                        val ordinaryCount = p.ordinaryProgressCards.size
-                        val overHandLimit = ordinaryCount > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
-                        DockActionButton(
-                            glyph = AncientGlyph.SCROLL,
-                            label = stringResource(R.string.progress_cards_dock_short_label),
-                            enabled = canOpenDev,
-                            highlighted = overHandLimit,
-                            bgColor = if (overHandLimit) ObsidianMatteSelected else Violet900,
-                            borderColor = if (overHandLimit) Amber400 else Violet400.copy(alpha = 0.55f),
-                            glyphTint = if (overHandLimit) Amber300 else Violet400,
-                            badgeText = stringResource(R.string.progress_cards_dock_count_badge, ordinaryCount),
-                            badgeBgColor = if (overHandLimit) Amber400 else Color(0xFF3B1D6A),
-                            badgeTextColor = if (overHandLimit) Slate950 else Color(0xFFF3E8FF),
-                            badgeBorderColor = if (overHandLimit) BronzeGoldTrim else Violet400,
-                            contentDescriptionOverride = stringResource(R.string.progress_cards_dock_cd, ordinaryCount),
-                            onClick = { viewModel.openModal(ActiveModal.ProgressCards) },
-                            tag = "act_progress_cards_button",
-                            modifier = Modifier.weight(1.25f)
-                        )
-                    } else {
                         val devCount = p.dev.size + p.newDev.size
                         DockActionButton(
                             glyph = AncientGlyph.SCROLL,
@@ -1928,19 +2174,76 @@ private fun BottomPlayerDock(
                             badgeTextColor = Color(0xFFF3E8FF),
                             badgeBorderColor = Violet400,
                             contentDescriptionOverride = stringResource(R.string.dev_cards_dock_cd, devCount),
+                            height = layoutProfile.primaryCtaHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
                             onClick = { viewModel.openModal(ActiveModal.DevCards) },
                             tag = "act_dev_button",
-                            modifier = Modifier.weight(1.2f)
+                            modifier = Modifier.weight(1.1f)
                         )
                     }
-                }
 
-                // 4. Expansion Controls Row (Seafarers & Cities & Knights)
-                if (isSeafarers || isCK) {
+                    // Row 2: Generous Build & Sail Row
+                    val buildRowFontSize = if (isSeafarers) 11.sp else layoutProfile.actionButtonFontSize
+                    val buildRowGlyphSize = if (isSeafarers) 13.5.dp else layoutProfile.actionButtonGlyphSize
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(layoutProfile.actionButtonGap)
                     ) {
+                        if (hasDamagedRoad) {
+                            DockActionButton(
+                                glyph = AncientGlyph.WRENCH,
+                                label = "Repair",
+                                enabled = canRepairRoad,
+                                highlighted = state.uiMode == UiMode.REPAIR_DAMAGED_ROAD || canRepairRoad,
+                                bgColor = Rose950,
+                                borderColor = Rose400,
+                                glyphTint = Rose400,
+                                height = layoutProfile.actionButtonHeight,
+                                glyphSize = buildRowGlyphSize,
+                                fontSize = buildRowFontSize,
+                                onClick = { viewModel.toggleBuildMode(UiMode.REPAIR_DAMAGED_ROAD) },
+                                tag = "act_repair_road_button",
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            DockActionButton(
+                                glyph = AncientGlyph.ROAD,
+                                label = "Road",
+                                enabled = canRoad,
+                                highlighted = state.uiMode == UiMode.BUILD_ROAD,
+                                height = layoutProfile.actionButtonHeight,
+                                glyphSize = buildRowGlyphSize,
+                                fontSize = buildRowFontSize,
+                                onClick = { viewModel.toggleBuildMode(UiMode.BUILD_ROAD) },
+                                tag = "act_road_button",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        DockActionButton(
+                            glyph = AncientGlyph.SETTLEMENT,
+                            label = "Settle",
+                            enabled = canSettle,
+                            highlighted = state.uiMode == UiMode.BUILD_SETTLEMENT,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = buildRowGlyphSize,
+                            fontSize = buildRowFontSize,
+                            onClick = { viewModel.toggleBuildMode(UiMode.BUILD_SETTLEMENT) },
+                            tag = "act_settle_button",
+                            modifier = Modifier.weight(1f)
+                        )
+                        DockActionButton(
+                            glyph = AncientGlyph.CITY,
+                            label = "City",
+                            enabled = canCity,
+                            highlighted = state.uiMode == UiMode.BUILD_CITY,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = buildRowGlyphSize,
+                            fontSize = buildRowFontSize,
+                            onClick = { viewModel.toggleBuildMode(UiMode.BUILD_CITY) },
+                            tag = "act_city_button",
+                            modifier = Modifier.weight(1f)
+                        )
                         if (isSeafarers) {
                             DockActionButton(
                                 glyph = AncientGlyph.SHIP,
@@ -1948,6 +2251,9 @@ private fun BottomPlayerDock(
                                 enabled = canShip,
                                 highlighted = state.uiMode == UiMode.BUILD_SHIP,
                                 glyphTint = Color(0xFF38BDF8),
+                                height = layoutProfile.actionButtonHeight,
+                                glyphSize = buildRowGlyphSize,
+                                fontSize = buildRowFontSize,
                                 onClick = { viewModel.toggleBuildMode(UiMode.BUILD_SHIP) },
                                 tag = "act_ship_button",
                                 modifier = Modifier.weight(1f)
@@ -1958,80 +2264,359 @@ private fun BottomPlayerDock(
                                 enabled = canSailShip,
                                 highlighted = state.uiMode == UiMode.MOVE_SHIP_SELECT || state.uiMode == UiMode.MOVE_SHIP_DEST,
                                 glyphTint = Color(0xFF38BDF8),
+                                height = layoutProfile.actionButtonHeight,
+                                glyphSize = buildRowGlyphSize,
+                                fontSize = buildRowFontSize,
                                 onClick = { viewModel.toggleBuildMode(UiMode.MOVE_SHIP_SELECT) },
                                 tag = "act_sail_ship_button",
                                 modifier = Modifier.weight(1f)
                             )
+                        } else if (hasFishermen) {
+                            DockActionButton(
+                                glyph = AncientGlyph.FISH,
+                                label = "Fish",
+                                enabled = canOpenFishMarket,
+                                highlighted = p.fishTokens.sum() >= 2 && canAct,
+                                bgColor = SeaTeal900,
+                                borderColor = SeaTeal400,
+                                glyphTint = SeaTeal200,
+                                badgeText = "${p.fishTokens.size}",
+                                badgeBgColor = SeaTeal800,
+                                badgeTextColor = Color.White,
+                                badgeBorderColor = SeaTeal200,
+                                height = layoutProfile.actionButtonHeight,
+                                glyphSize = buildRowGlyphSize,
+                                fontSize = buildRowFontSize,
+                                onClick = { viewModel.openModal(ActiveModal.FishMarket) },
+                                tag = "act_fish_market_button",
+                                modifier = Modifier.weight(1.1f)
+                            )
                         }
+                    }
+                    if (isSeafarers && hasFishermen) {
+                        DockActionButton(
+                            glyph = AncientGlyph.FISH,
+                            label = if (state.oldBootHolderId == localPid) "Fish Market • Old Boot" else "Fish Market",
+                            enabled = canOpenFishMarket,
+                            highlighted = p.fishTokens.sum() >= 2 && canAct,
+                            bgColor = SeaTeal900,
+                            borderColor = if (state.oldBootHolderId == localPid) Rose400 else SeaTeal400,
+                            glyphTint = SeaTeal200,
+                            badgeText = "${p.fishTokens.size}/7",
+                            badgeBgColor = SeaTeal800,
+                            badgeTextColor = Color.White,
+                            badgeBorderColor = SeaTeal200,
+                            height = (layoutProfile.actionButtonHeight - 6.dp).coerceAtLeast(42.dp),
+                            glyphSize = buildRowGlyphSize,
+                            fontSize = buildRowFontSize,
+                            onClick = { viewModel.openModal(ActiveModal.FishMarket) },
+                            tag = "act_fish_market_button",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                } else {
+                    // STANDARD MULTI-EXPANSION / COMPACT ACTION ROWS (scaled via layoutProfile)
+                    val stdRowFontSize = if (layoutProfile.densityTier == MatchDensityTier.COMPACT) 10.sp else 10.5.sp
+                    val stdCtaFontSize = if (layoutProfile.densityTier == MatchDensityTier.COMPACT) 10.5.sp else 11.sp
+                    val stdRowGlyphSize = if (layoutProfile.densityTier == MatchDensityTier.COMPACT) 12.5.dp else 13.5.dp
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(layoutProfile.actionButtonGap)
+                    ) {
+                        if (!state.hasRolled && myTurn) {
+                            DockActionButton(
+                                glyph = if (hasEventCards) AncientGlyph.EVENT_CARD else AncientGlyph.DICE,
+                                label = if (hasEventCards) "Draw Event" else "Roll Dice",
+                                enabled = true,
+                                highlighted = true,
+                                bgColor = Amber400,
+                                borderColor = BronzeGoldTrim,
+                                textColor = Slate950,
+                                glyphTint = Slate950,
+                                height = layoutProfile.actionButtonHeight,
+                                glyphSize = stdRowGlyphSize + 1.dp,
+                                fontSize = stdCtaFontSize,
+                                onClick = { viewModel.rollDiceAction() },
+                                tag = "act_roll_button",
+                                modifier = Modifier.weight(1.65f)
+                            )
+                        } else {
+                            DockActionButton(
+                                glyph = AncientGlyph.END_TURN,
+                                label = "End Turn",
+                                enabled = canAct,
+                                highlighted = canAct,
+                                bgColor = Emerald500,
+                                borderColor = Emerald400,
+                                textColor = Slate950,
+                                glyphTint = Slate950,
+                                height = layoutProfile.actionButtonHeight,
+                                glyphSize = stdRowGlyphSize + 1.dp,
+                                fontSize = stdCtaFontSize,
+                                onClick = { viewModel.endTurnAction() },
+                                tag = "act_end_button",
+                                modifier = Modifier.weight(1.65f)
+                            )
+                        }
+
+                        if (hasDamagedRoad) {
+                            DockActionButton(
+                                glyph = AncientGlyph.WRENCH,
+                                label = "Repair",
+                                enabled = canRepairRoad,
+                                highlighted = state.uiMode == UiMode.REPAIR_DAMAGED_ROAD || canRepairRoad,
+                                bgColor = Rose950,
+                                borderColor = Rose400,
+                                glyphTint = Rose400,
+                                height = layoutProfile.actionButtonHeight,
+                                glyphSize = stdRowGlyphSize,
+                                fontSize = stdRowFontSize,
+                                onClick = { viewModel.toggleBuildMode(UiMode.REPAIR_DAMAGED_ROAD) },
+                                tag = "act_repair_road_button",
+                                modifier = Modifier.weight(1f)
+                            )
+                        } else {
+                            DockActionButton(
+                                glyph = AncientGlyph.ROAD,
+                                label = "Road",
+                                enabled = canRoad,
+                                highlighted = state.uiMode == UiMode.BUILD_ROAD,
+                                height = layoutProfile.actionButtonHeight,
+                                glyphSize = stdRowGlyphSize,
+                                fontSize = stdRowFontSize,
+                                onClick = { viewModel.toggleBuildMode(UiMode.BUILD_ROAD) },
+                                tag = "act_road_button",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        DockActionButton(
+                            glyph = AncientGlyph.SETTLEMENT,
+                            label = "Settle",
+                            enabled = canSettle,
+                            highlighted = state.uiMode == UiMode.BUILD_SETTLEMENT,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = stdRowGlyphSize,
+                            fontSize = stdRowFontSize,
+                            onClick = { viewModel.toggleBuildMode(UiMode.BUILD_SETTLEMENT) },
+                            tag = "act_settle_button",
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        DockActionButton(
+                            glyph = AncientGlyph.CITY,
+                            label = "City",
+                            enabled = canCity,
+                            highlighted = state.uiMode == UiMode.BUILD_CITY,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = stdRowGlyphSize,
+                            fontSize = stdRowFontSize,
+                            onClick = { viewModel.toggleBuildMode(UiMode.BUILD_CITY) },
+                            tag = "act_city_button",
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        DockActionButton(
+                            glyph = AncientGlyph.BALANCE_SCALES,
+                            label = "Trade",
+                            enabled = canAct,
+                            highlighted = false,
+                            bgColor = TerracottaDark,
+                            borderColor = TerracottaBronze.copy(alpha = 0.7f),
+                            glyphTint = BronzeGoldTrim,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = stdRowGlyphSize,
+                            fontSize = stdRowFontSize,
+                            onClick = { viewModel.openModal(ActiveModal.Trade()) },
+                            tag = "act_trade_button",
+                            modifier = Modifier.weight(1f)
+                        )
+
                         if (isCK) {
-                            if (hasAlchemistPreRoll) {
+                            val ordinaryCount = p.ordinaryProgressCards.size
+                            val overHandLimit = ordinaryCount > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
+                            DockActionButton(
+                                glyph = AncientGlyph.SCROLL,
+                                label = stringResource(R.string.progress_cards_dock_short_label),
+                                enabled = canOpenDev,
+                                highlighted = overHandLimit,
+                                bgColor = if (overHandLimit) ObsidianMatteSelected else Violet900,
+                                borderColor = if (overHandLimit) Amber400 else Violet400.copy(alpha = 0.55f),
+                                glyphTint = if (overHandLimit) Amber300 else Violet400,
+                                badgeText = stringResource(R.string.progress_cards_dock_count_badge, ordinaryCount),
+                                badgeBgColor = if (overHandLimit) Amber400 else Color(0xFF3B1D6A),
+                                badgeTextColor = if (overHandLimit) Slate950 else Color(0xFFF3E8FF),
+                                badgeBorderColor = if (overHandLimit) BronzeGoldTrim else Violet400,
+                                contentDescriptionOverride = stringResource(R.string.progress_cards_dock_cd, ordinaryCount),
+                                height = layoutProfile.actionButtonHeight,
+                                glyphSize = stdRowGlyphSize,
+                                fontSize = stdRowFontSize,
+                                onClick = { viewModel.openModal(ActiveModal.ProgressCards) },
+                                tag = "act_progress_cards_button",
+                                modifier = Modifier.weight(1.25f)
+                            )
+                        } else {
+                            val devCount = p.dev.size + p.newDev.size
+                            DockActionButton(
+                                glyph = AncientGlyph.SCROLL,
+                                label = stringResource(R.string.dev_cards_dock_short_label),
+                                enabled = canOpenDev,
+                                highlighted = false,
+                                bgColor = Violet900,
+                                borderColor = Violet400.copy(alpha = 0.55f),
+                                glyphTint = Violet400,
+                                badgeText = "$devCount",
+                                badgeBgColor = Color(0xFF3B1D6A),
+                                badgeTextColor = Color(0xFFF3E8FF),
+                                badgeBorderColor = Violet400,
+                                contentDescriptionOverride = stringResource(R.string.dev_cards_dock_cd, devCount),
+                                height = layoutProfile.actionButtonHeight,
+                                glyphSize = stdRowGlyphSize,
+                                fontSize = stdRowFontSize,
+                                onClick = { viewModel.openModal(ActiveModal.DevCards) },
+                                tag = "act_dev_button",
+                                modifier = Modifier.weight(1.2f)
+                            )
+                        }
+                    }
+
+                    // 4. Expansion Controls Row (Seafarers, Cities & Knights & Fishermen)
+                    if (isSeafarers || isCK || hasFishermen) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(layoutProfile.actionButtonGap)
+                        ) {
+                            if (isSeafarers) {
                                 DockActionButton(
-                                    glyph = AncientGlyph.SCIENCE_GEAR,
-                                    label = "Alchemist",
-                                    enabled = true,
-                                    highlighted = true,
-                                    bgColor = Color(0xFF0E3323),
-                                    borderColor = Emerald400,
+                                    glyph = AncientGlyph.SHIP,
+                                    label = "Ship",
+                                    enabled = canShip,
+                                    highlighted = state.uiMode == UiMode.BUILD_SHIP,
+                                    glyphTint = Color(0xFF38BDF8),
+                                    height = layoutProfile.actionButtonHeight,
+                                    glyphSize = stdRowGlyphSize,
+                                    fontSize = stdRowFontSize,
+                                    onClick = { viewModel.toggleBuildMode(UiMode.BUILD_SHIP) },
+                                    tag = "act_ship_button",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DockActionButton(
+                                    glyph = AncientGlyph.COMPASS,
+                                    label = "Sail",
+                                    enabled = canSailShip,
+                                    highlighted = state.uiMode == UiMode.MOVE_SHIP_SELECT || state.uiMode == UiMode.MOVE_SHIP_DEST,
+                                    glyphTint = Color(0xFF38BDF8),
+                                    height = layoutProfile.actionButtonHeight,
+                                    glyphSize = stdRowGlyphSize,
+                                    fontSize = stdRowFontSize,
+                                    onClick = { viewModel.toggleBuildMode(UiMode.MOVE_SHIP_SELECT) },
+                                    tag = "act_sail_ship_button",
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            if (isCK) {
+                                if (hasAlchemistPreRoll) {
+                                    DockActionButton(
+                                        glyph = AncientGlyph.SCIENCE_GEAR,
+                                        label = "Alchemist",
+                                        enabled = true,
+                                        highlighted = true,
+                                        bgColor = Color(0xFF0E3323),
+                                        borderColor = Emerald400,
+                                        glyphTint = Emerald400,
+                                        height = layoutProfile.actionButtonHeight,
+                                        glyphSize = stdRowGlyphSize,
+                                        fontSize = stdRowFontSize,
+                                        onClick = { viewModel.playProgressCard(alchemistIdx) },
+                                        tag = "act_alchemist_button",
+                                        modifier = Modifier.weight(1.1f)
+                                    )
+                                }
+                                val knightModeActive = state.uiMode == UiMode.PLACE_KNIGHT || state.uiMode == UiMode.MOVE_KNIGHT_DEST
+                                DockActionButton(
+                                    glyph = AncientGlyph.HELMET,
+                                    label = if (myKnightsCount > 0) {
+                                        stringResource(R.string.knights_dock_plural_label)
+                                    } else {
+                                        stringResource(R.string.knights_dock_singular_label)
+                                    },
+                                    enabled = canOpenKnights,
+                                    highlighted = knightModeActive || hasSmithUpgradePending,
+                                    bgColor = if (myKnightsCount > 0) ObsidianMatteSelected else ObsidianMatteRaised,
+                                    borderColor = if (knightModeActive || hasSmithUpgradePending) Color(0xFF60A5FA) else BronzeHairline,
+                                    glyphTint = Color(0xFF60A5FA),
+                                    badgeText = if (myKnightsCount > 0) "$myKnightsCount" else null,
+                                    badgeBgColor = Color(0xFF0F2942),
+                                    badgeTextColor = Color(0xFFE0F2FE),
+                                    badgeBorderColor = Color(0xFF60A5FA),
+                                    contentDescriptionOverride = if (myKnightsCount > 0) {
+                                        stringResource(R.string.knights_dock_cd, myKnightsCount)
+                                    } else {
+                                        stringResource(R.string.knights_dock_empty_cd)
+                                    },
+                                    height = layoutProfile.actionButtonHeight,
+                                    glyphSize = stdRowGlyphSize,
+                                    fontSize = stdRowFontSize,
+                                    onClick = {
+                                        if (knightModeActive) {
+                                            viewModel.cancelBuildMode()
+                                        } else {
+                                            viewModel.openModal(ActiveModal.KnightActions(focusedVertexId = null))
+                                        }
+                                    },
+                                    tag = "act_knight_button",
+                                    modifier = Modifier.weight(1.25f)
+                                )
+                                DockActionButton(
+                                    glyph = AncientGlyph.CITY_WALL,
+                                    label = "Wall",
+                                    enabled = canCityWall,
+                                    highlighted = state.uiMode == UiMode.BUILD_CITY_WALL,
                                     glyphTint = Emerald400,
-                                    onClick = { viewModel.playProgressCard(alchemistIdx) },
-                                    tag = "act_alchemist_button",
+                                    height = layoutProfile.actionButtonHeight,
+                                    glyphSize = stdRowGlyphSize,
+                                    fontSize = stdRowFontSize,
+                                    onClick = { viewModel.toggleBuildMode(UiMode.BUILD_CITY_WALL) },
+                                    tag = "act_wall_button",
+                                    modifier = Modifier.weight(1f)
+                                )
+                                DockActionButton(
+                                    glyph = AncientGlyph.METROPOLIS,
+                                    label = "Cities",
+                                    enabled = myTurn && state.uiMode !in blockingModes,
+                                    highlighted = false,
+                                    bgColor = ObsidianMatteSelected,
+                                    borderColor = BronzeHairlineBright,
+                                    glyphTint = BronzeGoldTrim,
+                                    height = layoutProfile.actionButtonHeight,
+                                    glyphSize = stdRowGlyphSize,
+                                    fontSize = stdRowFontSize,
+                                    onClick = { viewModel.openModal(ActiveModal.CityImprovements()) },
+                                    tag = "act_cities_track_button",
                                     modifier = Modifier.weight(1.1f)
                                 )
                             }
-                            val knightModeActive = state.uiMode == UiMode.PLACE_KNIGHT || state.uiMode == UiMode.MOVE_KNIGHT_DEST
-                            DockActionButton(
-                                glyph = AncientGlyph.HELMET,
-                                label = if (myKnightsCount > 0) {
-                                    stringResource(R.string.knights_dock_plural_label)
-                                } else {
-                                    stringResource(R.string.knights_dock_singular_label)
-                                },
-                                enabled = canOpenKnights,
-                                highlighted = knightModeActive || hasSmithUpgradePending,
-                                bgColor = if (myKnightsCount > 0) ObsidianMatteSelected else ObsidianMatteRaised,
-                                borderColor = if (knightModeActive || hasSmithUpgradePending) Color(0xFF60A5FA) else BronzeHairline,
-                                glyphTint = Color(0xFF60A5FA),
-                                badgeText = if (myKnightsCount > 0) "$myKnightsCount" else null,
-                                badgeBgColor = Color(0xFF0F2942),
-                                badgeTextColor = Color(0xFFE0F2FE),
-                                badgeBorderColor = Color(0xFF60A5FA),
-                                contentDescriptionOverride = if (myKnightsCount > 0) {
-                                    stringResource(R.string.knights_dock_cd, myKnightsCount)
-                                } else {
-                                    stringResource(R.string.knights_dock_empty_cd)
-                                },
-                                onClick = {
-                                    if (knightModeActive) {
-                                        viewModel.cancelBuildMode()
-                                    } else {
-                                        viewModel.openModal(ActiveModal.KnightActions(focusedVertexId = null))
-                                    }
-                                },
-                                tag = "act_knight_button",
-                                modifier = Modifier.weight(1.25f)
-                            )
-                            DockActionButton(
-                                glyph = AncientGlyph.CITY_WALL,
-                                label = "Wall",
-                                enabled = canCityWall,
-                                highlighted = state.uiMode == UiMode.BUILD_CITY_WALL,
-                                glyphTint = Emerald400,
-                                onClick = { viewModel.toggleBuildMode(UiMode.BUILD_CITY_WALL) },
-                                tag = "act_wall_button",
-                                modifier = Modifier.weight(1f)
-                            )
-                            DockActionButton(
-                                glyph = AncientGlyph.METROPOLIS,
-                                label = "Cities",
-                                enabled = myTurn && state.uiMode !in blockingModes,
-                                highlighted = false,
-                                bgColor = ObsidianMatteSelected,
-                                borderColor = BronzeHairlineBright,
-                                glyphTint = BronzeGoldTrim,
-                                onClick = { viewModel.openModal(ActiveModal.CityImprovements()) },
-                                tag = "act_cities_track_button",
-                                modifier = Modifier.weight(1.1f)
-                            )
+                            if (hasFishermen) {
+                                DockActionButton(
+                                    glyph = AncientGlyph.FISH,
+                                    label = "Fish",
+                                    enabled = canOpenFishMarket,
+                                    highlighted = p.fishTokens.sum() >= 2 && canAct,
+                                    bgColor = SeaTeal900,
+                                    borderColor = if (state.oldBootHolderId == localPid) Rose400 else SeaTeal400,
+                                    glyphTint = SeaTeal200,
+                                    badgeText = "${p.fishTokens.size}",
+                                    badgeBgColor = SeaTeal800,
+                                    badgeTextColor = Color.White,
+                                    badgeBorderColor = SeaTeal200,
+                                    height = layoutProfile.actionButtonHeight,
+                                    glyphSize = stdRowGlyphSize,
+                                    fontSize = stdRowFontSize,
+                                    onClick = { viewModel.openModal(ActiveModal.FishMarket) },
+                                    tag = "act_fish_market_button",
+                                    modifier = Modifier.weight(1.1f)
+                                )
+                            }
                         }
                     }
                 }
@@ -2058,7 +2643,9 @@ internal fun DockActionButton(
     badgeTextColor: Color = Slate100,
     badgeBorderColor: Color = BronzeHairline,
     contentDescriptionOverride: String? = null,
-    height: Dp = 37.dp,
+    height: Dp = 40.dp,
+    glyphSize: Dp? = null,
+    fontSize: TextUnit? = null,
     compact: Boolean = false
 ) {
     val isActiveBuildToggle = highlighted && bgColor == ObsidianMatteRaised
@@ -2067,6 +2654,8 @@ internal fun DockActionButton(
     val finalTextColor = if (isActiveBuildToggle) Slate950 else textColor
     val finalGlyphTint = if (isActiveBuildToggle) Slate950 else glyphTint
     val hasBadge = !badgeText.isNullOrEmpty()
+    val resolvedGlyphSize = glyphSize ?: if (compact) 11.5.dp else 13.dp
+    val resolvedFontSize = fontSize ?: if (compact) 9.5.sp else 10.5.sp
 
     Box(
         modifier = modifier
@@ -2095,8 +2684,8 @@ internal fun DockActionButton(
                 )
                 .testTag(tag)
                 .padding(
-                    start = if (hasBadge || compact) 3.dp else 4.dp,
-                    end = if (hasBadge || compact) 3.dp else 4.dp,
+                    start = if (hasBadge || compact) 3.dp else 5.dp,
+                    end = if (hasBadge || compact) 3.dp else 5.dp,
                     top = if (hasBadge) 3.dp else 0.dp
                 ),
             horizontalArrangement = Arrangement.Center,
@@ -2105,13 +2694,13 @@ internal fun DockActionButton(
             AncientGlyphIcon(
                 glyph = glyph,
                 tint = finalGlyphTint,
-                size = if (compact) 11.5.dp else 12.5.dp
+                size = resolvedGlyphSize
             )
-            Spacer(modifier = Modifier.width(if (hasBadge || compact) 2.5.dp else 3.dp))
+            Spacer(modifier = Modifier.width(if (hasBadge || compact) 3.dp else 4.dp))
             Text(
                 text = label,
                 color = finalTextColor,
-                fontSize = if (compact) 9.5.sp else 10.sp,
+                fontSize = resolvedFontSize,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis

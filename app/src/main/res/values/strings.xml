@@ -71,4 +71,8 @@
     <string name="opponent_card_alert_impact_header">IMPACT ON YOU</string>
     <string name="opponent_card_alert_stolen_card">STOLEN: %1$s (%2$s)</string>
     <string name="opponent_card_alert_dismiss">Got It</string>
+    <string name="board_viewport_fill">Fill</string>
+    <string name="board_viewport_fit">Fit</string>
+    <string name="board_viewport_fill_cd">Zoom map to fill screen</string>
+    <string name="board_viewport_fit_cd">Reset map to fit entire island</string>
 </resources>

@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -379,6 +381,13 @@ fun ResourceHandCard(
     harvestGlowCount: Int = 0,
     paceMultiplier: Float = 1.6f,
     compact: Boolean = false,
+    minHeight: Dp = if (compact) 48.dp else 54.dp,
+    emblemSize: Dp = if (compact) 17.dp else 21.dp,
+    labelFontSize: TextUnit = if (compact) 7.sp else 8.sp,
+    countFontSize: TextUnit = if (compact) 13.sp else 14.5.sp,
+    badgeFontSize: TextUnit = if (compact) 6.5.sp else 7.5.sp,
+    verticalPad: Dp = if (compact) 3.dp else 4.dp,
+    useShortLabel: Boolean = compact,
     modifier: Modifier = Modifier
 ) {
     val hasRobbedPop = deltaPops.any { it.isRobbed }
@@ -441,6 +450,7 @@ fun ResourceHandCard(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(min = minHeight)
                 .alpha(if (count == 0 && !isGlowing) 0.45f else 1f)
                 .clip(AncientShapes.Button)
                 .background(bgBrush)
@@ -452,8 +462,8 @@ fun ResourceHandCard(
                 .clickable(onClick = onClick)
                 .testTag("res_card_${resource.name.lowercase()}")
                 .padding(
-                    vertical = if (compact) 3.dp else 4.dp,
-                    horizontal = if (compact) 2.dp else 3.dp
+                    vertical = verticalPad,
+                    horizontal = if (compact) 2.5.dp else 3.5.dp
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -469,9 +479,9 @@ fun ResourceHandCard(
                     Text(
                         text = "$tradeRate:1",
                         color = Amber300,
-                        fontSize = if (compact) 6.5.sp else 7.5.sp,
+                        fontSize = badgeFontSize,
                         fontWeight = FontWeight.Black,
-                        lineHeight = 8.sp
+                        lineHeight = badgeFontSize * 1.15f
                     )
                 }
             }
@@ -488,33 +498,33 @@ fun ResourceHandCard(
                     Text(
                         text = "+$harvestGlowCount",
                         color = Slate950,
-                        fontSize = if (compact) 6.5.sp else 7.5.sp,
+                        fontSize = badgeFontSize,
                         fontWeight = FontWeight.Black,
-                        lineHeight = 8.sp
+                        lineHeight = badgeFontSize * 1.15f
                     )
                 }
             }
 
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                verticalArrangement = Arrangement.spacedBy(if (minHeight >= 66.dp) 2.dp else 0.5.dp, Alignment.CenterVertically)
             ) {
-                ResourceEmblem(resource = resource, size = if (compact) 17.dp else 21.dp)
+                ResourceEmblem(resource = resource, size = emblemSize)
                 Text(
-                    text = if (compact) resource.shortCode else resource.displayName.uppercase(),
+                    text = if (useShortLabel) resource.shortCode else resource.displayName.uppercase(),
                     color = Amber200,
-                    fontSize = if (compact) 7.sp else 8.sp,
+                    fontSize = labelFontSize,
                     fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = if (compact) 0.1.sp else 0.3.sp,
-                    lineHeight = if (compact) 8.5.sp else 10.sp,
+                    letterSpacing = if (useShortLabel) 0.1.sp else 0.35.sp,
+                    lineHeight = labelFontSize * 1.2f,
                     maxLines = 1
                 )
                 Text(
                     text = count.toString(),
                     color = Color.White,
-                    fontSize = if (compact) 13.sp else 14.5.sp,
+                    fontSize = countFontSize,
                     fontWeight = FontWeight.Black,
-                    lineHeight = if (compact) 14.sp else 16.sp
+                    lineHeight = countFontSize * 1.1f
                 )
             }
         }
@@ -1668,6 +1678,34 @@ fun AwardEmblemCanvas(
                 }
                 drawPath(sail, color = Color(0xFFFFFBEB))
                 drawPath(sail, color = Color(0xFFF59E0B), style = Stroke(width = 1.4f * sx))
+            }
+
+            AwardType.HARBORMASTER -> {
+                // Carved nautical anchor in sea-glass teal and brass
+                drawCircle(
+                    color = Color(0xFF2FA4B8),
+                    radius = 5f * sx,
+                    center = Offset(24f * sx, 12f * sy),
+                    style = Stroke(width = 2.6f * sx)
+                )
+                drawLine(
+                    color = Color(0xFFFEF08A),
+                    start = Offset(24f * sx, 17f * sy),
+                    end = Offset(24f * sx, 38f * sy),
+                    strokeWidth = 3f * sx
+                )
+                drawLine(
+                    color = Color(0xFFFEF08A),
+                    start = Offset(15f * sx, 22f * sy),
+                    end = Offset(33f * sx, 22f * sy),
+                    strokeWidth = 2.6f * sx
+                )
+                val flukes = Path().apply {
+                    moveTo(12f * sx, 30f * sy)
+                    quadraticTo(14f * sx, 40f * sy, 24f * sx, 40f * sy)
+                    quadraticTo(34f * sx, 40f * sy, 36f * sx, 30f * sy)
+                }
+                drawPath(flukes, color = Color(0xFF2FA4B8), style = Stroke(width = 3f * sx))
             }
         }
     }

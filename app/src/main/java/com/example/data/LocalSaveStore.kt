@@ -2,6 +2,7 @@ package com.example.data
 
 import com.example.domain.BoardGenerator
 import com.example.domain.ExpansionRulesEngine
+import com.example.domain.TradersRulesEngine
 import com.example.model.ActiveModal
 import com.example.model.AiDifficulty
 import com.example.model.AiSpeed
@@ -13,6 +14,8 @@ import com.example.model.CityImprovementTrack
 import com.example.model.CommodityType
 import com.example.model.DevCardType
 import com.example.model.DiceRollRecord
+import com.example.model.EventCard
+import com.example.model.EventCardKind
 import com.example.model.EventDieFace
 import com.example.model.ExpansionMode
 import com.example.model.GameBoard
@@ -29,11 +32,14 @@ import com.example.model.PlayerState
 import com.example.model.ProgressCardDeck
 import com.example.model.ProgressCardType
 import com.example.model.ResourceType
+import com.example.model.RivalTradeDecision
+import com.example.model.RivalTradeProposal
 import com.example.model.SaveSlotSummary
 import com.example.model.SeafarersScenario
 import com.example.model.ShipPiece
 import com.example.model.TerrainType
 import com.example.model.TokenColor
+import com.example.model.TradersVariantConfig
 import com.example.model.UiMode
 import com.example.viewmodel.AppUiState
 import java.io.File
@@ -99,7 +105,17 @@ data class SavedMatchPayload(
     val pendingHumanPillage: Map<Int, List<Int>> = emptyMap(),
     val pendingBarbarianDeckPicks: Map<Int, ActiveModal.BarbarianRewardDeckPicker> = emptyMap(),
     val pendingProgressCardDiscards: Map<Int, ProgressCardType?> = emptyMap(),
-    val activeHumanTradeOffer: HumanTradeOffer? = null
+    val activeHumanTradeOffer: HumanTradeOffer? = null,
+    // Traders & Barbarians variants state (v4 backward-compatible)
+    val tradersConfig: TradersVariantConfig = TradersVariantConfig(),
+    val harbormasterOwner: Int? = null,
+    val eventDeck: List<EventCard> = emptyList(),
+    val epidemicActiveThisRoll: Boolean = false,
+    val damagedRoads: Set<Int> = emptySet(),
+    val pendingEarthquakePlayers: List<Int> = emptyList(),
+    val fishPool: List<Int> = emptyList(),
+    val oldBootHolderId: Int? = null,
+    val freeShipsFishLeft: Int = 0
 )
 
 /**
@@ -145,7 +161,8 @@ class LocalSaveStore(private val saveDir: File) {
                 longestRoadOwner = state.longestRoadOwner,
                 largestArmyOwner = state.largestArmyOwner,
                 metropolises = state.metropolises,
-                merchant = state.merchant
+                merchant = state.merchant,
+                harbormasterOwner = state.harbormasterOwner
             )
             val currentPlayerName = state.players.getOrNull(state.currentPlayer)?.name ?: "You"
             val summary = SaveSlotSummary(
@@ -161,7 +178,8 @@ class LocalSaveStore(private val saveDir: File) {
                 difficulty = state.activeAiDifficulty,
                 currentPlayerName = currentPlayerName,
                 expansionMode = state.board.expansionMode,
-                seafarersScenario = state.board.seafarersScenario
+                seafarersScenario = state.board.seafarersScenario,
+                tradersConfig = state.tradersConfig
             )
 
             val json = SaveJsonCodec.encode(summary, state)
@@ -230,7 +248,12 @@ internal object SaveJsonCodec {
                 "difficulty" to summary.difficulty.name,
                 "currentPlayerName" to summary.currentPlayerName,
                 "expansionMode" to summary.expansionMode.name,
-                "seafarersScenario" to summary.seafarersScenario.name
+                "seafarersScenario" to summary.seafarersScenario.name,
+                "tradersConfig" to linkedMapOf(
+                    "enableHarbormaster" to summary.tradersConfig.enableHarbormaster,
+                    "enableEventCards" to summary.tradersConfig.enableEventCards,
+                    "enableFishermen" to summary.tradersConfig.enableFishermen
+                )
             ),
             "config" to linkedMapOf(
                 "playerCount" to state.playerCount,
@@ -242,6 +265,11 @@ internal object SaveJsonCodec {
                 "soundEnabled" to state.soundEnabled,
                 "expansionMode" to state.board.expansionMode.name,
                 "seafarersScenario" to state.board.seafarersScenario.name,
+                "tradersConfig" to linkedMapOf(
+                    "enableHarbormaster" to state.tradersConfig.enableHarbormaster,
+                    "enableEventCards" to state.tradersConfig.enableEventCards,
+                    "enableFishermen" to state.tradersConfig.enableFishermen
+                ),
                 "randomizerConfig" to linkedMapOf(
                     "randomizeHexes" to state.randomizerConfig.randomizeHexes,
                     "randomizeNumbers" to state.randomizerConfig.randomizeNumbers,
@@ -256,7 +284,9 @@ internal object SaveJsonCodec {
                 "hexNumbers" to state.board.hexes.map { it.number },
                 "hexIsFog" to state.board.hexes.map { it.isFog },
                 "harborTypes" to state.board.harbors.map { it.type.name },
-                "harborEdgeIds" to state.board.harbors.map { it.edgeId }
+                "harborEdgeIds" to state.board.harbors.map { it.edgeId },
+                "fishingGroundEdgeIds" to state.board.fishingGrounds.map { it.edgeId },
+                "fishingGroundNumbers" to state.board.fishingGrounds.map { it.number }
             ),
             "players" to state.players.map { p ->
                 linkedMapOf(
@@ -280,7 +310,8 @@ internal object SaveJsonCodec {
                     "defenderVp" to p.defenderVp,
                     "foreignIslandVp" to p.foreignIslandVp,
                     "claimedIslands" to p.claimedIslands.toList(),
-                    "homeIslandId" to p.homeIslandId
+                    "homeIslandId" to p.homeIslandId,
+                    "fishTokens" to p.fishTokens
                 )
             },
             "match" to linkedMapOf(
@@ -380,9 +411,36 @@ internal object SaveJsonCodec {
                         "giveComm" to offer.giveComm.entries.associate { (cm, c) -> cm.name to c },
                         "wantComm" to offer.wantComm.entries.associate { (cm, c) -> cm.name to c },
                         "targetPlayerIds" to offer.targetPlayerIds,
-                        "responses" to offer.responses.entries.associate { (pid, d) -> pid.toString() to d.name }
+                        "responses" to offer.responses.entries.associate { (pid, d) -> pid.toString() to d.name },
+                        "aiProposals" to offer.aiProposals.entries.associate { (aid, prop) ->
+                            aid.toString() to linkedMapOf(
+                                "rivalId" to prop.rivalId,
+                                "rivalName" to prop.rivalName,
+                                "rivalTitle" to prop.rivalTitle,
+                                "decision" to prop.decision.name,
+                                "dialogue" to prop.dialogue,
+                                "moodTag" to prop.moodTag,
+                                "playerGives" to prop.playerGives.entries.associate { (r, c) -> r.name to c },
+                                "playerReceives" to prop.playerReceives.entries.associate { (r, c) -> r.name to c },
+                                "playerGivesComm" to prop.playerGivesComm.entries.associate { (cm, c) -> cm.name to c },
+                                "playerReceivesComm" to prop.playerReceivesComm.entries.associate { (cm, c) -> cm.name to c }
+                            )
+                        },
+                        "isAiInitiated" to offer.isAiInitiated,
+                        "proclamation" to offer.proclamation,
+                        "moodTag" to offer.moodTag,
+                        "expiresAtMillis" to offer.expiresAtMillis
                     )
-                }
+                },
+                // Traders & Barbarians variant state
+                "harbormasterOwner" to state.harbormasterOwner,
+                "eventDeck" to state.eventDeck.map { it.id },
+                "epidemicActiveThisRoll" to state.epidemicActiveThisRoll,
+                "damagedRoads" to state.damagedRoads.toList(),
+                "pendingEarthquakePlayers" to state.pendingEarthquakePlayers,
+                "fishPool" to state.fishPool,
+                "oldBootHolderId" to state.oldBootHolderId,
+                "freeShipsFishLeft" to state.freeShipsFishLeft
             )
         )
         return root
@@ -430,6 +488,15 @@ internal object SaveJsonCodec {
                 "type" to "HUMAN_TRADE_RESPONSE",
                 "responderId" to modal.responderId
             )
+            is ActiveModal.TableTradeBoard -> linkedMapOf(
+                "type" to "TABLE_TRADE_BOARD"
+            )
+            is ActiveModal.FishStealPicker -> linkedMapOf(
+                "type" to "FISH_STEAL_PICKER",
+                "targets" to modal.targets
+            )
+            is ActiveModal.FishFreeRoadOrShipPicker -> linkedMapOf("type" to "FISH_FREE_ROAD_OR_SHIP")
+            is ActiveModal.FishProgressDeckPicker -> linkedMapOf("type" to "FISH_PROGRESS_DECK")
             else -> null
         }
     }
@@ -463,6 +530,15 @@ internal object SaveJsonCodec {
             boardObj.strOr("seafarersScenario", cfgObj.strOr("seafarersScenario", "NEW_SHORES"))
         ) ?: SeafarersScenario.NEW_SHORES
 
+        val tradersObj = cfgObj["tradersConfig"] as? Map<String, Any?>
+            ?: sumObj["tradersConfig"] as? Map<String, Any?>
+            ?: emptyMap()
+        val tradersConfig = TradersVariantConfig(
+            enableHarbormaster = tradersObj.boolOr("enableHarbormaster", false),
+            enableEventCards = tradersObj.boolOr("enableEventCards", false),
+            enableFishermen = tradersObj.boolOr("enableFishermen", false)
+        )
+
         val terrains = (boardObj["hexTerrains"] as? List<Any?>)?.mapNotNull {
             (it as? String)?.let { name -> enumValueOrNull<TerrainType>(name) }
         } ?: return null
@@ -478,6 +554,12 @@ internal object SaveJsonCodec {
         val harborEdgeIds = (boardObj["harborEdgeIds"] as? List<Any?>)?.mapNotNull {
             (it as? Number)?.toInt()
         }
+        val fgEdgeIds = (boardObj["fishingGroundEdgeIds"] as? List<Any?>)?.mapNotNull {
+            (it as? Number)?.toInt()
+        }
+        val fgNumbers = (boardObj["fishingGroundNumbers"] as? List<Any?>)?.mapNotNull {
+            (it as? Number)?.toInt()
+        }
 
         val board = BoardGenerator.buildBoardFromSavedLayout(
             terrains = terrains,
@@ -487,7 +569,10 @@ internal object SaveJsonCodec {
             expansionMode = expansionMode,
             seafarersScenario = seafarersScenario,
             hexIsFog = hexIsFog,
-            harborEdgeIds = harborEdgeIds
+            harborEdgeIds = harborEdgeIds,
+            tradersConfig = tradersConfig,
+            fishingGroundEdgeIds = fgEdgeIds,
+            fishingGroundNumbers = fgNumbers
         )
 
         val players = playersArr.mapNotNull { item ->
@@ -538,7 +623,8 @@ internal object SaveJsonCodec {
                 defenderVp = pObj.intOr("defenderVp", 0),
                 foreignIslandVp = pObj.intOr("foreignIslandVp", 0),
                 claimedIslands = claimed,
-                homeIslandId = (pObj["homeIslandId"] as? Number)?.toInt()
+                homeIslandId = (pObj["homeIslandId"] as? Number)?.toInt(),
+                fishTokens = (pObj["fishTokens"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
             )
         }
         if (players.isEmpty()) return null
@@ -696,6 +782,13 @@ internal object SaveJsonCodec {
             "TRADE_MONOPOLY" -> ActiveModal.TradeMonopoly
             "RESOURCE_MONOPOLY" -> ActiveModal.ResourceMonopoly
             "ALCHEMIST_DICE" -> ActiveModal.AlchemistDice
+            "FISH_STEAL_PICKER" -> {
+                val targets = (pendingModalObj["targets"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() }
+                    ?: emptyList()
+                if (targets.isNotEmpty()) ActiveModal.FishStealPicker(targets) else null
+            }
+            "FISH_FREE_ROAD_OR_SHIP" -> ActiveModal.FishFreeRoadOrShipPicker
+            "FISH_PROGRESS_DECK" -> ActiveModal.FishProgressDeckPicker
             else -> null
         }
 
@@ -716,7 +809,8 @@ internal object SaveJsonCodec {
             difficulty = enumValueOrNull<AiDifficulty>(sumObj.strOr("difficulty", activeDiff.name)) ?: activeDiff,
             currentPlayerName = sumObj.strOr("currentPlayerName", players.first().name),
             expansionMode = enumValueOrNull<ExpansionMode>(sumObj.strOr("expansionMode", expansionMode.name)) ?: expansionMode,
-            seafarersScenario = enumValueOrNull<SeafarersScenario>(sumObj.strOr("seafarersScenario", seafarersScenario.name)) ?: seafarersScenario
+            seafarersScenario = enumValueOrNull<SeafarersScenario>(sumObj.strOr("seafarersScenario", seafarersScenario.name)) ?: seafarersScenario,
+            tradersConfig = tradersConfig
         )
 
         val pendingDiscards = (matchObj["pendingHumanDiscards"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
@@ -781,6 +875,44 @@ internal object SaveJsonCodec {
                 val dec = (v as? String)?.let { enumValueOrNull<HumanTradeDecision>(it) } ?: HumanTradeDecision.PENDING
                 pid to dec
             }?.toMap() ?: targets.associateWith { HumanTradeDecision.PENDING }
+            val aiProposalsMap = (o["aiProposals"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+                val aid = k.toIntOrNull() ?: return@mapNotNull null
+                val pm = v as? Map<String, Any?> ?: return@mapNotNull null
+                val dec = (pm["decision"] as? String)?.let { enumValueOrNull<RivalTradeDecision>(it) }
+                    ?: RivalTradeDecision.REJECT
+                val pGives = (pm["playerGives"] as? Map<String, Any?>)?.entries?.mapNotNull { (rk, rv) ->
+                    val r = enumValueOrNull<ResourceType>(rk) ?: return@mapNotNull null
+                    val c = (rv as? Number)?.toInt() ?: return@mapNotNull null
+                    r to c
+                }?.toMap() ?: emptyMap()
+                val pRec = (pm["playerReceives"] as? Map<String, Any?>)?.entries?.mapNotNull { (rk, rv) ->
+                    val r = enumValueOrNull<ResourceType>(rk) ?: return@mapNotNull null
+                    val c = (rv as? Number)?.toInt() ?: return@mapNotNull null
+                    r to c
+                }?.toMap() ?: emptyMap()
+                val pGivesComm = (pm["playerGivesComm"] as? Map<String, Any?>)?.entries?.mapNotNull { (ck, cv) ->
+                    val cm = enumValueOrNull<CommodityType>(ck) ?: return@mapNotNull null
+                    val c = (cv as? Number)?.toInt() ?: return@mapNotNull null
+                    cm to c
+                }?.toMap() ?: emptyMap()
+                val pRecComm = (pm["playerReceivesComm"] as? Map<String, Any?>)?.entries?.mapNotNull { (ck, cv) ->
+                    val cm = enumValueOrNull<CommodityType>(ck) ?: return@mapNotNull null
+                    val c = (cv as? Number)?.toInt() ?: return@mapNotNull null
+                    cm to c
+                }?.toMap() ?: emptyMap()
+                aid to RivalTradeProposal(
+                    rivalId = pm.intOr("rivalId", aid),
+                    rivalName = pm.strOr("rivalName", "AI"),
+                    rivalTitle = pm.strOr("rivalTitle", ""),
+                    decision = dec,
+                    dialogue = pm.strOr("dialogue", ""),
+                    moodTag = pm.strOr("moodTag", ""),
+                    playerGives = pGives,
+                    playerReceives = pRec,
+                    playerGivesComm = pGivesComm,
+                    playerReceivesComm = pRecComm
+                )
+            }?.toMap() ?: emptyMap()
             HumanTradeOffer(
                 id = o.intOr("id", 1),
                 proposerId = o.intOr("proposerId", 0),
@@ -789,17 +921,24 @@ internal object SaveJsonCodec {
                 targetPlayerIds = targets,
                 responses = responses,
                 giveComm = giveCommMap,
-                wantComm = wantCommMap
+                wantComm = wantCommMap,
+                aiProposals = aiProposalsMap,
+                isAiInitiated = o.boolOr("isAiInitiated", false),
+                proclamation = o.strOr("proclamation", ""),
+                moodTag = o.strOr("moodTag", ""),
+                expiresAtMillis = (o["expiresAtMillis"] as? Number)?.toLong()
             )
         }
 
-        val pendingModalFinal = if (pendingModalObj?.get("type") as? String == "HUMAN_TRADE_RESPONSE" && activeHumanTradeOffer != null) {
-            ActiveModal.HumanTradeResponse(
-                offer = activeHumanTradeOffer,
-                responderId = pendingModalObj.intOr("responderId", 0)
-            )
-        } else {
-            pendingModal
+        val pendingModalFinal = when {
+            pendingModalObj?.get("type") as? String == "HUMAN_TRADE_RESPONSE" && activeHumanTradeOffer != null ->
+                ActiveModal.HumanTradeResponse(
+                    offer = activeHumanTradeOffer,
+                    responderId = pendingModalObj.intOr("responderId", 0)
+                )
+            pendingModalObj?.get("type") as? String == "TABLE_TRADE_BOARD" && activeHumanTradeOffer != null ->
+                ActiveModal.TableTradeBoard(offer = activeHumanTradeOffer)
+            else -> pendingModal
         }
 
         val savedPlayMode = enumValueOrNull<PlayMode>(cfgObj.strOr("playMode", "SOLO"))
@@ -807,18 +946,34 @@ internal object SaveJsonCodec {
 
         val rawRobberHex = matchObj.intOr(
             "robberHex",
-            if (expansionMode.hasCitiesAndKnights) -1 else board.desertHexId
+            if (expansionMode.hasCitiesAndKnights || tradersConfig.enableFishermen) -1 else board.desertHexId
         )
         val firstBarbarianAttackResolved = if (matchObj.containsKey("firstBarbarianAttackResolved")) {
             matchObj.boolOr("firstBarbarianAttackResolved", !expansionMode.hasCitiesAndKnights)
         } else {
             !expansionMode.hasCitiesAndKnights || rawRobberHex >= 0
         }
-        val decodedRobberHex = if (expansionMode.hasCitiesAndKnights && !firstBarbarianAttackResolved && rawRobberHex < 0) {
+        val allowOffBoardRobber = tradersConfig.enableFishermen ||
+            tradersConfig.enableEventCards ||
+            (expansionMode.hasCitiesAndKnights && !firstBarbarianAttackResolved)
+        val decodedRobberHex = if (allowOffBoardRobber && rawRobberHex < 0) {
             -1
         } else {
             rawRobberHex.coerceIn(0, board.hexes.lastIndex)
         }
+
+        val eventDeck = (matchObj["eventDeck"] as? List<Any?>)?.mapNotNull { raw ->
+            val id = raw as? String ?: return@mapNotNull null
+            TradersRulesEngine.eventCardById(id)
+                ?: if (id == "masked") EventCard("masked", 0, EventCardKind.CALM_HARVEST) else null
+        } ?: emptyList()
+        val damagedRoads = (matchObj["damagedRoads"] as? List<Any?>)
+            ?.mapNotNull { (it as? Number)?.toInt() }
+            ?.toSet() ?: emptySet()
+        val pendingEarthquakePlayers = (matchObj["pendingEarthquakePlayers"] as? List<Any?>)
+            ?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
+        val fishPool = (matchObj["fishPool"] as? List<Any?>)
+            ?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
 
         return SavedMatchPayload(
             summary = summary,
@@ -879,7 +1034,16 @@ internal object SaveJsonCodec {
             pendingHumanPillage = pendingPillage,
             pendingBarbarianDeckPicks = pendingBarbarianDeckPicks,
             pendingProgressCardDiscards = pendingProgressDiscards,
-            activeHumanTradeOffer = activeHumanTradeOffer
+            activeHumanTradeOffer = activeHumanTradeOffer,
+            tradersConfig = tradersConfig,
+            harbormasterOwner = (matchObj["harbormasterOwner"] as? Number)?.toInt(),
+            eventDeck = eventDeck,
+            epidemicActiveThisRoll = matchObj.boolOr("epidemicActiveThisRoll", false),
+            damagedRoads = damagedRoads,
+            pendingEarthquakePlayers = pendingEarthquakePlayers,
+            fishPool = fishPool,
+            oldBootHolderId = (matchObj["oldBootHolderId"] as? Number)?.toInt(),
+            freeShipsFishLeft = matchObj.intOr("freeShipsFishLeft", 0)
         )
     }
 

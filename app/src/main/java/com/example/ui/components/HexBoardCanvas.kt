@@ -50,6 +50,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionRulesEngine
+import com.example.domain.TradersRulesEngine
 import com.example.model.BoardPieceAnim
 import com.example.model.BoardPieceAnimKind
 import com.example.model.Building
@@ -148,6 +149,8 @@ fun HexBoardCanvas(
     selectedMoveShipEdge: Int? = null,
     selectedKnightVertex: Int? = null,
     inventorFirstHexId: Int? = null,
+    damagedRoads: Set<Int> = emptySet(),
+    pendingEarthquakePlayers: List<Int> = emptyList(),
     turnNumber: Int = 1,
     robberHex: Int = board.desertHexId,
     robberInFlight: Boolean = false,
@@ -167,7 +170,8 @@ fun HexBoardCanvas(
     onViewportChanged: ((BoardViewportTransform) -> Unit)? = null,
     onVertexTap: ((Int) -> Unit)? = null,
     onEdgeTap: ((Int) -> Unit)? = null,
-    onHexTap: ((Int) -> Unit)? = null
+    onHexTap: ((Int) -> Unit)? = null,
+    onDoubleTapBoard: (() -> Unit)? = null
 ) {
     val bMinX = board.minX
     val bMinY = board.minY
@@ -215,7 +219,7 @@ fun HexBoardCanvas(
     }
 
     val routeEdgesInfo = remember(
-        board, uiMode, currentPlayer, setupLastSettlement, setupRouteIsShip, players, buildings, roads, ships, knights, pirateHex, selectedMoveShipEdge, turnNumber
+        board, uiMode, currentPlayer, setupLastSettlement, setupRouteIsShip, players, buildings, roads, ships, knights, pirateHex, selectedMoveShipEdge, damagedRoads, pendingEarthquakePlayers, turnNumber
     ) {
         if (isPreview) emptyList<Int>() to false
         else when (uiMode) {
@@ -236,11 +240,11 @@ fun HexBoardCanvas(
                 (if (shipMode) shipE else roadE) to shipMode
             }
             UiMode.BUILD_ROAD -> CatanRulesEngine.getValidRoadEdges(
-                currentPlayer, null, board, buildings, roads, ships, knights
+                currentPlayer, null, board, buildings, roads, ships, knights, damagedRoads
             ) to false
             UiMode.FREE_ROAD -> {
                 val roadE = CatanRulesEngine.getValidRoadEdges(
-                    currentPlayer, null, board, buildings, roads, ships, knights
+                    currentPlayer, null, board, buildings, roads, ships, knights, damagedRoads
                 )
                 val shipsLeft = players.getOrNull(currentPlayer)?.shipsLeft ?: 0
                 val shipE = if (board.expansionMode.hasSeafarers && shipsLeft > 0) {
@@ -254,7 +258,7 @@ fun HexBoardCanvas(
                 }
                 (if (shipMode) shipE else roadE) to shipMode
             }
-            UiMode.BUILD_SHIP -> ExpansionRulesEngine.getValidShipEdges(
+            UiMode.BUILD_SHIP, UiMode.FREE_SHIP_FISH -> ExpansionRulesEngine.getValidShipEdges(
                 currentPlayer, null, board, buildings, roads, ships, knights, pirateHex
             ) to true
             UiMode.MOVE_SHIP_SELECT -> ExpansionRulesEngine.getMovableShipEdges(
@@ -272,6 +276,16 @@ fun HexBoardCanvas(
             UiMode.DIPLOMAT_REMOVE_ROAD -> ExpansionRulesEngine.getRemovableDiplomatRoads(
                 board, buildings, roads
             ) to false
+            UiMode.EARTHQUAKE_DAMAGE_ROAD -> {
+                val eqPid = pendingEarthquakePlayers.firstOrNull()
+                val edges = if (eqPid != null) {
+                    TradersRulesEngine.getUndamagedRoadsForPlayer(eqPid, roads, damagedRoads)
+                } else emptyList()
+                edges to false
+            }
+            UiMode.REPAIR_DAMAGED_ROAD -> TradersRulesEngine.getDamagedRoadsForPlayer(
+                currentPlayer, roads, damagedRoads
+            ) to false
             else -> emptyList<Int>() to false
         }
     }
@@ -282,10 +296,10 @@ fun HexBoardCanvas(
         if (isPreview) emptyList()
         else when (uiMode) {
             UiMode.MOVE_ROBBER ->
-                board.hexes.filter { it.isVisibleLand && it.id != robberHex }.map { it.id }
+                board.hexes.filter { it.isVisibleLand && it.terrain.isRobberAllowed && it.id != robberHex }.map { it.id }
             UiMode.MOVE_ROBBER_OR_PIRATE ->
                 board.hexes.filter { h ->
-                    (h.isVisibleLand && h.id != robberHex) ||
+                    (h.isVisibleLand && h.terrain.isRobberAllowed && h.id != robberHex) ||
                         (h.isVisibleWater && h.id != pirateHex)
                 }.map { it.id }
             UiMode.PLACE_MERCHANT ->
@@ -370,7 +384,15 @@ fun HexBoardCanvas(
                         bWUnits,
                         bHUnits
                     ) {
-                        detectTapGestures { tapOffset ->
+                        val idleDoubleTap: ((Offset) -> Unit)? =
+                            if (uiMode == UiMode.IDLE && onDoubleTapBoard != null) {
+                                { onDoubleTapBoard() }
+                            } else {
+                                null
+                            }
+                        detectTapGestures(
+                            onDoubleTap = idleDoubleTap
+                        ) { tapOffset ->
                             val t = BoardViewportTransform(
                                 rootTopLeft = currentTransform.rootTopLeft,
                                 canvasSize = Size(size.width.toFloat(), size.height.toFloat()),
@@ -403,9 +425,12 @@ fun HexBoardCanvas(
                                 UiMode.BUILD_ROAD,
                                 UiMode.FREE_ROAD,
                                 UiMode.BUILD_SHIP,
+                                UiMode.FREE_SHIP_FISH,
                                 UiMode.MOVE_SHIP_SELECT,
                                 UiMode.MOVE_SHIP_DEST,
-                                UiMode.DIPLOMAT_REMOVE_ROAD -> {
+                                UiMode.DIPLOMAT_REMOVE_ROAD,
+                                UiMode.EARTHQUAKE_DAMAGE_ROAD,
+                                UiMode.REPAIR_DAMAGED_ROAD -> {
                                     val bestE = validEdges
                                         .map { eid -> board.edges[eid] }
                                         .minByOrNull { e ->
@@ -485,6 +510,7 @@ fun HexBoardCanvas(
                 isRouteShipHighlight = isRouteShipHighlight,
                 validHexes = validHexes,
                 roads = roads,
+                damagedRoads = damagedRoads,
                 buildings = buildings,
                 ships = ships,
                 knights = knights,
@@ -593,9 +619,14 @@ private fun StaticBoardTerrainLayer(
                 )
             }
             drawHarbors(board, labelPaint)
+            if (board.fishingGrounds.isNotEmpty()) {
+                drawFishingGrounds(board, numberPaint, labelPaint)
+            }
             if (isPreview) {
-                val dh = board.hexes[board.desertHexId]
-                drawRobberFigurine(dh.cx, dh.cy - 2f, 0.92f)
+                if (!board.tradersConfig.enableFishermen) {
+                    val dh = board.hexes.getOrNull(board.desertHexId)
+                    if (dh != null) drawRobberFigurine(dh.cx, dh.cy - 2f, 0.92f)
+                }
                 board.initialPirateHexId?.let { pHexId ->
                     val ph = board.hexes.getOrNull(pHexId)
                     if (ph != null) drawPirateFigurine(ph.cx, ph.cy, 0.92f)
@@ -615,6 +646,7 @@ private fun DynamicBoardOverlayLayer(
     isRouteShipHighlight: Boolean,
     validHexes: List<Int>,
     roads: Map<Int, Int>,
+    damagedRoads: Set<Int>,
     buildings: Map<Int, Building>,
     ships: Map<Int, ShipPiece>,
     knights: Map<Int, KnightPiece>,
@@ -842,6 +874,32 @@ private fun DynamicBoardOverlayLayer(
                     strokeWidth = 1.9f,
                     cap = StrokeCap.Round
                 )
+                if (eid in damagedRoads) {
+                    val mx = (v1.x + v2.x) / 2f
+                    val my = (v1.y + v2.y) / 2f - lift
+                    val crack = Path().apply {
+                        moveTo(mx - nx * 1.9f - dx * 0.14f, my - ny * 1.9f - dy * 0.14f)
+                        lineTo(mx + nx * 1.3f - dx * 0.04f, my + ny * 1.3f - dy * 0.04f)
+                        lineTo(mx - nx * 1.4f + dx * 0.05f, my - ny * 1.4f + dy * 0.05f)
+                        lineTo(mx + nx * 1.8f + dx * 0.14f, my + ny * 1.8f + dy * 0.14f)
+                    }
+                    drawCircle(
+                        color = Color(0xFF450A0A).copy(alpha = 0.88f),
+                        radius = 7.5f,
+                        center = Offset(mx, my)
+                    )
+                    drawCircle(
+                        color = Color(0xFFF97316),
+                        radius = 7.5f,
+                        center = Offset(mx, my),
+                        style = Stroke(width = 1.6f)
+                    )
+                    drawPath(
+                        path = crack,
+                        color = Color(0xFFFEF08A),
+                        style = Stroke(width = 2.1f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
             }
 
             // 2. Seafarers Wooden Ships (with drop-and-settle & smooth sea-lane glide)
@@ -1031,17 +1089,23 @@ private fun DynamicBoardOverlayLayer(
                 UiMode.BUILD_ROAD,
                 UiMode.FREE_ROAD,
                 UiMode.BUILD_SHIP,
+                UiMode.FREE_SHIP_FISH,
                 UiMode.MOVE_SHIP_SELECT,
                 UiMode.MOVE_SHIP_DEST,
-                UiMode.DIPLOMAT_REMOVE_ROAD -> {
-                    val isRemoveHighlight = uiMode == UiMode.DIPLOMAT_REMOVE_ROAD
+                UiMode.DIPLOMAT_REMOVE_ROAD,
+                UiMode.EARTHQUAKE_DAMAGE_ROAD,
+                UiMode.REPAIR_DAMAGED_ROAD -> {
+                    val isRemoveHighlight = uiMode == UiMode.DIPLOMAT_REMOVE_ROAD || uiMode == UiMode.EARTHQUAKE_DAMAGE_ROAD
+                    val isRepairHighlight = uiMode == UiMode.REPAIR_DAMAGED_ROAD
                     val edgeCol = when {
                         isRemoveHighlight -> Color(0xFFFB7185)
+                        isRepairHighlight -> Color(0xFF34D399)
                         isRouteShipHighlight -> Color(0xFF38BDF8)
                         else -> Color(0xFFFDE047)
                     }
                     val dotCol = when {
                         isRemoveHighlight -> Color(0xFFE11D48)
+                        isRepairHighlight -> Color(0xFF10B981)
                         isRouteShipHighlight -> Color(0xFF0EA5E9)
                         else -> Color(0xFFFBBF24)
                     }
@@ -1641,6 +1705,115 @@ private fun DrawScope.drawHarbors(board: GameBoard, labelPaint: Paint) {
     }
 }
 
+private fun DrawScope.drawFishingGrounds(
+    board: GameBoard,
+    numberPaint: Paint,
+    labelPaint: Paint
+) {
+    if (board.fishingGrounds.isEmpty()) return
+    val isSea = board.expansionMode.hasSeafarers
+    val badgeScale = if (isSea) 0.88f else 1.0f
+    board.fishingGrounds.forEach { fg ->
+        val v1 = board.vertices.getOrNull(fg.v1) ?: return@forEach
+        val v2 = board.vertices.getOrNull(fg.v2) ?: return@forEach
+
+        // Weathered fishing-pier pilings anchoring the shoal to its 2 coastal vertices
+        listOf(v1, v2).forEach { v ->
+            drawLine(
+                color = Color(0xFF102A33),
+                start = Offset(fg.dx, fg.dy),
+                end = Offset(v.x, v.y),
+                strokeWidth = if (isSea) 5.2f else 6.2f,
+                cap = StrokeCap.Round
+            )
+            drawLine(
+                color = Color(0xFF5EEAD4).copy(alpha = 0.72f),
+                start = Offset(fg.dx, fg.dy),
+                end = Offset(v.x, v.y),
+                strokeWidth = if (isSea) 2.2f else 2.6f,
+                cap = StrokeCap.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4.5f, 3.5f), 0f)
+            )
+        }
+
+        withTransform({
+            scale(scaleX = badgeScale, scaleY = badgeScale, pivot = Offset(fg.dx, fg.dy))
+        }) {
+            // Soft shoal water ripple halo
+            drawCircle(
+                color = Color(0xFF0E7490).copy(alpha = 0.28f),
+                radius = 25.5f,
+                center = Offset(fg.dx, fg.dy)
+            )
+            drawCircle(
+                color = Color(0xFF061B24).copy(alpha = 0.52f),
+                radius = 21.8f,
+                center = Offset(fg.dx + 1.1f, fg.dy + 2.8f)
+            )
+            // Sea-glass teal & parchment fishing medallion
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFFECFEFF), Color(0xFFCFFAFE), Color(0xFF5FA8B8)),
+                    center = Offset(fg.dx - 4f, fg.dy - 5f),
+                    radius = 23f
+                ),
+                radius = 20.5f,
+                center = Offset(fg.dx, fg.dy)
+            )
+            val isHot = fg.number == 6 || fg.number == 8
+            drawCircle(
+                color = if (isHot) Color(0xFFB91C1C) else Color(0xFF0F766E),
+                radius = 20.5f,
+                center = Offset(fg.dx, fg.dy),
+                style = Stroke(width = 3.0f)
+            )
+            drawCircle(
+                color = Color(0xFF14B8A6).copy(alpha = 0.45f),
+                radius = 17.2f,
+                center = Offset(fg.dx, fg.dy),
+                style = Stroke(width = 0.9f)
+            )
+
+            // Miniature leaping fish silhouette above the roll number
+            val fx = fg.dx
+            val fy = fg.dy - 9.2f
+            val fishBody = Path().apply {
+                moveTo(fx - 8.5f, fy)
+                quadraticTo(fx - 1.5f, fy - 5.2f, fx + 6.5f, fy)
+                quadraticTo(fx - 1.5f, fy + 5.2f, fx - 8.5f, fy)
+                close()
+            }
+            drawPath(fishBody, color = Color(0xFF0F766E))
+            val fishTail = Path().apply {
+                moveTo(fx + 5.6f, fy)
+                lineTo(fx + 10.2f, fy - 4.0f)
+                lineTo(fx + 10.2f, fy + 4.0f)
+                close()
+            }
+            drawPath(fishTail, color = Color(0xFF0D9488))
+            drawCircle(
+                color = Color(0xFFECFEFF),
+                radius = 1.1f,
+                center = Offset(fx - 4.5f, fy - 0.8f)
+            )
+
+            drawContext.canvas.nativeCanvas.apply {
+                numberPaint.color = if (isHot) {
+                    android.graphics.Color.rgb(185, 28, 28)
+                } else {
+                    android.graphics.Color.rgb(15, 42, 52)
+                }
+                numberPaint.textSize = 14.5f
+                drawText(fg.number.toString(), fg.dx, fg.dy + 9.2f, numberPaint)
+
+                labelPaint.color = android.graphics.Color.rgb(15, 118, 110)
+                labelPaint.textSize = 6.2f
+                drawText("FISH", fg.dx, fg.dy + 16.0f, labelPaint)
+            }
+        }
+    }
+}
+
 private fun DrawScope.drawPainterlyHex(
     hex: HexTile,
     isRobbed: Boolean,
@@ -1723,6 +1896,7 @@ private fun DrawScope.drawPainterlyHex(
         TerrainType.DESERT -> listOf(Color(0xFFD6C296), Color(0xFFB89E6F), Color(0xFF8F764C))
         TerrainType.GOLD -> listOf(Color(0xFFFACC15), Color(0xFFCA8A04), Color(0xFF854D0E))
         TerrainType.SEA -> listOf(Color(0xFF16416E), Color(0xFF0E2B4B), Color(0xFF091B32))
+        TerrainType.LAKE -> listOf(Color(0xFF2FA4B8), Color(0xFF1D6E82), Color(0xFF114656))
     }
 
     clipPath(hexPath) {
@@ -2025,6 +2199,58 @@ private fun DrawScope.drawPainterlyHex(
                     }
                     drawPath(wave, color = Color(0xFF7DD3FC).copy(alpha = 0.28f), style = Stroke(width = 1.5f, cap = StrokeCap.Round))
                 }
+            }
+
+            TerrainType.LAKE -> {
+                // Sandy shore ring around inland fishing lake
+                drawCircle(
+                    color = Color(0xFFD9C295).copy(alpha = 0.55f),
+                    radius = 45f,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 10f)
+                )
+                drawCircle(
+                    color = Color(0xFF165B6D),
+                    radius = 39f,
+                    center = Offset(cx, cy)
+                )
+                drawCircle(
+                    color = Color(0xFF3CC1D6).copy(alpha = 0.35f),
+                    radius = 30f,
+                    center = Offset(cx, cy)
+                )
+                // Sparkling teal water ripples
+                listOf(-14f to -18f, 14f to -14f, -16f to 16f, 12f to 18f).forEach { (wx, wy) ->
+                    val ripple = Path().apply {
+                        moveTo(cx + wx - 9f, cy + wy)
+                        quadraticTo(cx + wx, cy + wy - 3f, cx + wx + 9f, cy + wy)
+                    }
+                    drawPath(ripple, color = Color(0xFFBAE6FD).copy(alpha = 0.50f), style = Stroke(width = 1.4f, cap = StrokeCap.Round))
+                }
+                // Carved Lake Medallion displaying 2 • 3 • 11 • 12
+                drawCircle(color = Color(0xFF0B2530).copy(alpha = 0.88f), radius = 23f, center = Offset(cx, cy))
+                drawCircle(color = Color(0xFFE6C88A), radius = 23f, center = Offset(cx, cy), style = Stroke(width = 1.8f))
+                drawContext.canvas.nativeCanvas.apply {
+                    numberPaint.color = android.graphics.Color.parseColor("#E0F7FA")
+                    numberPaint.textSize = 10.5f
+                    drawText("2 • 3", cx, cy - 5.5f, numberPaint)
+                    drawText("11 • 12", cx, cy + 14.5f, numberPaint)
+                }
+                // Center tiny leaping fish silhouette
+                val fishBody = Path().apply {
+                    moveTo(cx - 7f, cy + 2f)
+                    quadraticTo(cx, cy - 3.5f, cx + 6f, cy + 2f)
+                    quadraticTo(cx, cy + 6.5f, cx - 7f, cy + 2f)
+                    close()
+                }
+                drawPath(fishBody, color = Color(0xFF7DD3FC))
+                val tail = Path().apply {
+                    moveTo(cx - 6.5f, cy + 2f)
+                    lineTo(cx - 11f, cy - 1.5f)
+                    lineTo(cx - 11f, cy + 5.5f)
+                    close()
+                }
+                drawPath(tail, color = Color(0xFF7DD3FC))
             }
         }
 

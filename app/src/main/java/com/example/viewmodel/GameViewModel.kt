@@ -13,6 +13,7 @@ import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionAiEngine
 import com.example.domain.ExpansionRulesEngine
 import com.example.domain.RivalPersonaAiEngine
+import com.example.domain.TradersRulesEngine
 import com.example.model.AI_NAME_POOL
 import com.example.model.ActiveModal
 import com.example.model.AiDifficulty
@@ -46,8 +47,12 @@ import com.example.model.DiceOverlayState
 import com.example.model.DiceRollRecord
 import com.example.model.DiscardFanAnim
 import com.example.model.EdgeTerrain
+import com.example.model.EventCard
+import com.example.model.EventCardKind
+import com.example.model.EventCardOverlayState
 import com.example.model.EventDieFace
 import com.example.model.ExpansionMode
+import com.example.model.FishActionType
 import com.example.model.FlyingResourceCardAnim
 import com.example.model.FlyingStealCardAnim
 import com.example.model.GameBoard
@@ -85,6 +90,7 @@ import com.example.model.ShipPiece
 import com.example.model.TableTradeRoundResult
 import com.example.model.TerrainType
 import com.example.model.TokenColor
+import com.example.model.TradersVariantConfig
 import com.example.model.UiMode
 import com.example.model.defaultSeatConfigs
 import com.example.network.LanLobbySnapshot
@@ -105,6 +111,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.math.roundToLong
 import kotlin.random.Random
 
@@ -225,7 +232,18 @@ data class AppUiState(
     val pendingBarbarianDeckPicks: Map<Int, ActiveModal.BarbarianRewardDeckPicker> = emptyMap(),
     val pendingProgressCardDiscards: Map<Int, ProgressCardType?> = emptyMap(),
     val activeHumanTradeOffer: HumanTradeOffer? = null,
-    val lanState: LanSessionUiState = LanSessionUiState()
+    val lanState: LanSessionUiState = LanSessionUiState(),
+    // Traders & Barbarians modular variants state
+    val tradersConfig: TradersVariantConfig = TradersVariantConfig(),
+    val harbormasterOwner: Int? = null,
+    val eventDeck: List<EventCard> = emptyList(),
+    val activeEventOverlay: EventCardOverlayState? = null,
+    val epidemicActiveThisRoll: Boolean = false,
+    val damagedRoads: Set<Int> = emptySet(),
+    val pendingEarthquakePlayers: List<Int> = emptyList(),
+    val fishPool: List<Int> = emptyList(),
+    val oldBootHolderId: Int? = null,
+    val freeShipsFishLeft: Int = 0
 ) {
     val isRobberLockedOut: Boolean
         get() = board.expansionMode.hasCitiesAndKnights && !firstBarbarianAttackResolved
@@ -278,6 +296,11 @@ class GameViewModel : ViewModel() {
         val inventorFirstHexId: Int?,
         val bishopMoveActive: Boolean,
         val engineerFreeWallActive: Boolean,
+        val harbormasterOwner: Int?,
+        val damagedRoads: Set<Int>,
+        val fishPool: List<Int>,
+        val oldBootHolderId: Int?,
+        val freeShipsFishLeft: Int,
         val restoreUiMode: UiMode
     )
 
@@ -289,12 +312,14 @@ class GameViewModel : ViewModel() {
     private var discardDeferred: CompletableDeferred<Unit>? = null
     private var stealDeferred: CompletableDeferred<Int>? = null
     private var aiTableTradeDeferred: CompletableDeferred<HumanTableTradeDecision>? = null
+    private var aiMultiTableTradeDeferred: CompletableDeferred<HumanTradeOffer>? = null
     private var goldPickDeferred: CompletableDeferred<Unit>? = null
     private var pillageDeferred: CompletableDeferred<Int>? = null
     private var barbarianDeckPickDeferred: CompletableDeferred<ProgressCardDeck>? = null
     private var progressDiscardDeferred: CompletableDeferred<Unit>? = null
     private var opponentCardAlertDeferred: CompletableDeferred<Unit>? = null
     private var multiHumanWaitDeferred: CompletableDeferred<Unit>? = null
+    private var earthquakeDeferred: CompletableDeferred<Unit>? = null
     private var activeTurnJob: Job? = null
     private val undoStack = ArrayDeque<UndoSnapshot>()
     private var animIdCounter = 1L
@@ -369,6 +394,15 @@ class GameViewModel : ViewModel() {
         h = 31 * h + s.board.hexes.hashCode()
         h = 31 * h + (s.log.firstOrNull()?.hashCode() ?: 0)
         h = 31 * h + s.lanState.disconnectedSeatIds.hashCode()
+        h = 31 * h + s.tradersConfig.hashCode()
+        h = 31 * h + (s.harbormasterOwner ?: -1)
+        h = 31 * h + s.eventDeck.size
+        h = 31 * h + s.damagedRoads.hashCode()
+        h = 31 * h + s.pendingEarthquakePlayers.hashCode()
+        h = 31 * h + s.fishPool.size
+        h = 31 * h + (s.oldBootHolderId ?: -1)
+        h = 31 * h + s.freeShipsFishLeft
+        h = 31 * h + (s.activeEventOverlay?.id?.hashCode() ?: 0)
         return h
     }
 
@@ -512,6 +546,8 @@ class GameViewModel : ViewModel() {
         stealDeferred = null
         aiTableTradeDeferred?.cancel()
         aiTableTradeDeferred = null
+        aiMultiTableTradeDeferred?.cancel()
+        aiMultiTableTradeDeferred = null
         goldPickDeferred?.cancel()
         goldPickDeferred = null
         pillageDeferred?.cancel()
@@ -645,7 +681,17 @@ class GameViewModel : ViewModel() {
                 pendingHumanPillage = payload.pendingHumanPillage,
                 pendingBarbarianDeckPicks = payload.pendingBarbarianDeckPicks,
                 pendingProgressCardDiscards = payload.pendingProgressCardDiscards,
-                activeHumanTradeOffer = payload.activeHumanTradeOffer
+                activeHumanTradeOffer = payload.activeHumanTradeOffer,
+                tradersConfig = payload.tradersConfig,
+                harbormasterOwner = payload.harbormasterOwner,
+                eventDeck = payload.eventDeck,
+                activeEventOverlay = null,
+                epidemicActiveThisRoll = payload.epidemicActiveThisRoll,
+                damagedRoads = payload.damagedRoads,
+                pendingEarthquakePlayers = payload.pendingEarthquakePlayers,
+                fishPool = payload.fishPool,
+                oldBootHolderId = payload.oldBootHolderId,
+                freeShipsFishLeft = payload.freeShipsFishLeft
             )
         }
 
@@ -898,11 +944,12 @@ class GameViewModel : ViewModel() {
             val newPreview = BoardGenerator.generateBoard(
                 config = s.randomizerConfig,
                 expansionMode = mode,
-                seafarersScenario = s.seafarersScenario
+                seafarersScenario = s.seafarersScenario,
+                tradersConfig = s.tradersConfig
             )
             s.copy(
                 expansionMode = mode,
-                vpTarget = mode.defaultVp,
+                vpTarget = TradersRulesEngine.defaultVpTarget(mode, s.tradersConfig),
                 previewBoard = newPreview
             )
         }
@@ -917,7 +964,8 @@ class GameViewModel : ViewModel() {
             val newPreview = BoardGenerator.generateBoard(
                 config = s.randomizerConfig,
                 expansionMode = s.expansionMode,
-                seafarersScenario = scenario
+                seafarersScenario = scenario,
+                tradersConfig = s.tradersConfig
             )
             s.copy(
                 seafarersScenario = scenario,
@@ -932,8 +980,64 @@ class GameViewModel : ViewModel() {
         emitHaptic(TactilePulse.HEAVY_IMPACT)
         val s = _state.value
         val config = mode.toConfig()
-        val newPreview = BoardGenerator.generateBoard(config, s.expansionMode, s.seafarersScenario)
+        val newPreview = BoardGenerator.generateBoard(
+            config = config,
+            expansionMode = s.expansionMode,
+            seafarersScenario = s.seafarersScenario,
+            tradersConfig = s.tradersConfig
+        )
         _state.update { it.copy(randomizerConfig = config, previewBoard = newPreview) }
+        broadcastLanLobbyIfHosting()
+    }
+
+    fun toggleHarbormaster() {
+        if (_state.value.isInGame) return
+        SoundSynthesizer.sfxStoneLayerSlide()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { s ->
+            val nextEnabled = !s.tradersConfig.enableHarbormaster
+            val nextConfig = s.tradersConfig.copy(enableHarbormaster = nextEnabled)
+            val delta = if (nextEnabled) 1 else -1
+            s.copy(
+                tradersConfig = nextConfig,
+                vpTarget = (s.vpTarget + delta).coerceIn(6, 20),
+                previewBoard = s.previewBoard.copy(tradersConfig = nextConfig)
+            )
+        }
+        broadcastLanLobbyIfHosting()
+    }
+
+    fun toggleEventCards() {
+        if (_state.value.isInGame) return
+        SoundSynthesizer.sfxStoneLayerSlide()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { s ->
+            val nextConfig = s.tradersConfig.copy(enableEventCards = !s.tradersConfig.enableEventCards)
+            s.copy(
+                tradersConfig = nextConfig,
+                previewBoard = s.previewBoard.copy(tradersConfig = nextConfig)
+            )
+        }
+        broadcastLanLobbyIfHosting()
+    }
+
+    fun toggleFishermen() {
+        if (_state.value.isInGame) return
+        SoundSynthesizer.sfxBoardStoneGrind()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { s ->
+            val nextConfig = s.tradersConfig.copy(enableFishermen = !s.tradersConfig.enableFishermen)
+            val newPreview = BoardGenerator.generateBoard(
+                config = s.randomizerConfig,
+                expansionMode = s.expansionMode,
+                seafarersScenario = s.seafarersScenario,
+                tradersConfig = nextConfig
+            )
+            s.copy(
+                tradersConfig = nextConfig,
+                previewBoard = newPreview
+            )
+        }
         broadcastLanLobbyIfHosting()
     }
 
@@ -995,7 +1099,12 @@ class GameViewModel : ViewModel() {
         if (!s.randomizerConfig.hasAnyRandomization) return
         SoundSynthesizer.sfxBoardStoneGrind()
         emitHaptic(TactilePulse.HEAVY_IMPACT)
-        val newPreview = BoardGenerator.generateBoard(s.randomizerConfig, s.expansionMode, s.seafarersScenario)
+        val newPreview = BoardGenerator.generateBoard(
+            config = s.randomizerConfig,
+            expansionMode = s.expansionMode,
+            seafarersScenario = s.seafarersScenario,
+            tradersConfig = s.tradersConfig
+        )
         _state.update { it.copy(previewBoard = newPreview) }
         broadcastLanLobbyIfHosting()
     }
@@ -1041,7 +1150,8 @@ class GameViewModel : ViewModel() {
             current is ActiveModal.TradeMonopoly ||
             current is ActiveModal.ResourceMonopoly ||
             current is ActiveModal.AlchemistDice ||
-            current is ActiveModal.HumanTradeResponse
+            current is ActiveModal.HumanTradeResponse ||
+            current is ActiveModal.TableTradeBoard
         ) {
             return
         }
@@ -1089,6 +1199,8 @@ class GameViewModel : ViewModel() {
         discardDeferred?.cancel()
         stealDeferred?.cancel()
         aiTableTradeDeferred?.cancel()
+        aiMultiTableTradeDeferred?.cancel()
+        aiMultiTableTradeDeferred = null
         goldPickDeferred?.cancel()
         pillageDeferred?.cancel()
         barbarianDeckPickDeferred?.cancel()
@@ -1100,7 +1212,12 @@ class GameViewModel : ViewModel() {
         multiHumanWaitDeferred?.cancel()
         undoStack.clear()
         val s = _state.value
-        val freshPreview = BoardGenerator.generateBoard(s.randomizerConfig, s.expansionMode, s.seafarersScenario)
+        val freshPreview = BoardGenerator.generateBoard(
+            config = s.randomizerConfig,
+            expansionMode = s.expansionMode,
+            seafarersScenario = s.seafarersScenario,
+            tradersConfig = s.tradersConfig
+        )
         _state.update {
             it.copy(
                 isInGame = false,
@@ -1159,6 +1276,8 @@ class GameViewModel : ViewModel() {
         stealDeferred?.cancel()
         aiTableTradeDeferred?.cancel()
         aiTableTradeDeferred = null
+        aiMultiTableTradeDeferred?.cancel()
+        aiMultiTableTradeDeferred = null
         goldPickDeferred?.cancel()
         pillageDeferred?.cancel()
         barbarianDeckPickDeferred?.cancel()
@@ -1168,15 +1287,22 @@ class GameViewModel : ViewModel() {
         opponentCardAlertDeferred?.cancel()
         opponentCardAlertDeferred = null
         multiHumanWaitDeferred?.cancel()
+        earthquakeDeferred?.cancel()
+        earthquakeDeferred = null
         undoStack.clear()
         val s = _state.value
         if (s.playMode == PlayMode.LAN_HOST) {
             lanNsdDiscovery?.unregisterHostService()
         }
-        val matchBoard = if (usePreviewBoard) {
+        val matchBoard = if (usePreviewBoard && s.previewBoard.tradersConfig == s.tradersConfig) {
             s.previewBoard
         } else {
-            BoardGenerator.generateBoard(s.randomizerConfig, s.expansionMode, s.seafarersScenario)
+            BoardGenerator.generateBoard(
+                config = s.randomizerConfig,
+                expansionMode = s.expansionMode,
+                seafarersScenario = s.seafarersScenario,
+                tradersConfig = s.tradersConfig
+            )
         }
         val randomAiNames = AI_NAME_POOL.shuffled()
         var aiNameIdx = 0
@@ -1279,7 +1405,7 @@ class GameViewModel : ViewModel() {
                 uiMode = if (firstIsHuman) UiMode.SETUP_SETTLEMENT else UiMode.IDLE,
                 roads = emptyMap(),
                 buildings = emptyMap(),
-                robberHex = if (matchBoard.expansionMode.hasCitiesAndKnights) -1 else matchBoard.desertHexId,
+                robberHex = if (matchBoard.expansionMode.hasCitiesAndKnights || matchBoard.tradersConfig.enableFishermen) -1 else matchBoard.desertHexId,
                 robberInFlight = false,
                 devDeck = if (matchBoard.expansionMode.hasCitiesAndKnights) emptyList() else CatanRulesEngine.createDevDeck(),
                 longestRoadOwner = null,
@@ -1340,7 +1466,17 @@ class GameViewModel : ViewModel() {
                 alchemistOverride = null,
                 inventorFirstHexId = null,
                 bishopMoveActive = false,
-                engineerFreeWallActive = false
+                engineerFreeWallActive = false,
+                tradersConfig = matchBoard.tradersConfig,
+                harbormasterOwner = null,
+                eventDeck = if (matchBoard.tradersConfig.enableEventCards) TradersRulesEngine.buildShuffledEventDeck() else emptyList(),
+                activeEventOverlay = null,
+                epidemicActiveThisRoll = false,
+                damagedRoads = emptySet(),
+                pendingEarthquakePlayers = emptyList(),
+                fishPool = if (matchBoard.tradersConfig.enableFishermen) TradersRulesEngine.createShuffledFishPool() else emptyList(),
+                oldBootHolderId = null,
+                freeShipsFishLeft = 0
             )
         }
         if (!s.playMode.isLan) {
@@ -1391,6 +1527,11 @@ class GameViewModel : ViewModel() {
             inventorFirstHexId = s.inventorFirstHexId,
             bishopMoveActive = s.bishopMoveActive,
             engineerFreeWallActive = s.engineerFreeWallActive,
+            harbormasterOwner = s.harbormasterOwner,
+            damagedRoads = s.damagedRoads,
+            fishPool = s.fishPool,
+            oldBootHolderId = s.oldBootHolderId,
+            freeShipsFishLeft = s.freeShipsFishLeft,
             restoreUiMode = restoreUiMode
         )
         undoStack.addLast(snapshot)
@@ -1428,6 +1569,7 @@ class GameViewModel : ViewModel() {
         val lrChanged = s.longestRoadOwner != snap.longestRoadOwner
         val laChanged = s.largestArmyOwner != snap.largestArmyOwner
         val metroChanged = s.metropolises != snap.metropolises
+        val hmChanged = s.harbormasterOwner != snap.harbormasterOwner
         val localPid = s.localSeatId
         val beforeLocal = s.players.getOrNull(localPid)
         val restoredLocal = snap.players.getOrNull(localPid)
@@ -1464,6 +1606,11 @@ class GameViewModel : ViewModel() {
                 inventorFirstHexId = snap.inventorFirstHexId,
                 bishopMoveActive = snap.bishopMoveActive,
                 engineerFreeWallActive = snap.engineerFreeWallActive,
+                harbormasterOwner = snap.harbormasterOwner,
+                damagedRoads = snap.damagedRoads,
+                fishPool = snap.fishPool,
+                oldBootHolderId = snap.oldBootHolderId,
+                freeShipsFishLeft = snap.freeShipsFishLeft,
                 uiMode = snap.restoreUiMode,
                 tradeFeedbackMsg = "",
                 canUndo = undoStack.isNotEmpty(),
@@ -1471,7 +1618,8 @@ class GameViewModel : ViewModel() {
                 lastUndoLabel = undoStack.lastOrNull()?.actionLabel,
                 awardClaimAnim = if ((lrChanged && st.awardClaimAnim?.awardType == AwardType.LONGEST_ROAD) ||
                     (laChanged && st.awardClaimAnim?.awardType == AwardType.LARGEST_ARMY) ||
-                    (metroChanged && st.awardClaimAnim?.awardType == AwardType.METROPOLIS)
+                    (metroChanged && st.awardClaimAnim?.awardType == AwardType.METROPOLIS) ||
+                    (hmChanged && st.awardClaimAnim?.awardType == AwardType.HARBORMASTER)
                 ) null else st.awardClaimAnim,
                 highlightedRoadEdges = if (lrChanged) emptySet() else st.highlightedRoadEdges,
                 highlightedArmyOwner = if (laChanged) null else st.highlightedArmyOwner
@@ -1692,6 +1840,7 @@ class GameViewModel : ViewModel() {
             AwardType.METROPOLIS -> "Level $metricValue City Metropolis"
             AwardType.DEFENDER_OF_CATAN -> "Barbarian Raid Defended"
             AwardType.FOREIGN_ISLAND -> "New Island Settled"
+            AwardType.HARBORMASTER -> "$metricValue Harbor Points"
         }
 
         val anim = AwardClaimAnim(
@@ -1746,6 +1895,7 @@ class GameViewModel : ViewModel() {
         val s = _state.value
         val prevLrOwner = s.longestRoadOwner
         val prevLaOwner = s.largestArmyOwner
+        val prevHmOwner = s.harbormasterOwner
 
         val roadPathsByPlayer = s.players.associate { p ->
             p.id to ExpansionRulesEngine.computeLongestTradeRoutePath(
@@ -1798,15 +1948,30 @@ class GameViewModel : ViewModel() {
             }
         }
 
+        val hmOwner = if (s.tradersConfig.enableHarbormaster) {
+            TradersRulesEngine.evaluateHarbormasterOwner(
+                currentOwner = prevHmOwner,
+                board = s.board,
+                buildings = s.buildings,
+                playerCount = updatedPlayers.size
+            )
+        } else null
+        val hmClaimLog = if (hmOwner != prevHmOwner && hmOwner != null) {
+            val pts = TradersRulesEngine.computeHarborPoints(hmOwner, s.board, s.buildings)
+            "${updatedPlayers[hmOwner].name} claims Harbormaster ($pts Harbor Points, +2 VP)!"
+        } else null
+
         _state.update {
             it.copy(
                 players = updatedPlayers,
                 longestRoadOwner = lrOwner,
-                largestArmyOwner = laOwner
+                largestArmyOwner = laOwner,
+                harbormasterOwner = hmOwner
             )
         }
         roadClaimLog?.let { addLog(it, AncientGlyph.TROPHY) }
         armyClaimLog?.let { addLog(it, AncientGlyph.SWORD) }
+        hmClaimLog?.let { addLog(it, AncientGlyph.HARBOR_PORT) }
 
         if (lrOwner != prevLrOwner) {
             if (lrOwner != null) {
@@ -1834,6 +1999,21 @@ class GameViewModel : ViewModel() {
                 metricValue = winKnights
             )
         }
+
+        if (hmOwner != prevHmOwner) {
+            if (hmOwner != null) {
+                val pts = TradersRulesEngine.computeHarborPoints(hmOwner, s.board, s.buildings)
+                triggerAwardClaimAnimation(
+                    awardType = AwardType.HARBORMASTER,
+                    winnerId = hmOwner,
+                    previousOwnerId = prevHmOwner,
+                    metricValue = pts
+                )
+            } else if (prevHmOwner != null) {
+                spawnHudVpDelta(prevHmOwner, -2, "-2 VP", AncientGlyph.HARBOR_PORT)
+                addLog("${updatedPlayers[prevHmOwner].name} lost Harbormaster (returned to bank)!", AncientGlyph.HARBOR_PORT)
+            }
+        }
     }
 
     private fun checkVictory(): Boolean {
@@ -1847,9 +2027,11 @@ class GameViewModel : ViewModel() {
                 longestRoadOwner = s.longestRoadOwner,
                 largestArmyOwner = s.largestArmyOwner,
                 metropolises = s.metropolises,
-                merchant = s.merchant
+                merchant = s.merchant,
+                harbormasterOwner = s.harbormasterOwner
             )
-            if (vp >= s.vpTarget) {
+            val neededVp = TradersRulesEngine.effectiveVpTarget(s.vpTarget, p.id, s.oldBootHolderId)
+            if (vp >= neededVp) {
                 clearUndoHistory()
                 SoundSynthesizer.sfxVictory()
                 emitHaptic(TactilePulse.HEAVY_IMPACT)
@@ -2519,6 +2701,46 @@ class GameViewModel : ViewModel() {
 
     fun onEdgeTapped(eid: Int, preferShip: Boolean? = null) {
         val s = _state.value
+        if (s.uiMode == UiMode.EARTHQUAKE_DAMAGE_ROAD) {
+            val eqPid = s.pendingEarthquakePlayers.firstOrNull() ?: return
+            if (s.playMode.isRemoteClient) {
+                if (s.localSeatId != eqPid) return
+                sendRemoteClientAction("TAP_EDGE", mapOf("eid" to eid))
+                return
+            }
+            if (s.playMode == PlayMode.PASS_AND_PLAY && s.handoffCurtain != null) return
+            val actor = currentActorSeat(s)
+            if (actor != eqPid) return
+            if (s.roads[eid] != eqPid || eid in s.damagedRoads) return
+            SoundSynthesizer.sfxRobberSlam()
+            if (isLocalHudPlayer(eqPid, s)) emitHaptic(TactilePulse.HEAVY_IMPACT)
+            val remaining = s.pendingEarthquakePlayers.drop(1)
+            _state.update { st ->
+                st.copy(
+                    damagedRoads = st.damagedRoads + eid,
+                    pendingEarthquakePlayers = remaining,
+                    uiMode = if (remaining.isEmpty()) UiMode.IDLE else UiMode.EARTHQUAKE_DAMAGE_ROAD
+                )
+            }
+            addLog("Earthquake damaged ${actorLabel(eqPid, s)}'s road (repair: 1 Lumber + 1 Brick).", AncientGlyph.EARTHQUAKE)
+            if (remaining.isEmpty()) {
+                val def = earthquakeDeferred
+                earthquakeDeferred = null
+                def?.complete(Unit)
+            } else {
+                val nextPid = remaining.first()
+                if (_state.value.playMode == PlayMode.PASS_AND_PLAY) {
+                    val nextName = _state.value.players.getOrNull(nextPid)?.name ?: "Player ${nextPid + 1}"
+                    triggerPassAndPlayHandoffIfNeeded(
+                        targetPid = nextPid,
+                        reason = "Earthquake: $nextName",
+                        subtitle = "Tap one of your roads to mark it as damaged"
+                    )
+                }
+            }
+            return
+        }
+
         if (s.playMode.isRemoteClient) {
             if (!s.isLocalPlayersTurn) return
             sendRemoteClientAction("TAP_EDGE", mapOf("eid" to eid, "asShip" to (preferShip ?: s.setupRouteIsShip)))
@@ -2556,13 +2778,35 @@ class GameViewModel : ViewModel() {
                 }
             }
             UiMode.BUILD_ROAD -> {
-                val valid = CatanRulesEngine.getValidRoadEdges(pid, null, s.board, s.buildings, s.roads, s.ships, s.knights)
+                val valid = CatanRulesEngine.getValidRoadEdges(pid, null, s.board, s.buildings, s.roads, s.ships, s.knights, s.damagedRoads)
                 if (!valid.contains(eid)) return
                 recordUndoAction(s = s, actionLabel = "Road", restoreUiMode = UiMode.IDLE)
                 placeRoadInternal(pid, eid, isFree = false)
                 _state.update { it.copy(uiMode = UiMode.IDLE) }
                 addLog("$who built a Road!", AncientGlyph.ROAD)
                 checkVictory()
+            }
+            UiMode.REPAIR_DAMAGED_ROAD -> {
+                if (s.roads[eid] != pid || eid !in s.damagedRoads) return
+                if (!CatanRulesEngine.canAfford(s.players[pid], BUILD_COST_ROAD)) return
+                recordUndoAction(s = s, actionLabel = "Repair Road", restoreUiMode = UiMode.IDLE)
+                _state.update { st ->
+                    val p = st.players[pid]
+                    val newRes = CatanRulesEngine.spendResources(p.res, BUILD_COST_ROAD)
+                    val newPlayers = st.players.toMutableList().apply { set(pid, p.copy(res = newRes)) }
+                    st.copy(
+                        players = newPlayers,
+                        damagedRoads = st.damagedRoads - eid,
+                        uiMode = UiMode.IDLE
+                    )
+                }
+                SoundSynthesizer.sfxBuildRoad()
+                if (isLocal) {
+                    emitHaptic(TactilePulse.BRONZE_CONFIRM)
+                    spawnCardDelta(ResourceType.LUMBER, -1)
+                    spawnCardDelta(ResourceType.BRICK, -1)
+                }
+                addLog("$who repaired a damaged road!", AncientGlyph.WRENCH)
             }
             UiMode.BUILD_SHIP -> {
                 val valid = ExpansionRulesEngine.getValidShipEdges(pid, null, s.board, s.buildings, s.roads, s.ships, s.knights, s.pirateHex)
@@ -2572,6 +2816,20 @@ class GameViewModel : ViewModel() {
                 placeShipInternal(pid, eid, isFree = false)
                 _state.update { it.copy(uiMode = UiMode.IDLE) }
                 addLog("$who built a Ship!", AncientGlyph.SHIP)
+                checkVictory()
+            }
+            UiMode.FREE_SHIP_FISH -> {
+                val valid = ExpansionRulesEngine.getValidShipEdges(pid, null, s.board, s.buildings, s.roads, s.ships, s.knights, s.pirateHex)
+                if (!valid.contains(eid) || s.players[pid].shipsLeft <= 0) return
+                placeShipInternal(pid, eid, isFree = true)
+                val left = (_state.value.freeShipsFishLeft - 1).coerceAtLeast(0)
+                _state.update {
+                    it.copy(
+                        freeShipsFishLeft = left,
+                        uiMode = if (left > 0) UiMode.FREE_SHIP_FISH else UiMode.IDLE
+                    )
+                }
+                addLog("$who launched a free Ship using Fish!", AncientGlyph.SHIP)
                 checkVictory()
             }
             UiMode.MOVE_SHIP_SELECT -> {
@@ -2608,7 +2866,7 @@ class GameViewModel : ViewModel() {
                 checkVictory()
             }
             UiMode.FREE_ROAD -> {
-                val validRoads = CatanRulesEngine.getValidRoadEdges(pid, null, s.board, s.buildings, s.roads, s.ships, s.knights)
+                val validRoads = CatanRulesEngine.getValidRoadEdges(pid, null, s.board, s.buildings, s.roads, s.ships, s.knights, s.damagedRoads)
                 val validShips = if (s.board.expansionMode.hasSeafarers && s.players[pid].shipsLeft > 0) {
                     ExpansionRulesEngine.getValidShipEdges(pid, null, s.board, s.buildings, s.roads, s.ships, s.knights, s.pirateHex)
                 } else emptyList()
@@ -2637,7 +2895,7 @@ class GameViewModel : ViewModel() {
                 val afterState = _state.value
                 val left = (afterState.freeRoadsLeft - 1).coerceAtLeast(0)
                 val moreRoads = afterState.players[pid].roadsLeft > 0 &&
-                    CatanRulesEngine.getValidRoadEdges(pid, null, afterState.board, afterState.buildings, afterState.roads, afterState.ships, afterState.knights).isNotEmpty()
+                    CatanRulesEngine.getValidRoadEdges(pid, null, afterState.board, afterState.buildings, afterState.roads, afterState.ships, afterState.knights, afterState.damagedRoads).isNotEmpty()
                 val moreShips = afterState.board.expansionMode.hasSeafarers && afterState.players[pid].shipsLeft > 0 &&
                     ExpansionRulesEngine.getValidShipEdges(pid, null, afterState.board, afterState.buildings, afterState.roads, afterState.ships, afterState.knights, afterState.pirateHex).isNotEmpty()
                 if (left > 0 && (moreRoads || moreShips)) {
@@ -2670,6 +2928,7 @@ class GameViewModel : ViewModel() {
                     st.copy(
                         players = newPlayers,
                         roads = st.roads - eid,
+                        damagedRoads = st.damagedRoads - eid,
                         freeRoadsLeft = if (owner == pid) 1 else 0,
                         uiMode = if (owner == pid) UiMode.FREE_ROAD else UiMode.IDLE
                     )
@@ -2712,7 +2971,7 @@ class GameViewModel : ViewModel() {
                         executePirateArrival(thiefId = pid, targetSeaHexId = hexId)
                         _state.update { it.copy(busy = false) }
                     }
-                } else if (hex.isVisibleLand) {
+                } else if (hex.isVisibleLand && hex.terrain.isRobberAllowed) {
                     if (hexId == s.robberHex) return
                     recordUndoAction(s = s, actionLabel = "Move Robber", restoreUiMode = s.uiMode)
                     val isBishop = s.bishopMoveActive
@@ -2779,6 +3038,14 @@ class GameViewModel : ViewModel() {
             return
         }
         if (!canActOnCurrentTurn(s) || s.phase != GamePhase.PLAY || !s.hasRolled) return
+        if (targetMode == UiMode.BUILD_ROAD &&
+            TradersRulesEngine.hasDamagedRoad(s.currentPlayer, s.roads, s.damagedRoads)
+        ) {
+            SoundSynthesizer.sfxTradeRejected()
+            if (isLocalHudPlayer(s.currentPlayer, s)) emitHaptic(TactilePulse.REJECT)
+            addLog("Repair your Earthquake-damaged road (1 Lumber + 1 Brick) before building new roads!", AncientGlyph.WRENCH)
+            return
+        }
         val arming = s.uiMode != targetMode
         if (isLocalHudPlayer(s.currentPlayer, s)) {
             if (arming) SoundSynthesizer.sfxBronzeLatch() else SoundSynthesizer.sfxStoneButtonClick()
@@ -2803,7 +3070,7 @@ class GameViewModel : ViewModel() {
         }
         if (!canActOnCurrentTurn(s)) return
         val cancelable = setOf(
-            UiMode.BUILD_ROAD, UiMode.BUILD_SETTLEMENT, UiMode.BUILD_CITY,
+            UiMode.BUILD_ROAD, UiMode.REPAIR_DAMAGED_ROAD, UiMode.BUILD_SETTLEMENT, UiMode.BUILD_CITY,
             UiMode.BUILD_SHIP, UiMode.MOVE_SHIP_SELECT, UiMode.MOVE_SHIP_DEST,
             UiMode.PLACE_KNIGHT, UiMode.MOVE_KNIGHT_DEST, UiMode.BUILD_CITY_WALL
         )
@@ -2849,31 +3116,116 @@ class GameViewModel : ViewModel() {
                     alchemistOverride = null,
                     rollHarvestBanner = null,
                     progressCardReveal = null,
+                    activeEventOverlay = null,
                     harvestGlowResources = emptyMap(),
                     harvestGlowCommodities = emptyMap()
                 )
             }
-            val d1 = override?.first ?: Random.nextInt(1, 7)
-            val d2 = override?.second ?: Random.nextInt(1, 7)
-            val sum = d1 + d2
-            val eventDie = if (_state.value.board.expansionMode.hasCitiesAndKnights) {
-                ExpansionRulesEngine.rollEventDie()
-            } else null
+            executeTurnRollSequence(rollerPid = rollerPid, alchemistOverride = override)
+            _state.update { it.copy(busy = false) }
+        }
+    }
 
-            animateDiceRoll(rollerId = rollerPid, d1 = d1, d2 = d2, eventDie = eventDie)
-            var eventNote: String? = null
+    private suspend fun executeTurnRollSequence(
+        rollerPid: Int,
+        alchemistOverride: Pair<Int, Int>?
+    ): Boolean {
+        val st0 = _state.value
+        val isCk = st0.board.expansionMode.hasCitiesAndKnights
+        val eventDie = if (isCk) ExpansionRulesEngine.rollEventDie() else null
+
+        if (st0.tradersConfig.enableEventCards && alchemistOverride == null) {
+            val draw = TradersRulesEngine.drawNextEventCard(st0.eventDeck)
+            val card = draw.card
+            val (d1, d2) = TradersRulesEngine.synthesizeDiceForSum(card.number)
+            val sum = card.number
+            val rollRecord = DiceRollRecord(
+                id = animIdCounter++,
+                turnNumber = st0.turnNumber,
+                rollerId = rollerPid,
+                die1 = d1,
+                die2 = d2,
+                eventDie = eventDie
+            )
+            val remainingBeforeNewYear = TradersRulesEngine.cardsRemainingBeforeNewYear(draw.remainingDeck)
+            val overlayId = animIdCounter++
+            val roller = st0.players[rollerPid]
+            val initialOverlay = EventCardOverlayState(
+                id = overlayId,
+                card = card,
+                rollerName = roller.name,
+                isHuman = roller.isHuman,
+                newYearReshuffled = draw.triggeredNewYearReshuffle,
+                eventOutcomeNote = "",
+                eventDie = eventDie,
+                redDie = if (eventDie != null) d2 else null,
+                cardsRemainingBeforeNewYear = remainingBeforeNewYear
+            )
+            _state.update {
+                it.copy(
+                    eventDeck = draw.remainingDeck,
+                    lastRoll = d1 to d2,
+                    lastEventDie = eventDie,
+                    lastRedDie = if (eventDie != null) d2 else null,
+                    recentRolls = (listOf(rollRecord) + it.recentRolls).take(5),
+                    rollCounts = it.rollCounts + (sum to ((it.rollCounts[sum] ?: 0) + 1)),
+                    activeEventOverlay = initialOverlay
+                )
+            }
+            if (draw.triggeredNewYearReshuffle) {
+                addLog("New Year! Event Card deck reshuffled (bottom 5 set aside).", AncientGlyph.EVENT_CARD)
+            }
+            SoundSynthesizer.sfxDevCard(hushed = !roller.isHuman)
+            if (roller.isHuman) emitHaptic(TactilePulse.STONE_TAP)
+            addLog(
+                "${roller.name} drew Event Card: ${card.kind.title} (${card.number}) — ${card.kind.subtitle}",
+                card.kind.glyph
+            )
+            delay(speedDelay(1350))
+
+            // 1) ALWAYS resolve the Event Card's event FIRST before production
+            val eventSummary = resolveEventCardEffect(card = card, rollerPid = rollerPid)
+            if (eventSummary != null) {
+                _state.update { st ->
+                    if (st.activeEventOverlay?.id == overlayId) {
+                        st.copy(activeEventOverlay = st.activeEventOverlay.copy(eventOutcomeNote = eventSummary))
+                    } else st
+                }
+            }
+            if (checkVictory()) {
+                _state.update { it.copy(activeEventOverlay = null) }
+                return true
+            }
+
+            // 2) Resolve C&K Event Die alongside the Event Card
+            var ckEventNote: String? = null
             if (eventDie != null) {
-                eventNote = resolveEventDie(
+                ckEventNote = resolveEventDie(
                     eventDie = eventDie,
                     redDie = d2,
                     rollerName = _state.value.players[rollerPid].name,
                     rolledByLocal = isLocalHudPlayer(rollerPid)
                 )
                 if (checkVictory()) {
-                    _state.update { it.copy(busy = false) }
-                    return@launch
+                    _state.update { it.copy(activeEventOverlay = null) }
+                    return true
                 }
             }
+
+            // Dismiss overlay after event resolves so board production is unobstructed
+            viewModelScope.launch {
+                delay(speedDelay(1200))
+                _state.update { st -> if (st.activeEventOverlay?.id == overlayId) st.copy(activeEventOverlay = null) else st }
+            }
+
+            val combinedNote = listOfNotNull(
+                if (card.kind != EventCardKind.CALM_HARVEST && card.kind != EventCardKind.ROBBER_ATTACK) {
+                    eventSummary ?: card.kind.title
+                } else null,
+                ckEventNote
+            ).joinToString(" • ").ifBlank { null }
+
+            // 3) Resolve Resource & Fish Production SECOND (or Robber on 7)
             if (sum == 7) {
                 handleSevenRoll(rollerId = rollerPid)
             } else {
@@ -2882,11 +3234,393 @@ class GameViewModel : ViewModel() {
                     die1 = d1,
                     die2 = d2,
                     eventDie = eventDie,
-                    eventNote = eventNote
+                    eventNote = combinedNote
                 )
             }
-            _state.update { it.copy(busy = false) }
+            return checkVictory()
         }
+
+        // Standard 2d6 dice roll (or C&K Alchemist override)
+        val d1 = alchemistOverride?.first ?: Random.nextInt(1, 7)
+        val d2 = alchemistOverride?.second ?: Random.nextInt(1, 7)
+        val sum = d1 + d2
+
+        animateDiceRoll(rollerId = rollerPid, d1 = d1, d2 = d2, eventDie = eventDie)
+        var eventNote: String? = null
+        if (eventDie != null) {
+            eventNote = resolveEventDie(
+                eventDie = eventDie,
+                redDie = d2,
+                rollerName = _state.value.players[rollerPid].name,
+                rolledByLocal = isLocalHudPlayer(rollerPid)
+            )
+            if (checkVictory()) return true
+        }
+        if (sum == 7) {
+            handleSevenRoll(rollerId = rollerPid)
+        } else {
+            produceResourcesForRoll(
+                roll = sum,
+                die1 = d1,
+                die2 = d2,
+                eventDie = eventDie,
+                eventNote = eventNote
+            )
+        }
+        return checkVictory()
+    }
+
+    private suspend fun resolveEventCardEffect(card: EventCard, rollerPid: Int): String? {
+        val s = _state.value
+        val mode = s.board.expansionMode
+        val order = s.turnOrder.ifEmpty { s.players.map { it.id } }
+        val startIdx = order.indexOf(rollerPid).let { if (it >= 0) it else 0 }
+        val orderedPids = List(order.size) { offset -> order[(startIdx + offset) % order.size] }
+
+        return when (card.kind) {
+            EventCardKind.NEW_YEAR,
+            EventCardKind.CALM_HARVEST,
+            EventCardKind.ROBBER_ATTACK -> null
+
+            EventCardKind.ROBBER_FLEES -> {
+                if (s.robberHex >= 0) {
+                    _state.update { it.copy(robberHex = -1) }
+                    SoundSynthesizer.sfxRobberSlam()
+                    val msg = "The Robber fled off the island before production!"
+                    addLog(msg, AncientGlyph.ROBBER)
+                    msg
+                } else {
+                    "The Robber is already off the island."
+                }
+            }
+
+            EventCardKind.EPIDEMIC -> {
+                _state.update { it.copy(epidemicActiveThisRoll = true) }
+                val msg = "Epidemic: Cities produce only 1 resource (no commodities) this turn."
+                addLog(msg, AncientGlyph.EVENT_CARD)
+                msg
+            }
+
+            EventCardKind.EARTHQUAKE -> {
+                val humanNeedsPick = mutableListOf<Int>()
+                val autoDamagedNames = mutableListOf<String>()
+                val autoDamagedEdges = mutableSetOf<Int>()
+                for (pid in orderedPids) {
+                    val undamaged = TradersRulesEngine.getUndamagedRoadsForPlayer(pid, s.roads, s.damagedRoads)
+                    if (undamaged.isEmpty()) continue
+                    val player = s.players[pid]
+                    if (!player.isHuman || undamaged.size == 1) {
+                        val chosenEdge = undamaged.first()
+                        autoDamagedEdges.add(chosenEdge)
+                        autoDamagedNames.add(player.name)
+                    } else {
+                        humanNeedsPick.add(pid)
+                    }
+                }
+                if (autoDamagedEdges.isNotEmpty()) {
+                    _state.update { it.copy(damagedRoads = it.damagedRoads + autoDamagedEdges) }
+                    SoundSynthesizer.sfxRobberSlam()
+                    addLog(
+                        "Earthquake damaged a road for: ${autoDamagedNames.joinToString(", ")}.",
+                        AncientGlyph.EARTHQUAKE
+                    )
+                }
+                if (humanNeedsPick.isNotEmpty()) {
+                    val deferred = CompletableDeferred<Unit>()
+                    earthquakeDeferred = deferred
+                    val firstHuman = humanNeedsPick.first()
+                    if (s.playMode == PlayMode.PASS_AND_PLAY) {
+                        triggerPassAndPlayHandoffIfNeeded(
+                            targetPid = firstHuman,
+                            reason = "Earthquake: ${s.players[firstHuman].name}",
+                            subtitle = "Tap one of your roads to mark it as damaged"
+                        )
+                    }
+                    _state.update {
+                        it.copy(
+                            pendingEarthquakePlayers = humanNeedsPick,
+                            uiMode = UiMode.EARTHQUAKE_DAMAGE_ROAD
+                        )
+                    }
+                    addLog(
+                        "Earthquake! ${s.players[firstHuman].name}, tap one of your roads to damage it.",
+                        AncientGlyph.EARTHQUAKE
+                    )
+                    deferred.await()
+                    if (s.playMode == PlayMode.PASS_AND_PLAY && s.players.getOrNull(rollerPid)?.isHuman == true) {
+                        triggerPassAndPlayHandoffIfNeeded(
+                            targetPid = rollerPid,
+                            reason = "Return to ${s.players[rollerPid].name}",
+                            subtitle = "Continue your turn"
+                        )
+                    }
+                }
+                if (autoDamagedEdges.isEmpty() && humanNeedsPick.isEmpty()) {
+                    "Earthquake struck, but no undamaged roads were affected."
+                } else {
+                    "Earthquake damaged roads! Repair for 1 Lumber + 1 Brick before building new roads."
+                }
+            }
+
+            EventCardKind.PLENTIFUL_YEAR -> {
+                val humanPicks = linkedMapOf<Int, Int>()
+                for (pid in orderedPids) {
+                    val p = _state.value.players[pid]
+                    if (p.isHuman) {
+                        humanPicks[pid] = 1
+                    } else {
+                        grantAiChoiceResource(pid, "Plentiful Year")
+                    }
+                }
+                if (humanPicks.isNotEmpty()) {
+                    resolveHumanGoldPicks(humanPicks, "Plentiful Year", rollerPid)
+                }
+                "Plentiful Year: Every settler gained 1 resource of choice!"
+            }
+
+            EventCardKind.TOURNAMENT -> {
+                val scores = s.players.associate { p ->
+                    p.id to TradersRulesEngine.computeEventKnightScore(
+                        pid = p.id,
+                        players = s.players,
+                        knights = s.knights,
+                        isCitiesAndKnights = mode.hasCitiesAndKnights
+                    )
+                }
+                val maxScore = scores.values.maxOrNull() ?: 0
+                if (maxScore <= 0) {
+                    val msg = if (mode.hasCitiesAndKnights) {
+                        "Tournament: No active Knights on the board."
+                    } else {
+                        "Tournament: No Knights have been played yet."
+                    }
+                    addLog(msg, AncientGlyph.SWORD)
+                    msg
+                } else {
+                    val winners = orderedPids.filter { (scores[it] ?: 0) == maxScore }
+                    val humanPicks = linkedMapOf<Int, Int>()
+                    winners.forEach { pid ->
+                        if (_state.value.players[pid].isHuman) {
+                            humanPicks[pid] = 1
+                        } else {
+                            grantAiChoiceResource(pid, "Tournament")
+                        }
+                    }
+                    if (humanPicks.isNotEmpty()) {
+                        resolveHumanGoldPicks(humanPicks, "Tournament Reward", rollerPid)
+                    }
+                    val names = winners.joinToString(", ") { _state.value.players[it].name }
+                    val metric = if (mode.hasCitiesAndKnights) "strength $maxScore" else "$maxScore knights"
+                    val msg = "Tournament won by $names ($metric) — +1 resource of choice!"
+                    addLog(msg, AncientGlyph.SWORD)
+                    msg
+                }
+            }
+
+            EventCardKind.CONFLICT -> {
+                val scores = s.players.associate { p ->
+                    p.id to TradersRulesEngine.computeEventKnightScore(
+                        pid = p.id,
+                        players = s.players,
+                        knights = s.knights,
+                        isCitiesAndKnights = mode.hasCitiesAndKnights
+                    )
+                }
+                val maxScore = scores.values.maxOrNull() ?: 0
+                if (maxScore <= 0) {
+                    val msg = if (mode.hasCitiesAndKnights) {
+                        "Conflict: No active Knights to claim spoils."
+                    } else {
+                        "Conflict: No played Knights to claim spoils."
+                    }
+                    addLog(msg, AncientGlyph.SWORD)
+                    msg
+                } else {
+                    val winners = orderedPids.filter { (scores[it] ?: 0) == maxScore }
+                    val summaryParts = mutableListOf<String>()
+                    for (winnerId in winners) {
+                        val stNow = _state.value
+                        val victim = stNow.players
+                            .filter { it.id != winnerId && it.totalCards > 0 }
+                            .maxByOrNull { cand ->
+                                ExpansionRulesEngine.calcTotalVP(
+                                    pid = cand.id,
+                                    includeSecret = false,
+                                    players = stNow.players,
+                                    buildings = stNow.buildings,
+                                    longestRoadOwner = stNow.longestRoadOwner,
+                                    largestArmyOwner = stNow.largestArmyOwner,
+                                    metropolises = stNow.metropolises,
+                                    merchant = stNow.merchant,
+                                    harbormasterOwner = stNow.harbormasterOwner
+                                ) * 100 + cand.totalCards
+                            }
+                        if (victim != null) {
+                            performSteal(thiefId = winnerId, victimId = victim.id)
+                            summaryParts.add("${stNow.players[winnerId].name} took 1 card from ${victim.name}")
+                        }
+                    }
+                    if (summaryParts.isEmpty()) {
+                        "Conflict: No rivals held cards to take."
+                    } else {
+                        summaryParts.joinToString("; ")
+                    }
+                }
+            }
+
+            EventCardKind.TRADE_ADVANTAGE -> {
+                val lrOwner = s.longestRoadOwner
+                if (lrOwner == null) {
+                    "Trade Advantage: No player currently holds Longest Road."
+                } else {
+                    val richestRival = s.players
+                        .filter { it.id != lrOwner && it.totalCards > 0 }
+                        .maxByOrNull { it.totalCards }
+                    if (richestRival != null) {
+                        performSteal(thiefId = lrOwner, victimId = richestRival.id)
+                        "${s.players[lrOwner].name} (Longest Road) took 1 card from ${richestRival.name}!"
+                    } else {
+                        "Trade Advantage: No rival held cards to claim."
+                    }
+                }
+            }
+
+            EventCardKind.CALM_SEA -> {
+                val harborScores = s.players.associate { p ->
+                    p.id to TradersRulesEngine.computeHarborPoints(p.id, s.board, s.buildings)
+                }
+                val best = harborScores.values.maxOrNull() ?: 0
+                if (best <= 0) {
+                    "Calm Sea: No settlements on harbors yet."
+                } else {
+                    val winners = orderedPids.filter { (harborScores[it] ?: 0) == best }
+                    val humanPicks = linkedMapOf<Int, Int>()
+                    winners.forEach { pid ->
+                        if (_state.value.players[pid].isHuman) {
+                            humanPicks[pid] = 1
+                        } else {
+                            grantAiChoiceResource(pid, "Calm Sea")
+                        }
+                    }
+                    if (humanPicks.isNotEmpty()) {
+                        resolveHumanGoldPicks(humanPicks, "Calm Sea Bonus", rollerPid)
+                    }
+                    val names = winners.joinToString(", ") { _state.value.players[it].name }
+                    val msg = "Calm Sea: $names ($best Harbor Pts) gained 1 resource!"
+                    addLog(msg, AncientGlyph.HARBOR_PORT)
+                    msg
+                }
+            }
+
+            EventCardKind.GOOD_NEIGHBORS -> {
+                val transfers = mutableListOf<Triple<Int, Int, ResourceType>>()
+                for (i in order.indices) {
+                    val fromPid = order[i]
+                    val toPid = order[(i + 1) % order.size]
+                    val giver = s.players[fromPid]
+                    val res = ResourceType.entries
+                        .filter { (giver.res[it] ?: 0) > 0 }
+                        .maxByOrNull { giver.res[it] ?: 0 }
+                    if (res != null && fromPid != toPid) {
+                        transfers.add(Triple(fromPid, toPid, res))
+                    }
+                }
+                if (transfers.isNotEmpty()) {
+                    _state.update { st ->
+                        val mutPlayers = st.players.toMutableList()
+                        for ((fromPid, toPid, res) in transfers) {
+                            val fromP = mutPlayers[fromPid]
+                            mutPlayers[fromPid] = fromP.copy(
+                                res = fromP.res + (res to ((fromP.res[res] ?: 1) - 1).coerceAtLeast(0))
+                            )
+                            val toP = mutPlayers[toPid]
+                            mutPlayers[toPid] = toP.copy(
+                                res = toP.res + (res to ((toP.res[res] ?: 0) + 1))
+                            )
+                        }
+                        st.copy(players = mutPlayers)
+                    }
+                    val msg = "Good Neighbors: Every player with cards passed 1 resource clockwise."
+                    addLog(msg, AncientGlyph.TRADE_SHIP)
+                    msg
+                } else {
+                    "Good Neighbors: No players held resources to pass."
+                }
+            }
+
+            EventCardKind.NEIGHBORLY_ASSISTANCE -> {
+                val visVps = s.players.associate { p ->
+                    p.id to ExpansionRulesEngine.calcTotalVP(
+                        pid = p.id,
+                        includeSecret = false,
+                        players = s.players,
+                        buildings = s.buildings,
+                        longestRoadOwner = s.longestRoadOwner,
+                        largestArmyOwner = s.largestArmyOwner,
+                        metropolises = s.metropolises,
+                        merchant = s.merchant,
+                        harbormasterOwner = s.harbormasterOwner
+                    )
+                }
+                val maxVp = visVps.values.maxOrNull() ?: 0
+                val minVp = visVps.values.minOrNull() ?: 0
+                if (maxVp <= minVp) {
+                    "Neighborly Assistance: All players are tied in visible VP."
+                } else {
+                    val leaders = orderedPids.filter { visVps[it] == maxVp }
+                    val trailers = orderedPids.filter { visVps[it] == minVp }
+                    var transferred = 0
+                    _state.update { st ->
+                        val mutPlayers = st.players.toMutableList()
+                        for (leaderId in leaders) {
+                            for (trailerId in trailers) {
+                                val giver = mutPlayers[leaderId]
+                                val res = ResourceType.entries
+                                    .filter { (giver.res[it] ?: 0) > 0 }
+                                    .maxByOrNull { giver.res[it] ?: 0 } ?: break
+                                mutPlayers[leaderId] = giver.copy(
+                                    res = giver.res + (res to ((giver.res[res] ?: 1) - 1).coerceAtLeast(0))
+                                )
+                                val receiver = mutPlayers[trailerId]
+                                mutPlayers[trailerId] = receiver.copy(
+                                    res = receiver.res + (res to ((receiver.res[res] ?: 0) + 1))
+                                )
+                                transferred++
+                            }
+                        }
+                        st.copy(players = mutPlayers)
+                    }
+                    val msg = if (transferred > 0) {
+                        "Neighborly Assistance: VP leaders donated $transferred resource${if (transferred > 1) "s" else ""} to trailing settlers."
+                    } else {
+                        "Neighborly Assistance: Leaders had no resources to donate."
+                    }
+                    addLog(msg, AncientGlyph.TRADE_SHIP)
+                    msg
+                }
+            }
+        }
+    }
+
+    private fun grantAiChoiceResource(pid: Int, sourceLabel: String) {
+        val stNow = _state.value
+        val picked = ExpansionAiEngine.chooseGoldOrAqueductResource(
+            ai = stNow.players[pid],
+            difficulty = stNow.activeAiDifficulty,
+            board = stNow.board,
+            buildings = stNow.buildings,
+            roads = stNow.roads,
+            ships = stNow.ships,
+            knights = stNow.knights,
+            barbarianPosition = stNow.barbarianPosition
+        )
+        _state.update { st ->
+            val p = st.players[pid]
+            val newRes = p.res + (picked to ((p.res[picked] ?: 0) + 1))
+            val newPlayers = st.players.toMutableList().apply { set(pid, p.copy(res = newRes)) }
+            st.copy(players = newPlayers)
+        }
+        addLog("$sourceLabel: ${_state.value.players[pid].name} took 1 ${picked.displayName}.", AncientGlyph.GOLD_COIN)
     }
 
     private suspend fun animateDiceRoll(rollerId: Int, d1: Int, d2: Int, eventDie: EventDieFace? = null) {
@@ -3572,23 +4306,32 @@ class GameViewModel : ViewModel() {
             )
         }
         spawnHudVpDelta(pid, -1, "-1 VP", AncientGlyph.BARBARIAN)
+        updateAwardsAndCheckState()
     }
 
     private fun deactivateAllKnightsAndResetBarbarians() {
         var unlockedRobber = false
+        var fishMode = false
         _state.update { st ->
             val deactivated = st.knights.mapValues { (_, k) -> k.copy(isActive = false) }
             val unlockingNow = st.board.expansionMode.hasCitiesAndKnights && !st.firstBarbarianAttackResolved
-            if (unlockingNow) unlockedRobber = true
+            if (unlockingNow) {
+                unlockedRobber = true
+                fishMode = st.tradersConfig.enableFishermen
+            }
             st.copy(
                 knights = deactivated,
                 barbarianPosition = 0,
                 firstBarbarianAttackResolved = true,
-                robberHex = if (unlockingNow) st.board.desertHexId else st.robberHex
+                robberHex = if (unlockingNow && !st.tradersConfig.enableFishermen) st.board.desertHexId else st.robberHex
             )
         }
         if (unlockedRobber) {
-            addLog("First Barbarian attack resolved — the Robber enters the Desert and is now active!", AncientGlyph.ROBBER)
+            if (fishMode) {
+                addLog("First Barbarian attack resolved — the Robber is now active (remains off-board until a 7 or Knight)!", AncientGlyph.ROBBER)
+            } else {
+                addLog("First Barbarian attack resolved — the Robber enters the Desert and is now active!", AncientGlyph.ROBBER)
+            }
         }
     }
 
@@ -3707,6 +4450,7 @@ class GameViewModel : ViewModel() {
         val s = _state.value
         val matching = s.board.hexes.filter { !it.isFog && it.number == roll }
         val isCk = s.board.expansionMode.hasCitiesAndKnights
+        val isEpidemic = s.epidemicActiveThisRoll
 
         data class ProductionDelivery(
             val pid: Int,
@@ -3716,7 +4460,10 @@ class GameViewModel : ViewModel() {
             val sy: Float
         )
 
-        val hexIds = matching.map { it.id }.toSet()
+        val lakeHighlightIds = if (s.tradersConfig.enableFishermen && roll in TradersRulesEngine.LAKE_NUMBERS) {
+            s.board.hexes.filter { it.terrain == TerrainType.LAKE }.map { it.id }.toSet()
+        } else emptySet()
+        val hexIds = matching.map { it.id }.toSet() + lakeHighlightIds
         val blockedIds = mutableSetOf<Int>()
         val buildingVids = mutableSetOf<Int>()
         val deliveries = mutableListOf<ProductionDelivery>()
@@ -3734,14 +4481,14 @@ class GameViewModel : ViewModel() {
                 h.vertices.forEach { vid ->
                     val b = s.buildings[vid] ?: return@forEach
                     buildingVids.add(vid)
-                    val picks = if (b.type == BuildingType.CITY) 2 else 1
+                    val picks = if (b.type == BuildingType.CITY && !isEpidemic) 2 else 1
                     goldPicksByPlayer[b.owner] = (goldPicksByPlayer[b.owner] ?: 0) + picks
                     playersWhoProduced.add(b.owner)
                 }
                 return@forEach
             }
             val res = h.terrain.resource ?: return@forEach
-            val cityCommodity = if (isCk) {
+            val cityCommodity = if (isCk && !isEpidemic) {
                 CommodityType.entries.firstOrNull { it.sourceTerrain == h.terrain }
             } else null
 
@@ -3761,12 +4508,54 @@ class GameViewModel : ViewModel() {
                     val cMap = commodityGainsByPlayer.getOrPut(b.owner) { mutableMapOf() }
                     cMap[cityCommodity] = (cMap[cityCommodity] ?: 0) + 1
                 } else {
-                    val count = if (b.type == BuildingType.CITY) 2 else 1
+                    val count = if (b.type == BuildingType.CITY && !isEpidemic) 2 else 1
                     repeat(count) {
                         deliveries.add(ProductionDelivery(pid = b.owner, res = res, sx = sx, sy = sy))
                     }
                     val rMap = resourceGainsByPlayer.getOrPut(b.owner) { mutableMapOf() }
                     rMap[res] = (rMap[res] ?: 0) + count
+                }
+            }
+        }
+
+        // Fishermen of Catan production (Lake on 2/3/11/12 & coastal Fishing Grounds on 4/5/6/8/9/10)
+        var fishDrawnByPlayer: Map<Int, List<Int>> = emptyMap()
+        if (s.tradersConfig.enableFishermen) {
+            val fishResult = TradersRulesEngine.distributeFishForRoll(
+                rollNumber = roll,
+                rollerId = s.currentPlayer,
+                board = s.board,
+                players = _state.value.players,
+                buildings = s.buildings,
+                fishPool = s.fishPool,
+                currentOldBootHolderId = s.oldBootHolderId,
+                epidemicActive = isEpidemic
+            )
+            fishDrawnByPlayer = fishResult.drawnTokensByPlayer
+            if (fishDrawnByPlayer.isNotEmpty() || fishResult.newlyDrawnBootHolderId != null) {
+                _state.update { st ->
+                    st.copy(
+                        players = fishResult.updatedPlayers,
+                        fishPool = fishResult.updatedFishPool,
+                        oldBootHolderId = fishResult.updatedOldBootHolderId
+                    )
+                }
+                val fishLogParts = fishDrawnByPlayer.entries.mapNotNull { (pid, drawn) ->
+                    val realFishCount = drawn.count { it > 0 }
+                    if (realFishCount > 0) {
+                        val pName = s.players.getOrNull(pid)?.name ?: "Player ${pid + 1}"
+                        "$pName +$realFishCount fish token${if (realFishCount > 1) "s" else ""}"
+                    } else null
+                }
+                if (fishLogParts.isNotEmpty()) {
+                    addLog("Fishing harvest: ${fishLogParts.joinToString(", ")}.", AncientGlyph.FISH)
+                }
+                fishResult.newlyDrawnBootHolderId?.let { bootPid ->
+                    val pName = s.players.getOrNull(bootPid)?.name ?: "Player ${bootPid + 1}"
+                    addLog(
+                        "$pName fished up the Old Boot! Requires +1 extra VP to win until passed to a rival with equal or more visible VP.",
+                        AncientGlyph.OLD_BOOT
+                    )
                 }
             }
         }
@@ -3777,13 +4566,15 @@ class GameViewModel : ViewModel() {
         val localResMap = resourceGainsByPlayer[localPid]?.toMap() ?: emptyMap()
         val localCommMap = commodityGainsByPlayer[localPid]?.toMap() ?: emptyMap()
         val localGold = goldPicksByPlayer[localPid] ?: 0
+        val localFishTokens = fishDrawnByPlayer[localPid].orEmpty().filter { it > 0 }
         val localSummary = localPlayer?.let {
             PlayerHarvestSummary(
                 playerId = it.id,
                 playerName = it.name,
                 resources = localResMap,
                 commodities = localCommMap,
-                goldPicks = localGold
+                goldPicks = localGold,
+                fishTokensDrawn = localFishTokens
             )
         }
         val otherSummaries = s.players
@@ -3792,7 +4583,8 @@ class GameViewModel : ViewModel() {
                 val rMap = resourceGainsByPlayer[p.id]?.toMap() ?: emptyMap()
                 val cMap = commodityGainsByPlayer[p.id]?.toMap() ?: emptyMap()
                 val gPicks = goldPicksByPlayer[p.id] ?: 0
-                if (rMap.isEmpty() && cMap.isEmpty() && gPicks == 0) {
+                val fTokens = fishDrawnByPlayer[p.id].orEmpty().filter { it > 0 }
+                if (rMap.isEmpty() && cMap.isEmpty() && gPicks == 0 && fTokens.isEmpty()) {
                     null
                 } else {
                     PlayerHarvestSummary(
@@ -3800,7 +4592,8 @@ class GameViewModel : ViewModel() {
                         playerName = p.name,
                         resources = rMap,
                         commodities = cMap,
-                        goldPicks = gPicks
+                        goldPicks = gPicks,
+                        fishTokensDrawn = fTokens
                     )
                 }
             }
@@ -3817,13 +4610,14 @@ class GameViewModel : ViewModel() {
             localPlayerId = localPid,
             localSummary = localSummary,
             otherSummaries = otherSummaries,
-            blockedByRobber = blockedIds.isNotEmpty() && deliveries.isEmpty() && goldPicksByPlayer.isEmpty(),
+            blockedByRobber = blockedIds.isNotEmpty() && deliveries.isEmpty() && goldPicksByPlayer.isEmpty() && fishDrawnByPlayer.isEmpty(),
             aqueductReadyForLocal = aqueductReadyForLocal
         )
 
         _state.update {
             it.copy(
-                rolledHighlight = if (matching.isNotEmpty()) {
+                epidemicActiveThisRoll = false,
+                rolledHighlight = if (hexIds.isNotEmpty()) {
                     RolledHexHighlight(
                         hexIds = hexIds,
                         blockedHexIds = blockedIds,
@@ -3847,10 +4641,12 @@ class GameViewModel : ViewModel() {
         }
 
         if (deliveries.isEmpty() && goldPicksByPlayer.isEmpty()) {
-            if (blockedIds.isNotEmpty()) {
-                addLog("Rolled $roll — blocked by the Robber!")
-            } else {
-                addLog("Rolled $roll — no settlements produced resources.")
+            if (fishDrawnByPlayer.isEmpty()) {
+                if (blockedIds.isNotEmpty()) {
+                    addLog("Rolled $roll — blocked by the Robber!")
+                } else {
+                    addLog("Rolled $roll — no settlements produced resources.")
+                }
             }
             delay(speedDelay(950))
             _state.update { it.copy(rolledHighlight = null) }
@@ -5097,8 +5893,46 @@ class GameViewModel : ViewModel() {
     }
 
     fun muteAiTradeOffersAndPass() {
+        val s = _state.value
         SoundSynthesizer.sfxModalClose()
         emitHaptic(TactilePulse.STONE_TAP)
+        val activeOffer = s.activeHumanTradeOffer
+        if (activeOffer != null && activeOffer.isAiInitiated) {
+            if (s.playMode.isRemoteClient) {
+                sendRemoteClientAction("RESPOND_HUMAN_TRADE", mapOf("accept" to false))
+                _state.update {
+                    it.copy(
+                        aiTradeOffersMuted = true,
+                        activeModal = null,
+                        tradeFeedbackMsg = ""
+                    )
+                }
+                addLog("Incoming AI trade offers muted.", AncientGlyph.PLAYER_TRADE)
+                return
+            }
+            val nextResponses = activeOffer.responses.mapValues { (seatId, dec) ->
+                if (dec == HumanTradeDecision.PENDING && s.players.getOrNull(seatId)?.isHuman == true) {
+                    HumanTradeDecision.DECLINED
+                } else {
+                    dec
+                }
+            }
+            val updatedOffer = activeOffer.copy(responses = nextResponses)
+            _state.update {
+                it.copy(
+                    aiTradeOffersMuted = true,
+                    activeHumanTradeOffer = updatedOffer,
+                    activeModal = null,
+                    pendingAiTradeOffer = null,
+                    tradeFeedbackMsg = "",
+                    rivalTradeStatus = RivalTradeStatus.Idle
+                )
+            }
+            addLog("Incoming AI trade offers muted — re-enable anytime in the HUD or Menu.", AncientGlyph.PLAYER_TRADE)
+            aiMultiTableTradeDeferred?.complete(updatedOffer)
+            aiMultiTableTradeDeferred = null
+            return
+        }
         _state.update {
             it.copy(
                 aiTradeOffersMuted = true,
@@ -5129,12 +5963,12 @@ class GameViewModel : ViewModel() {
     }
 
     // =========================================================================
-    // HUMAN-TO-HUMAN TRADING (PASS & PLAY + WI-FI LAN)
+    // WHOLE-TABLE TRADING (PASS & PLAY + WI-FI LAN + AI BOTS)
     // =========================================================================
     fun proposeHumanTrade(
         giveMap: Map<ResourceType, Int>,
         wantMap: Map<ResourceType, Int>,
-        targetPlayerIds: List<Int>,
+        targetPlayerIds: List<Int> = emptyList(),
         giveCommMap: Map<CommodityType, Int> = emptyMap(),
         wantCommMap: Map<CommodityType, Int> = emptyMap()
     ) {
@@ -5157,11 +5991,10 @@ class GameViewModel : ViewModel() {
                     "give" to activeGives.entries.associate { it.key.name to it.value },
                     "want" to activeWants.entries.associate { it.key.name to it.value },
                     "giveComm" to activeGivesComm.entries.associate { it.key.name to it.value },
-                    "wantComm" to activeWantsComm.entries.associate { it.key.name to it.value },
-                    "targets" to targetPlayerIds
+                    "wantComm" to activeWantsComm.entries.associate { it.key.name to it.value }
                 )
             )
-            _state.update { it.copy(activeModal = null, tradeFeedbackMsg = "Trade offer sent to selected players.") }
+            _state.update { it.copy(activeModal = null, tradeFeedbackMsg = "Table trade offer broadcast to all players.") }
             return
         }
 
@@ -5172,10 +6005,69 @@ class GameViewModel : ViewModel() {
             _state.update { it.copy(tradeFeedbackMsg = "You do not hold those cards to offer.") }
             return
         }
-        val validTargets = targetPlayerIds.distinct().filter { tid ->
-            tid != pid && s.players.getOrNull(tid)?.isHuman == true
+
+        // Always broadcast to the ENTIRE table (all other humans AND all AI bots)
+        val allTargets = s.players.filter { it.id != pid }.map { it.id }
+        if (allTargets.isEmpty()) return
+
+        val aiTargets = allTargets.filter { tid -> s.players.getOrNull(tid)?.isHuman == false }
+        val aiProposalsMap = mutableMapOf<Int, RivalTradeProposal>()
+        if (aiTargets.isNotEmpty()) {
+            val round = RivalPersonaAiEngine.negotiateTableTradeWithAllAi(
+                playerGives = activeGives,
+                playerRequests = activeWants,
+                vpTarget = s.vpTarget,
+                players = s.players,
+                buildings = s.buildings,
+                longestRoadOwner = s.longestRoadOwner,
+                largestArmyOwner = s.largestArmyOwner,
+                difficulty = s.activeAiDifficulty,
+                board = s.board,
+                roads = s.roads,
+                ships = s.ships,
+                knights = s.knights,
+                metropolises = s.metropolises,
+                merchant = s.merchant,
+                barbarianPosition = s.barbarianPosition,
+                devDeckNotEmpty = !s.board.expansionMode.hasCitiesAndKnights && s.devDeck.isNotEmpty(),
+                playerGivesComm = activeGivesComm,
+                playerRequestsComm = activeWantsComm,
+                proposerId = pid
+            )
+            round.responses.forEach { prop ->
+                if (prop.rivalId in aiTargets) {
+                    aiProposalsMap[prop.rivalId] = prop
+                }
+            }
         }
-        if (validTargets.isEmpty()) return
+
+        val initialResponses = allTargets.associateWith { tid ->
+            val seat = s.players.getOrNull(tid)
+            when {
+                seat == null -> HumanTradeDecision.DECLINED
+                !seat.isHuman -> when (aiProposalsMap[tid]?.decision) {
+                    RivalTradeDecision.ACCEPT -> HumanTradeDecision.WILLING
+                    RivalTradeDecision.COUNTER -> HumanTradeDecision.COUNTER
+                    else -> HumanTradeDecision.DECLINED
+                }
+                s.playMode == PlayMode.LAN_HOST && tid in s.lanState.disconnectedSeatIds ->
+                    HumanTradeDecision.DECLINED
+                else -> HumanTradeDecision.PENDING
+            }
+        }
+
+        val anyTableAlive = initialResponses.values.any {
+            it == HumanTradeDecision.PENDING || it.isWilling || it == HumanTradeDecision.COUNTER
+        }
+        val giveSummary = CatanRulesEngine.formatTradeBundle(activeGives, activeGivesComm)
+        val wantSummary = CatanRulesEngine.formatTradeBundle(activeWants, activeWantsComm)
+
+        if (!anyTableAlive) {
+            SoundSynthesizer.sfxTradeRejected()
+            addLog("${proposer.name} offered the table ($giveSummary <-> $wantSummary), but everyone declined.", AncientGlyph.PLAYER_TRADE)
+            _state.update { it.copy(tradeFeedbackMsg = "Everyone at the table declined that offer.") }
+            return
+        }
 
         val offer = HumanTradeOffer(
             id = humanTradeIdCounter++,
@@ -5184,38 +6076,32 @@ class GameViewModel : ViewModel() {
             want = activeWants,
             giveComm = activeGivesComm,
             wantComm = activeWantsComm,
-            targetPlayerIds = validTargets,
-            responses = validTargets.associateWith { HumanTradeDecision.PENDING }
+            targetPlayerIds = allTargets,
+            responses = initialResponses,
+            aiProposals = aiProposalsMap,
+            isAiInitiated = false
         )
 
         SoundSynthesizer.sfxIncomingTradeKnock()
         if (isLocalHudPlayer(pid, s)) emitHaptic(TactilePulse.BRONZE_CONFIRM)
-
-        val giveSummary = CatanRulesEngine.formatTradeBundle(activeGives, activeGivesComm)
-        val wantSummary = CatanRulesEngine.formatTradeBundle(activeWants, activeWantsComm)
-        addLog("${proposer.name} offered a table trade: $giveSummary <-> $wantSummary.", AncientGlyph.PLAYER_TRADE)
+        addLog("${proposer.name} offered the whole table: $giveSummary <-> $wantSummary.", AncientGlyph.PLAYER_TRADE)
 
         if (s.playMode == PlayMode.PASS_AND_PLAY) {
-            val firstTarget = validTargets.first()
+            // Shared table response board — no slow privacy handoff screens
             _state.update {
                 it.copy(
                     activeHumanTradeOffer = offer,
-                    activeModal = ActiveModal.HumanTradeResponse(offer, firstTarget),
+                    activeModal = ActiveModal.TableTradeBoard(offer),
                     tradeFeedbackMsg = ""
                 )
             }
-            triggerPassAndPlayHandoffIfNeeded(
-                targetPid = firstTarget,
-                reason = "Trade Offer for ${s.players[firstTarget].name}",
-                subtitle = "${proposer.name} offers $giveSummary for $wantSummary"
-            )
         } else {
-            // LAN_HOST: broadcast offer; if host seat 0 is a target, display modal on Host too
+            // LAN_HOST: Proposer sees live TableTradeBoard; pending humans see HumanTradeResponse
             _state.update { st ->
-                val hostModal = if (0 in validTargets) {
-                    ActiveModal.HumanTradeResponse(offer, 0)
-                } else {
-                    null
+                val hostModal = when {
+                    pid == 0 -> ActiveModal.TableTradeBoard(offer)
+                    initialResponses[0] == HumanTradeDecision.PENDING -> ActiveModal.HumanTradeResponse(offer, 0)
+                    else -> null
                 }
                 st.copy(
                     activeHumanTradeOffer = offer,
@@ -5226,149 +6112,240 @@ class GameViewModel : ViewModel() {
         }
     }
 
-    fun respondToHumanTrade(accept: Boolean) {
+    fun respondToHumanTrade(accept: Boolean, explicitResponderId: Int? = null) {
         val s = _state.value
         if (s.playMode.isRemoteClient) {
             sendRemoteClientAction("RESPOND_HUMAN_TRADE", mapOf("accept" to accept))
-            _state.update { it.copy(activeModal = null) }
+            _state.update { it.copy(activeModal = null, tradeFeedbackMsg = "") }
             return
         }
         val offer = s.activeHumanTradeOffer ?: return
-        val responderId = currentActorSeat(s)
-        if (offer.responses[responderId] != HumanTradeDecision.PENDING) return
-        val proposer = s.players.getOrNull(offer.proposerId) ?: return
+        val responderId = if (s.playMode == PlayMode.PASS_AND_PLAY && explicitResponderId != null) {
+            explicitResponderId
+        } else {
+            currentActorSeat(s)
+        }
+        if (responderId !in offer.targetPlayerIds) return
         val responder = s.players.getOrNull(responderId) ?: return
+        if (!responder.isHuman) return
+
+        // On LAN (or AI offers), ignore duplicate clicks once already answered; on Pass & Play human offers allow toggling
+        val currentDec = offer.responses[responderId] ?: HumanTradeDecision.PENDING
+        if (offer.isAiInitiated && currentDec != HumanTradeDecision.PENDING) return
+        if (s.playMode != PlayMode.PASS_AND_PLAY && currentDec != HumanTradeDecision.PENDING) return
+
+        // Deferred affordability check: protects card secrecy on the shared Pass & Play board
+        if (accept && !CatanRulesEngine.canAffordBundle(responder, offer.want, offer.wantComm)) {
+            SoundSynthesizer.sfxTradeRejected()
+            emitHaptic(TactilePulse.STONE_TAP)
+            _state.update {
+                it.copy(tradeFeedbackMsg = "${responder.name} does not hold the requested cards.")
+            }
+            return
+        }
+
+        val nextDecision = if (accept) HumanTradeDecision.WILLING else HumanTradeDecision.DECLINED
+        val nextResponses = offer.responses + (responderId to nextDecision)
+        val updatedOffer = offer.copy(responses = nextResponses)
 
         if (accept) {
-            if (!CatanRulesEngine.canAffordBundle(proposer, offer.give, offer.giveComm) ||
-                !CatanRulesEngine.canAffordBundle(responder, offer.want, offer.wantComm)
-            ) {
-                return
+            SoundSynthesizer.sfxBronzeLatch()
+            emitHaptic(TactilePulse.BRONZE_CONFIRM)
+        } else {
+            SoundSynthesizer.sfxStoneButtonClick()
+            emitHaptic(TactilePulse.STONE_TAP)
+        }
+
+        // Branch A: AI-initiated multiplayer table offer — wait for all connected humans, then AI resolves by lowest VP
+        if (offer.isAiInitiated) {
+            val remainingPendingHumans = updatedOffer.targetPlayerIds.any { tid ->
+                val seat = s.players.getOrNull(tid)
+                seat != null && seat.isHuman &&
+                    updatedOffer.responses[tid] == HumanTradeDecision.PENDING &&
+                    (s.playMode != PlayMode.LAN_HOST || tid !in s.lanState.disconnectedSeatIds)
             }
-            recordUndoAction(s = s, actionLabel = "Player Trade", restoreUiMode = UiMode.IDLE)
             _state.update { st ->
-                val p = st.players[offer.proposerId]
-                val r = st.players[responderId]
-                val pRes = p.res.toMutableMap()
-                val rRes = r.res.toMutableMap()
-                val pComm = p.commodities.toMutableMap()
-                val rComm = r.commodities.toMutableMap()
-                offer.give.forEach { (res, qty) ->
-                    pRes[res] = ((pRes[res] ?: 0) - qty).coerceAtLeast(0)
-                    rRes[res] = (rRes[res] ?: 0) + qty
-                }
-                offer.want.forEach { (res, qty) ->
-                    pRes[res] = (pRes[res] ?: 0) + qty
-                    rRes[res] = ((rRes[res] ?: 0) - qty).coerceAtLeast(0)
-                }
-                offer.giveComm.forEach { (comm, qty) ->
-                    pComm[comm] = ((pComm[comm] ?: 0) - qty).coerceAtLeast(0)
-                    rComm[comm] = (rComm[comm] ?: 0) + qty
-                }
-                offer.wantComm.forEach { (comm, qty) ->
-                    pComm[comm] = (pComm[comm] ?: 0) + qty
-                    rComm[comm] = ((rComm[comm] ?: 0) - qty).coerceAtLeast(0)
-                }
-                val updated = st.players.toMutableList().apply {
-                    set(offer.proposerId, p.copy(res = pRes, commodities = pComm))
-                    set(responderId, r.copy(res = rRes, commodities = rComm))
+                val nextModal = when {
+                    !remainingPendingHumans -> null
+                    st.playMode == PlayMode.PASS_AND_PLAY -> ActiveModal.TableTradeBoard(updatedOffer)
+                    responderId == 0 -> null
+                    st.activeModal is ActiveModal.HumanTradeResponse ->
+                        ActiveModal.HumanTradeResponse(updatedOffer, 0)
+                    else -> st.activeModal
                 }
                 st.copy(
-                    players = updated,
-                    activeHumanTradeOffer = null,
-                    activeModal = null,
+                    activeHumanTradeOffer = updatedOffer,
+                    activeModal = nextModal,
                     tradeFeedbackMsg = ""
                 )
             }
-            SoundSynthesizer.sfxTradeComplete()
-            emitHaptic(TactilePulse.BRONZE_CONFIRM)
-            val giveSummary = CatanRulesEngine.formatTradeBundle(offer.give, offer.giveComm)
-            val wantSummary = CatanRulesEngine.formatTradeBundle(offer.want, offer.wantComm)
-            addLog("Trade completed: ${proposer.name} ($giveSummary) <-> ${responder.name} ($wantSummary)!", AncientGlyph.PLAYER_TRADE)
-            if (isLocalHudPlayer(responderId, s)) {
-                offer.give.forEach { (r, qty) -> spawnCardDelta(r, qty) }
-                offer.want.forEach { (r, qty) -> spawnCardDelta(r, -qty) }
-                offer.giveComm.forEach { (c, qty) -> spawnCommodityDelta(c, qty) }
-                offer.wantComm.forEach { (c, qty) -> spawnCommodityDelta(c, -qty) }
+            if (!remainingPendingHumans) {
+                aiMultiTableTradeDeferred?.complete(updatedOffer)
+                aiMultiTableTradeDeferred = null
             }
-            if (s.playMode == PlayMode.PASS_AND_PLAY) {
-                triggerPassAndPlayHandoffIfNeeded(
-                    targetPid = offer.proposerId,
-                    reason = "${responder.name} Accepted!",
-                    subtitle = "Pass the device back to ${proposer.name}"
+            return
+        }
+
+        // Branch B: Human-initiated table offer — proposer chooses from willing partners (human or AI)
+        val anyAlive = nextResponses.values.any {
+            it == HumanTradeDecision.PENDING || it.isWilling || it == HumanTradeDecision.COUNTER
+        }
+        val proposerName = s.players.getOrNull(offer.proposerId)?.name ?: "Player ${offer.proposerId + 1}"
+        if (!anyAlive) {
+            SoundSynthesizer.sfxTradeRejected()
+            _state.update { st ->
+                st.copy(
+                    activeHumanTradeOffer = null,
+                    activeModal = if (st.activeModal is ActiveModal.TableTradeBoard || st.activeModal is ActiveModal.HumanTradeResponse) null else st.activeModal,
+                    tradeFeedbackMsg = "Everyone at the table declined the offer."
                 )
             }
-            if (!s.playMode.isLan) autoSaveNow()
-        } else {
-            val nextResponses = offer.responses + (responderId to HumanTradeDecision.DECLINED)
-            val nextPending = nextResponses.entries.firstOrNull { it.value == HumanTradeDecision.PENDING }?.key
-            SoundSynthesizer.sfxTradeRejected()
-            if (s.playMode == PlayMode.PASS_AND_PLAY) {
-                if (nextPending != null) {
-                    val updatedOffer = offer.copy(responses = nextResponses)
-                    _state.update {
-                        it.copy(
-                            activeHumanTradeOffer = updatedOffer,
-                            activeModal = ActiveModal.HumanTradeResponse(updatedOffer, nextPending)
-                        )
-                    }
-                    triggerPassAndPlayHandoffIfNeeded(
-                        targetPid = nextPending,
-                        reason = "Trade Offer for ${s.players[nextPending].name}",
-                        subtitle = "${responder.name} passed — respond to ${proposer.name}'s offer"
-                    )
-                } else {
-                    _state.update {
-                        it.copy(
-                            activeHumanTradeOffer = null,
-                            activeModal = null
-                        )
-                    }
-                    addLog("Table trade offer from ${proposer.name} was declined.", AncientGlyph.PLAYER_TRADE)
-                    triggerPassAndPlayHandoffIfNeeded(
-                        targetPid = offer.proposerId,
-                        reason = "Trade Offer Declined",
-                        subtitle = "Pass the device back to ${proposer.name}"
-                    )
-                }
-            } else {
-                // LAN_HOST
-                if (nextPending != null) {
-                    val updatedOffer = offer.copy(responses = nextResponses)
-                    _state.update { st ->
-                        st.copy(
-                            activeHumanTradeOffer = updatedOffer,
-                            activeModal = if (responderId == 0) null else st.activeModal
-                        )
-                    }
-                } else {
-                    _state.update { st ->
-                        st.copy(
-                            activeHumanTradeOffer = null,
-                            activeModal = if (st.activeModal is ActiveModal.HumanTradeResponse) null else st.activeModal
-                        )
-                    }
-                    addLog("Table trade offer from ${proposer.name} was declined.", AncientGlyph.PLAYER_TRADE)
-                }
-            }
+            addLog("Table trade offer from $proposerName was declined by the whole table.", AncientGlyph.PLAYER_TRADE)
+            return
         }
+
+        _state.update { st ->
+            val nextModal = when {
+                st.playMode == PlayMode.PASS_AND_PLAY -> ActiveModal.TableTradeBoard(updatedOffer)
+                offer.proposerId == 0 -> ActiveModal.TableTradeBoard(updatedOffer)
+                responderId == 0 -> null
+                st.activeModal is ActiveModal.HumanTradeResponse -> ActiveModal.HumanTradeResponse(updatedOffer, 0)
+                else -> st.activeModal
+            }
+            st.copy(
+                activeHumanTradeOffer = updatedOffer,
+                activeModal = nextModal,
+                tradeFeedbackMsg = ""
+            )
+        }
+    }
+
+    fun selectTableTradePartner(partnerId: Int, acceptAiCounter: Boolean = false) {
+        val s = _state.value
+        if (s.playMode.isRemoteClient) {
+            sendRemoteClientAction(
+                "SELECT_TRADE_PARTNER",
+                mapOf("partnerId" to partnerId, "acceptCounter" to acceptAiCounter)
+            )
+            _state.update { it.copy(activeModal = null, tradeFeedbackMsg = "") }
+            return
+        }
+        val offer = s.activeHumanTradeOffer ?: return
+        if (offer.isAiInitiated) return
+        if (offer.proposerId != currentActorSeat(s)) return
+        if (partnerId !in offer.targetPlayerIds) return
+
+        val proposer = s.players.getOrNull(offer.proposerId) ?: return
+        val partner = s.players.getOrNull(partnerId) ?: return
+
+        val finalGive: Map<ResourceType, Int>
+        val finalGiveComm: Map<CommodityType, Int>
+        val finalWant: Map<ResourceType, Int>
+        val finalWantComm: Map<CommodityType, Int>
+
+        if (acceptAiCounter) {
+            val aiProp = offer.aiProposals[partnerId] ?: return
+            if (aiProp.decision != RivalTradeDecision.COUNTER) return
+            finalGive = aiProp.playerGives.filterValues { it > 0 }
+            finalGiveComm = aiProp.playerGivesComm.filterValues { it > 0 }
+            finalWant = aiProp.playerReceives.filterValues { it > 0 }
+            finalWantComm = aiProp.playerReceivesComm.filterValues { it > 0 }
+        } else {
+            if (offer.responses[partnerId]?.isWilling != true) return
+            finalGive = offer.give
+            finalGiveComm = offer.giveComm
+            finalWant = offer.want
+            finalWantComm = offer.wantComm
+        }
+
+        if (!CatanRulesEngine.canAffordBundle(proposer, finalGive, finalGiveComm) ||
+            !CatanRulesEngine.canAffordBundle(partner, finalWant, finalWantComm)
+        ) {
+            SoundSynthesizer.sfxTradeRejected()
+            _state.update { it.copy(tradeFeedbackMsg = "One of the players no longer holds those cards.") }
+            return
+        }
+
+        recordUndoAction(s = s, actionLabel = "Table Trade", restoreUiMode = UiMode.IDLE)
+        _state.update { st ->
+            val p = st.players[offer.proposerId]
+            val r = st.players[partnerId]
+            val pRes = p.res.toMutableMap()
+            val rRes = r.res.toMutableMap()
+            val pComm = p.commodities.toMutableMap()
+            val rComm = r.commodities.toMutableMap()
+            finalGive.forEach { (res, qty) ->
+                pRes[res] = ((pRes[res] ?: 0) - qty).coerceAtLeast(0)
+                rRes[res] = (rRes[res] ?: 0) + qty
+            }
+            finalWant.forEach { (res, qty) ->
+                pRes[res] = (pRes[res] ?: 0) + qty
+                rRes[res] = ((rRes[res] ?: 0) - qty).coerceAtLeast(0)
+            }
+            finalGiveComm.forEach { (comm, qty) ->
+                pComm[comm] = ((pComm[comm] ?: 0) - qty).coerceAtLeast(0)
+                rComm[comm] = (rComm[comm] ?: 0) + qty
+            }
+            finalWantComm.forEach { (comm, qty) ->
+                pComm[comm] = (pComm[comm] ?: 0) + qty
+                rComm[comm] = ((rComm[comm] ?: 0) - qty).coerceAtLeast(0)
+            }
+            val updated = st.players.toMutableList().apply {
+                set(offer.proposerId, p.copy(res = pRes, commodities = pComm))
+                set(partnerId, r.copy(res = rRes, commodities = rComm))
+            }
+            st.copy(
+                players = updated,
+                activeHumanTradeOffer = null,
+                activeModal = null,
+                tradeFeedbackMsg = "",
+                rivalTradeStatus = RivalTradeStatus.Idle
+            )
+        }
+        SoundSynthesizer.sfxTradeComplete()
+        emitHaptic(TactilePulse.BRONZE_CONFIRM)
+        val giveSummary = CatanRulesEngine.formatTradeBundle(finalGive, finalGiveComm)
+        val wantSummary = CatanRulesEngine.formatTradeBundle(finalWant, finalWantComm)
+        val counterSuffix = if (acceptAiCounter) " (counter-offer)" else ""
+        addLog(
+            "Table trade sealed$counterSuffix: ${proposer.name} ($giveSummary) <-> ${partner.name} ($wantSummary)!",
+            AncientGlyph.PLAYER_TRADE
+        )
+        if (isLocalHudPlayer(offer.proposerId, s)) {
+            finalGive.forEach { (r, qty) -> spawnCardDelta(r, -qty) }
+            finalWant.forEach { (r, qty) -> spawnCardDelta(r, qty) }
+            finalGiveComm.forEach { (c, qty) -> spawnCommodityDelta(c, -qty) }
+            finalWantComm.forEach { (c, qty) -> spawnCommodityDelta(c, qty) }
+        } else if (isLocalHudPlayer(partnerId, s)) {
+            finalGive.forEach { (r, qty) -> spawnCardDelta(r, qty) }
+            finalWant.forEach { (r, qty) -> spawnCardDelta(r, -qty) }
+            finalGiveComm.forEach { (c, qty) -> spawnCommodityDelta(c, qty) }
+            finalWantComm.forEach { (c, qty) -> spawnCommodityDelta(c, -qty) }
+        }
+        pulseHudPlayer(offer.proposerId)
+        pulseHudPlayer(partnerId)
+        if (!s.playMode.isLan) autoSaveNow()
     }
 
     fun cancelHumanTradeOffer() {
         val s = _state.value
         if (s.playMode.isRemoteClient) {
             sendRemoteClientAction("CANCEL_HUMAN_TRADE")
+            _state.update { it.copy(activeModal = null) }
             return
         }
         val offer = s.activeHumanTradeOffer ?: return
+        if (offer.isAiInitiated) return
         if (offer.proposerId != currentActorSeat(s)) return
+        SoundSynthesizer.sfxModalClose()
         _state.update { st ->
             st.copy(
                 activeHumanTradeOffer = null,
-                activeModal = if (st.activeModal is ActiveModal.HumanTradeResponse) null else st.activeModal
+                activeModal = if (st.activeModal is ActiveModal.HumanTradeResponse || st.activeModal is ActiveModal.TableTradeBoard) null else st.activeModal,
+                tradeFeedbackMsg = ""
             )
         }
-        addLog("${actorLabel(offer.proposerId)} withdrew the trade offer.", AncientGlyph.PLAYER_TRADE)
+        addLog("${actorLabel(offer.proposerId)} withdrew the table trade offer.", AncientGlyph.PLAYER_TRADE)
     }
 
     // =========================================================================
@@ -5652,7 +6629,7 @@ class GameViewModel : ViewModel() {
             }
             DevCardType.ROAD_BUILDING -> {
                 val cur = _state.value
-                val validEdges = CatanRulesEngine.getValidRoadEdges(pid, null, cur.board, cur.buildings, cur.roads, cur.ships, cur.knights)
+                val validEdges = CatanRulesEngine.getValidRoadEdges(pid, null, cur.board, cur.buildings, cur.roads, cur.ships, cur.knights, cur.damagedRoads)
                 val validShips = if (cur.board.expansionMode.hasSeafarers) {
                     ExpansionRulesEngine.getValidShipEdges(pid, null, cur.board, cur.buildings, cur.roads, cur.ships, cur.knights, cur.pirateHex)
                 } else emptyList()
@@ -6050,10 +7027,10 @@ class GameViewModel : ViewModel() {
         val spyTargets = s.players.filter { it.id != pid && it.progressCards.any { c -> !c.isVictoryPoint } }.map { it.id }
         if (card == ProgressCardType.SPY && spyTargets.isEmpty()) return
 
-        val myVp = ExpansionRulesEngine.calcTotalVP(pid, false, s.players, s.buildings, s.longestRoadOwner, s.largestArmyOwner, s.metropolises, s.merchant)
+        val myVp = ExpansionRulesEngine.calcTotalVP(pid, false, s.players, s.buildings, s.longestRoadOwner, s.largestArmyOwner, s.metropolises, s.merchant, s.harbormasterOwner)
         val masterTargets = s.players.filter { p ->
             p.id != pid && p.totalCards > 0 &&
-                ExpansionRulesEngine.calcTotalVP(p.id, false, s.players, s.buildings, s.longestRoadOwner, s.largestArmyOwner, s.metropolises, s.merchant) > myVp
+                ExpansionRulesEngine.calcTotalVP(p.id, false, s.players, s.buildings, s.longestRoadOwner, s.largestArmyOwner, s.metropolises, s.merchant, s.harbormasterOwner) > myVp
         }.map { it.id }
         if (card == ProgressCardType.MASTER_MERCHANT && masterTargets.isEmpty()) return
 
@@ -6129,7 +7106,7 @@ class GameViewModel : ViewModel() {
             }
             ProgressCardType.ROAD_BUILDING -> {
                 val cur = _state.value
-                val validEdges = CatanRulesEngine.getValidRoadEdges(pid, null, cur.board, cur.buildings, cur.roads, cur.ships, cur.knights)
+                val validEdges = CatanRulesEngine.getValidRoadEdges(pid, null, cur.board, cur.buildings, cur.roads, cur.ships, cur.knights, cur.damagedRoads)
                 val validShips = if (cur.board.expansionMode.hasSeafarers) {
                     ExpansionRulesEngine.getValidShipEdges(pid, null, cur.board, cur.buildings, cur.roads, cur.ships, cur.knights, cur.pirateHex)
                 } else emptyList()
@@ -6184,7 +7161,7 @@ class GameViewModel : ViewModel() {
                 val victims = mutableListOf<String>()
                 _state.update { st ->
                     val updated = st.players.map { p ->
-                        val pVp = ExpansionRulesEngine.calcTotalVP(p.id, false, st.players, st.buildings, st.longestRoadOwner, st.largestArmyOwner, st.metropolises, st.merchant)
+                        val pVp = ExpansionRulesEngine.calcTotalVP(p.id, false, st.players, st.buildings, st.longestRoadOwner, st.largestArmyOwner, st.metropolises, st.merchant, st.harbormasterOwner)
                         if (p.id != pid && pVp >= myVp && p.totalCards >= 2) {
                             val drop = p.totalCards / 2
                             val mutRes = p.res.toMutableMap()
@@ -6418,6 +7395,275 @@ class GameViewModel : ViewModel() {
     }
 
     // =========================================================================
+    // FISHERMEN OF CATAN — FISH MARKET, OLD BOOT & EVENT OVERLAY ACTIONS
+    // =========================================================================
+    fun dismissEventCardOverlay() {
+        _state.update { it.copy(activeEventOverlay = null) }
+    }
+
+    fun spendFishAction(action: FishActionType, selectedTokenIndices: Set<Int>) {
+        val s = _state.value
+        if (s.playMode.isRemoteClient) {
+            if (s.busy || s.phase != GamePhase.PLAY || !s.hasRolled || !s.isLocalPlayersTurn) return
+            sendRemoteClientAction(
+                "SPEND_FISH",
+                mapOf("action" to action.name, "indices" to selectedTokenIndices.toList())
+            )
+            return
+        }
+        if (!canActOnCurrentTurn(s) || s.phase != GamePhase.PLAY || !s.hasRolled) return
+        if (!s.tradersConfig.enableFishermen) return
+        val pid = s.currentPlayer
+        val p = s.players.getOrNull(pid) ?: return
+        val isCk = s.board.expansionMode.hasCitiesAndKnights
+        val isSeafarers = s.board.expansionMode.hasSeafarers
+        val who = actorLabel(pid, s)
+        val isLocal = isLocalHudPlayer(pid, s)
+
+        // Pre-validate action eligibility before burning discrete fish tokens
+        val eligibleStealVictims = if (action == FishActionType.STEAL_CARD) {
+            s.players.filter { it.id != pid && it.totalCards > 0 }.map { it.id }
+        } else emptyList()
+        val canFreeRoad = if (action == FishActionType.FREE_ROAD_OR_SHIP) {
+            p.roadsLeft > 0 && CatanRulesEngine.getValidRoadEdges(
+                pid, null, s.board, s.buildings, s.roads, s.ships, s.knights, s.damagedRoads
+            ).isNotEmpty()
+        } else false
+        val canFreeShip = if (action == FishActionType.FREE_ROAD_OR_SHIP) {
+            isSeafarers && p.shipsLeft > 0 && ExpansionRulesEngine.getValidShipEdges(
+                pid, null, s.board, s.buildings, s.roads, s.ships, s.knights, s.pirateHex
+            ).isNotEmpty()
+        } else false
+        val availableProgressDecks = if (action == FishActionType.FREE_DEV_OR_PROGRESS && isCk) {
+            ProgressCardDeck.entries.filter { !s.progressDecks[it].isNullOrEmpty() }
+        } else emptyList()
+
+        val actionValid = when (action) {
+            FishActionType.REMOVE_ROBBER -> s.robberHex >= 0
+            FishActionType.STEAL_CARD -> eligibleStealVictims.isNotEmpty()
+            FishActionType.TAKE_BANK_RESOURCE -> true
+            FishActionType.FREE_ROAD_OR_SHIP -> canFreeRoad || canFreeShip
+            FishActionType.FREE_DEV_OR_PROGRESS -> if (isCk) availableProgressDecks.isNotEmpty() else s.devDeck.isNotEmpty()
+        }
+        if (!actionValid) {
+            SoundSynthesizer.sfxTradeRejected()
+            if (isLocal) emitHaptic(TactilePulse.REJECT)
+            return
+        }
+
+        val spend = TradersRulesEngine.spendDiscreteFishTokens(
+            hand = p.fishTokens,
+            selectedIndices = selectedTokenIndices,
+            requiredCost = action.cost,
+            fishPool = s.fishPool
+        ) ?: run {
+            SoundSynthesizer.sfxTradeRejected()
+            if (isLocal) emitHaptic(TactilePulse.REJECT)
+            return
+        }
+
+        clearUndoHistory()
+        SoundSynthesizer.sfxBronzeLatch()
+        if (isLocal) emitHaptic(TactilePulse.BRONZE_CONFIRM)
+
+        _state.update { st ->
+            val updatedPlayers = st.players.toMutableList().apply {
+                set(pid, st.players[pid].copy(fishTokens = spend.remainingHand))
+            }
+            st.copy(
+                players = updatedPlayers,
+                fishPool = spend.updatedPool,
+                activeModal = null
+            )
+        }
+        val overpayNote = if (spend.wastedOverpay > 0) " (${spend.wastedOverpay} excess wasted)" else ""
+
+        when (action) {
+            FishActionType.REMOVE_ROBBER -> {
+                _state.update { it.copy(robberHex = -1) }
+                SoundSynthesizer.sfxRobberSlam()
+                addLog("$who spent ${spend.totalSpentValue} fish$overpayNote to remove the Robber from the island!", AncientGlyph.FISH)
+            }
+            FishActionType.STEAL_CARD -> {
+                if (eligibleStealVictims.size == 1) {
+                    val onlyVictim = eligibleStealVictims.first()
+                    addLog("$who spent ${spend.totalSpentValue} fish$overpayNote to steal a card!", AncientGlyph.FISH)
+                    viewModelScope.launch { performSteal(pid, onlyVictim) }
+                } else {
+                    _state.update { it.copy(activeModal = ActiveModal.FishStealPicker(eligibleStealVictims)) }
+                    addLog("$who spent ${spend.totalSpentValue} fish$overpayNote — choose an opponent to steal from.", AncientGlyph.FISH)
+                }
+            }
+            FishActionType.TAKE_BANK_RESOURCE -> {
+                _state.update {
+                    it.copy(
+                        pendingHumanGoldPicks = it.pendingHumanGoldPicks + (pid to 1),
+                        activeModal = if (isLocal) ActiveModal.GoldPicker(1, "Fish Market (4 Fish)") else it.activeModal
+                    )
+                }
+                addLog("$who spent ${spend.totalSpentValue} fish$overpayNote to take 1 resource from the bank.", AncientGlyph.FISH)
+            }
+            FishActionType.FREE_ROAD_OR_SHIP -> {
+                if (canFreeRoad && canFreeShip) {
+                    _state.update {
+                        it.copy(activeModal = ActiveModal.FishFreeRoadOrShipPicker)
+                    }
+                    addLog("$who spent ${spend.totalSpentValue} fish$overpayNote — choose Road or Ship.", AncientGlyph.FISH)
+                } else if (canFreeRoad) {
+                    _state.update {
+                        it.copy(freeRoadsLeft = 1, setupRouteIsShip = false, uiMode = UiMode.FREE_ROAD)
+                    }
+                    addLog("$who spent ${spend.totalSpentValue} fish$overpayNote for 1 free Road!", AncientGlyph.ROAD)
+                } else {
+                    _state.update {
+                        it.copy(freeShipsFishLeft = 1, uiMode = UiMode.FREE_SHIP_FISH)
+                    }
+                    addLog("$who spent ${spend.totalSpentValue} fish$overpayNote for 1 free Ship!", AncientGlyph.SHIP)
+                }
+            }
+            FishActionType.FREE_DEV_OR_PROGRESS -> {
+                if (isCk) {
+                    if (availableProgressDecks.size == 1) {
+                        drawFreeFishProgressCard(pid, availableProgressDecks.first(), spend.totalSpentValue, overpayNote)
+                    } else {
+                        _state.update { it.copy(activeModal = ActiveModal.FishProgressDeckPicker) }
+                        addLog("$who spent ${spend.totalSpentValue} fish$overpayNote — pick a Progress Card deck.", AncientGlyph.SCROLL)
+                    }
+                } else {
+                    var drawn: DevCardType? = null
+                    _state.update { st ->
+                        if (st.devDeck.isEmpty()) return@update st
+                        val card = st.devDeck.last()
+                        drawn = card
+                        val deckLeft = st.devDeck.dropLast(1)
+                        val curP = st.players[pid]
+                        val updatedP = if (card == DevCardType.VP) {
+                            curP.copy(dev = curP.dev + card)
+                        } else {
+                            curP.copy(newDev = curP.newDev + card)
+                        }
+                        val updatedPlayers = st.players.toMutableList().apply { set(pid, updatedP) }
+                        st.copy(players = updatedPlayers, devDeck = deckLeft)
+                    }
+                    drawn?.let { card ->
+                        SoundSynthesizer.sfxDevCard(hushed = !isLocal)
+                        val name = if (isLocal) card.displayName else "a Development Card"
+                        addLog("$who spent ${spend.totalSpentValue} fish$overpayNote and drew $name!", AncientGlyph.SCROLL)
+                        checkVictory()
+                    }
+                }
+            }
+        }
+    }
+
+    fun confirmFishStealTarget(victimId: Int) {
+        val s = _state.value
+        if (s.playMode.isRemoteClient) {
+            if (!s.isLocalPlayersTurn) return
+            sendRemoteClientAction("FISH_STEAL", mapOf("victimId" to victimId))
+            return
+        }
+        if (!canActOnCurrentTurn(s)) return
+        val pid = s.currentPlayer
+        val victim = s.players.getOrNull(victimId) ?: return
+        if (victimId == pid || victim.totalCards <= 0) return
+        _state.update { it.copy(activeModal = null) }
+        viewModelScope.launch { performSteal(pid, victimId) }
+    }
+
+    fun chooseFishFreeRoadOrShip(asShip: Boolean) {
+        val s = _state.value
+        if (s.playMode.isRemoteClient) {
+            if (!s.isLocalPlayersTurn) return
+            sendRemoteClientAction("FISH_FREE_CHOICE", mapOf("asShip" to asShip))
+            return
+        }
+        if (!canActOnCurrentTurn(s)) return
+        if (asShip) {
+            _state.update { it.copy(activeModal = null, freeShipsFishLeft = 1, uiMode = UiMode.FREE_SHIP_FISH) }
+            addLog("${actorLabel(s.currentPlayer, s)} chose a free Ship from the Fish Market!", AncientGlyph.SHIP)
+        } else {
+            _state.update { it.copy(activeModal = null, freeRoadsLeft = 1, setupRouteIsShip = false, uiMode = UiMode.FREE_ROAD) }
+            addLog("${actorLabel(s.currentPlayer, s)} chose a free Road from the Fish Market!", AncientGlyph.ROAD)
+        }
+    }
+
+    fun chooseFishProgressDeck(deck: ProgressCardDeck) {
+        val s = _state.value
+        if (s.playMode.isRemoteClient) {
+            if (!s.isLocalPlayersTurn) return
+            sendRemoteClientAction("FISH_PROGRESS_DECK", mapOf("deck" to deck.name))
+            return
+        }
+        if (!canActOnCurrentTurn(s)) return
+        val pid = s.currentPlayer
+        if (s.progressDecks[deck].isNullOrEmpty()) return
+        _state.update { it.copy(activeModal = null) }
+        drawFreeFishProgressCard(pid, deck, FishActionType.FREE_DEV_OR_PROGRESS.cost, "")
+    }
+
+    private fun drawFreeFishProgressCard(pid: Int, deck: ProgressCardDeck, spentVal: Int, overpayNote: String) {
+        val isLocal = isLocalHudPlayer(pid)
+        var drawnCard: ProgressCardType? = null
+        _state.update { st ->
+            val decks = st.progressDecks.toMutableMap()
+            val list = decks[deck].orEmpty().toMutableList()
+            if (list.isEmpty()) return@update st
+            val card = list.removeAt(list.lastIndex)
+            drawnCard = card
+            decks[deck] = list
+            val curP = st.players[pid]
+            val updatedP = if (card.isVictoryPoint) {
+                curP.copy(revealedVpProgressCards = curP.revealedVpProgressCards + card)
+            } else {
+                curP.copy(progressCards = curP.progressCards + card)
+            }
+            val updatedPlayers = st.players.toMutableList().apply { set(pid, updatedP) }
+            st.copy(players = updatedPlayers, progressDecks = decks)
+        }
+        drawnCard?.let { card ->
+            SoundSynthesizer.sfxDevCard(hushed = !isLocal)
+            if (card.isVictoryPoint) {
+                spawnHudVpDelta(pid, +1, "+1 VP", card.glyph)
+                addLog("${actorLabel(pid)} spent $spentVal fish$overpayNote and drew ${card.displayName} (+1 VP)!", card.glyph)
+            } else {
+                addLog("${actorLabel(pid)} spent $spentVal fish$overpayNote and drew a ${deck.displayName} Progress Card!", card.glyph)
+            }
+            checkVictory()
+        }
+    }
+
+    fun passOldBootToPlayer(targetPid: Int) {
+        val s = _state.value
+        if (s.playMode.isRemoteClient) {
+            if (s.busy || s.phase != GamePhase.PLAY || !s.hasRolled || !s.isLocalPlayersTurn) return
+            sendRemoteClientAction("PASS_OLD_BOOT", mapOf("targetPid" to targetPid))
+            return
+        }
+        if (!canActOnCurrentTurn(s) || s.phase != GamePhase.PLAY || !s.hasRolled) return
+        val pid = s.currentPlayer
+        if (s.oldBootHolderId != pid) return
+        val eligible = TradersRulesEngine.getEligibleOldBootTargets(
+            holderId = pid,
+            players = s.players,
+            buildings = s.buildings,
+            longestRoadOwner = s.longestRoadOwner,
+            largestArmyOwner = s.largestArmyOwner,
+            metropolises = s.metropolises,
+            merchant = s.merchant,
+            harbormasterOwner = s.harbormasterOwner
+        )
+        if (targetPid !in eligible) return
+        recordUndoAction(s = s, actionLabel = "Pass Old Boot", restoreUiMode = UiMode.IDLE)
+        SoundSynthesizer.sfxBronzeLatch()
+        if (isLocalHudPlayer(pid, s)) emitHaptic(TactilePulse.BRONZE_CONFIRM)
+        _state.update { it.copy(oldBootHolderId = targetPid) }
+        val targetName = s.players.getOrNull(targetPid)?.name ?: "Player ${targetPid + 1}"
+        addLog("${actorLabel(pid, s)} passed the Old Boot to $targetName!", AncientGlyph.OLD_BOOT)
+        checkVictory()
+    }
+
+    // =========================================================================
     // TURN FLOW & AI ENGINE
     // =========================================================================
     fun endTurnAction() {
@@ -6425,16 +7671,17 @@ class GameViewModel : ViewModel() {
         val blockedModes = setOf(
             UiMode.MOVE_ROBBER, UiMode.MOVE_ROBBER_OR_PIRATE, UiMode.PLACE_MERCHANT,
             UiMode.INVENTOR_PICK_HEX_1, UiMode.INVENTOR_PICK_HEX_2,
-            UiMode.DIPLOMAT_REMOVE_ROAD, UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT
+            UiMode.DIPLOMAT_REMOVE_ROAD, UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT,
+            UiMode.EARTHQUAKE_DAMAGE_ROAD, UiMode.FREE_SHIP_FISH
         )
         if (s.playMode.isRemoteClient) {
-            if (s.busy || s.phase != GamePhase.PLAY || !s.hasRolled || !s.isLocalPlayersTurn || s.uiMode in blockedModes || s.freeRoadsLeft > 0) return
+            if (s.busy || s.phase != GamePhase.PLAY || !s.hasRolled || !s.isLocalPlayersTurn || s.uiMode in blockedModes || s.freeRoadsLeft > 0 || s.freeShipsFishLeft > 0) return
             SoundSynthesizer.sfxTurnEnd()
             emitHaptic(TactilePulse.STONE_TAP)
             sendRemoteClientAction("END_TURN")
             return
         }
-        if (!canActOnCurrentTurn(s) || s.phase != GamePhase.PLAY || !s.hasRolled || s.uiMode in blockedModes || s.freeRoadsLeft > 0) return
+        if (!canActOnCurrentTurn(s) || s.phase != GamePhase.PLAY || !s.hasRolled || s.uiMode in blockedModes || s.freeRoadsLeft > 0 || s.freeShipsFishLeft > 0) return
         val activeP = s.players.getOrNull(s.currentPlayer)
         if (s.board.expansionMode.hasCitiesAndKnights &&
             activeP != null &&
@@ -6496,6 +7743,9 @@ class GameViewModel : ViewModel() {
                 inventorFirstHexId = null,
                 bishopMoveActive = false,
                 engineerFreeWallActive = false,
+                epidemicActiveThisRoll = false,
+                activeEventOverlay = null,
+                freeShipsFishLeft = 0,
                 activeHumanTradeOffer = null
             )
         }
@@ -6848,44 +8098,25 @@ class GameViewModel : ViewModel() {
                         }
                     }
 
-                    // 2. Roll Dice (+ Event Die in Cities & Knights)
-                    val d1 = alchemistDice?.first ?: Random.nextInt(1, 7)
-                    val d2 = alchemistDice?.second ?: Random.nextInt(1, 7)
-                    val eventDie = if (isCK) ExpansionRulesEngine.rollEventDie() else null
+                    // 2. Roll Dice or Draw Event Card (+ Event Die in Cities & Knights)
                     _state.update {
                         it.copy(
                             hasRolled = true,
                             rollHarvestBanner = null,
+                            activeEventOverlay = null,
                             harvestGlowResources = emptyMap(),
                             harvestGlowCommodities = emptyMap()
                         )
                     }
-                    animateDiceRoll(pid, d1, d2, eventDie)
-                    var eventNote: String? = null
-                    if (eventDie != null) {
-                        eventNote = resolveEventDie(
-                            eventDie = eventDie,
-                            redDie = d2,
-                            rollerName = _state.value.players[pid].name,
-                            rolledByLocal = false
-                        )
-                        if (checkVictory()) return@launch
+                    if (executeTurnRollSequence(rollerPid = pid, alchemistOverride = alchemistDice)) {
+                        return@launch
                     }
-                    if (d1 + d2 == 7) {
-                        handleSevenRoll(pid)
-                    } else {
-                        produceResourcesForRoll(
-                            roll = d1 + d2,
-                            die1 = d1,
-                            die2 = d2,
-                            eventDie = eventDie,
-                            eventNote = eventNote
-                        )
-                    }
-                    if (checkVictory()) return@launch
                 }
 
                 delay(speedDelay(650))
+
+                // 2.5 Traders & Barbarians AI Actions (Pass Old Boot, Repair Earthquake Roads, Spend Fish Tokens)
+                if (runAiTradersActions(pid, difficulty)) return@launch
 
                 // 3. Play Base Dev Cards OR C&K Progress Cards
                 if (isCK) {
@@ -7012,7 +8243,7 @@ class GameViewModel : ViewModel() {
                             repeat(2) {
                                 val stNow = _state.value
                                 val ve = if (stNow.players[pid].roadsLeft > 0) {
-                                    CatanRulesEngine.getValidRoadEdges(pid, null, stNow.board, stNow.buildings, stNow.roads, stNow.ships, stNow.knights)
+                                    CatanRulesEngine.getValidRoadEdges(pid, null, stNow.board, stNow.buildings, stNow.roads, stNow.ships, stNow.knights, stNow.damagedRoads)
                                 } else emptyList()
                                 val vs = if (isSeafarers && stNow.players[pid].shipsLeft > 0) {
                                     ExpansionRulesEngine.getValidShipEdges(pid, null, stNow.board, stNow.buildings, stNow.roads, stNow.ships, stNow.knights, stNow.pirateHex)
@@ -7051,7 +8282,7 @@ class GameViewModel : ViewModel() {
                     }
                 }
 
-                // 3.5 Open-Table AI Trade Phase (AI-to-AI trading ALWAYS stays active; human prompts are selective & strategy-preserving)
+                // 3.5 Open-Table AI Trade Phase (Whole-table in Solo, Pass & Play, and Wi-Fi LAN; AI picks lowest visible-VP willing partner)
                 val sTrade = _state.value
                 val aiTrader = sTrade.players[pid]
                 val tableOffer = if (AiStrategyEngine.shouldAttemptTableOffer(difficulty)) {
@@ -7071,7 +8302,7 @@ class GameViewModel : ViewModel() {
                 if (tableOffer != null) {
                     val proposerOffers = tableOffer.offers
                     val proposerRequests = tableOffer.requests
-                    val otherAiPartner = CatanRulesEngine.evaluateOtherAiTableAcceptance(
+                    val willingOtherAis = CatanRulesEngine.evaluateAllOtherAiTableAcceptors(
                         proposerId = pid,
                         proposerOffers = proposerOffers,
                         proposerRequests = proposerRequests,
@@ -7084,83 +8315,275 @@ class GameViewModel : ViewModel() {
                         metropolises = sTrade.metropolises,
                         merchant = sTrade.merchant
                     )
-                    val allowHumanAiPopup = sTrade.playMode == PlayMode.SOLO
-                    val shouldPromptHuman = allowHumanAiPopup && AiStrategyEngine.shouldPromptHumanForAiTableOffer(
-                        offer = tableOffer,
-                        human = sTrade.players[0],
-                        aiTradeOffersMuted = sTrade.aiTradeOffersMuted
+                    val totalSeats = sTrade.players.size.coerceAtLeast(1)
+                    val lowestVpWillingAi = willingOtherAis.minWithOrNull(
+                        compareBy<PlayerState> { cand ->
+                            ExpansionRulesEngine.calcTotalVP(
+                                pid = cand.id,
+                                includeSecret = false,
+                                players = sTrade.players,
+                                buildings = sTrade.buildings,
+                                longestRoadOwner = sTrade.longestRoadOwner,
+                                largestArmyOwner = sTrade.largestArmyOwner,
+                                metropolises = sTrade.metropolises,
+                                merchant = sTrade.merchant,
+                                harbormasterOwner = sTrade.harbormasterOwner
+                            )
+                        }.thenBy { cand -> (cand.id - pid + totalSeats) % totalSeats }
                     )
 
-                    if (shouldPromptHuman || otherAiPartner != null) {
-                        val broadcast = RivalPersonaAiEngine.generateAiTurnTableTradeBroadcast(
-                            broadcastId = animIdCounter++,
-                            proposerId = pid,
-                            proposerOffers = proposerOffers,
-                            proposerRequests = proposerRequests,
-                            aiAcceptorId = otherAiPartner?.id,
-                            players = sTrade.players,
-                            priority = tableOffer.priority,
-                            goalLabel = tableOffer.goalLabel
+                    val offerSummary = CatanRulesEngine.formatResourceBundle(proposerOffers)
+                    val reqSummary = CatanRulesEngine.formatResourceBundle(proposerRequests)
+
+                    if (sTrade.playMode == PlayMode.SOLO) {
+                        val shouldPromptHuman = AiStrategyEngine.shouldPromptHumanForAiTableOffer(
+                            offer = tableOffer,
+                            human = sTrade.players[0],
+                            aiTradeOffersMuted = sTrade.aiTradeOffersMuted
                         )
-
-                        val offerSummary = CatanRulesEngine.formatResourceBundle(proposerOffers)
-                        val reqSummary = CatanRulesEngine.formatResourceBundle(proposerRequests)
-                        addLog(
-                            "${aiTrader.name} offers the table: $offerSummary <-> $reqSummary.",
-                            AncientGlyph.PLAYER_TRADE
-                        )
-
-                        val humanDecision: HumanTableTradeDecision = if (shouldPromptHuman) {
-                            val deferred = CompletableDeferred<HumanTableTradeDecision>()
-                            aiTableTradeDeferred = deferred
-                            SoundSynthesizer.sfxIncomingTradeKnock()
-                            _state.update {
-                                it.copy(
-                                    pendingAiTradeOffer = broadcast,
-                                    tradeFeedbackMsg = "",
-                                    rivalTradeStatus = RivalTradeStatus.Idle
-                                )
-                            }
-                            deferred.await()
-                        } else {
-                            HumanTableTradeDecision.PassToTable
-                        }
-
-                        if (humanDecision is HumanTableTradeDecision.PassToTable && otherAiPartner != null) {
-                            val partnerId = otherAiPartner.id
-                            _state.update { st ->
-                                val proposerNow = st.players[pid]
-                                val acceptorNow = st.players[partnerId]
-                                if (CatanRulesEngine.canAfford(proposerNow, proposerOffers) &&
-                                    CatanRulesEngine.canAfford(acceptorNow, proposerRequests)
-                                ) {
-                                    val pRes = proposerNow.res.toMutableMap()
-                                    val aRes = acceptorNow.res.toMutableMap()
-                                    proposerOffers.forEach { (r, qty) ->
-                                        pRes[r] = ((pRes[r] ?: 0) - qty).coerceAtLeast(0)
-                                        aRes[r] = (aRes[r] ?: 0) + qty
-                                    }
-                                    proposerRequests.forEach { (r, qty) ->
-                                        pRes[r] = (pRes[r] ?: 0) + qty
-                                        aRes[r] = ((aRes[r] ?: 0) - qty).coerceAtLeast(0)
-                                    }
-                                    val updatedPlayers = st.players.toMutableList().apply {
-                                        set(pid, proposerNow.copy(res = pRes))
-                                        set(partnerId, acceptorNow.copy(res = aRes))
-                                    }
-                                    st.copy(players = updatedPlayers)
-                                } else {
-                                    st
-                                }
-                            }
-                            SoundSynthesizer.sfxTradeComplete(hushed = true)
-                            pulseHudPlayer(pid)
-                            pulseHudPlayer(partnerId)
+                        if (shouldPromptHuman || lowestVpWillingAi != null) {
+                            val broadcast = RivalPersonaAiEngine.generateAiTurnTableTradeBroadcast(
+                                broadcastId = animIdCounter++,
+                                proposerId = pid,
+                                proposerOffers = proposerOffers,
+                                proposerRequests = proposerRequests,
+                                aiAcceptorId = lowestVpWillingAi?.id,
+                                players = sTrade.players,
+                                priority = tableOffer.priority,
+                                goalLabel = tableOffer.goalLabel
+                            )
                             addLog(
-                                "Table trade sealed: ${otherAiPartner.name} accepted $aiName's offer ($offerSummary <-> $reqSummary)!",
+                                "${aiTrader.name} offers the table: $offerSummary <-> $reqSummary.",
                                 AncientGlyph.PLAYER_TRADE
                             )
-                            delay(speedDelay(600))
+                            val humanDecision: HumanTableTradeDecision = if (shouldPromptHuman) {
+                                val deferred = CompletableDeferred<HumanTableTradeDecision>()
+                                aiTableTradeDeferred = deferred
+                                SoundSynthesizer.sfxIncomingTradeKnock()
+                                _state.update {
+                                    it.copy(
+                                        pendingAiTradeOffer = broadcast,
+                                        tradeFeedbackMsg = "",
+                                        rivalTradeStatus = RivalTradeStatus.Idle
+                                    )
+                                }
+                                deferred.await()
+                            } else {
+                                HumanTableTradeDecision.PassToTable
+                            }
+
+                            if (humanDecision is HumanTableTradeDecision.PassToTable && lowestVpWillingAi != null) {
+                                val partnerId = lowestVpWillingAi.id
+                                _state.update { st ->
+                                    val proposerNow = st.players[pid]
+                                    val acceptorNow = st.players[partnerId]
+                                    if (CatanRulesEngine.canAfford(proposerNow, proposerOffers) &&
+                                        CatanRulesEngine.canAfford(acceptorNow, proposerRequests)
+                                    ) {
+                                        val pRes = proposerNow.res.toMutableMap()
+                                        val aRes = acceptorNow.res.toMutableMap()
+                                        proposerOffers.forEach { (r, qty) ->
+                                            pRes[r] = ((pRes[r] ?: 0) - qty).coerceAtLeast(0)
+                                            aRes[r] = (aRes[r] ?: 0) + qty
+                                        }
+                                        proposerRequests.forEach { (r, qty) ->
+                                            pRes[r] = (pRes[r] ?: 0) + qty
+                                            aRes[r] = ((aRes[r] ?: 0) - qty).coerceAtLeast(0)
+                                        }
+                                        val updatedPlayers = st.players.toMutableList().apply {
+                                            set(pid, proposerNow.copy(res = pRes))
+                                            set(partnerId, acceptorNow.copy(res = aRes))
+                                        }
+                                        st.copy(players = updatedPlayers)
+                                    } else {
+                                        st
+                                    }
+                                }
+                                SoundSynthesizer.sfxTradeComplete(hushed = true)
+                                pulseHudPlayer(pid)
+                                pulseHudPlayer(partnerId)
+                                addLog(
+                                    "Table trade sealed: ${lowestVpWillingAi.name} accepted $aiName's offer ($offerSummary <-> $reqSummary)!",
+                                    AncientGlyph.PLAYER_TRADE
+                                )
+                                delay(speedDelay(600))
+                            }
+                        }
+                    } else {
+                        // Multiplayer (Pass & Play / Wi-Fi LAN): offer to whole table (all humans + all other AIs);
+                        // once all connected humans respond (or LAN 25s safety timer elapses), pick lowest visible-VP willing partner.
+                        val connectedHumans = sTrade.players.filter { p ->
+                            p.isHuman && p.id != pid &&
+                                (sTrade.playMode != PlayMode.LAN_HOST || p.id !in sTrade.lanState.disconnectedSeatIds)
+                        }
+                        val anyHumanCanAfford = connectedHumans.any { CatanRulesEngine.canAfford(it, proposerRequests) }
+                        val shouldPromptMultiHumans = !sTrade.aiTradeOffersMuted &&
+                            connectedHumans.isNotEmpty() &&
+                            anyHumanCanAfford
+
+                        if (shouldPromptMultiHumans || willingOtherAis.isNotEmpty()) {
+                            val broadcast = RivalPersonaAiEngine.generateAiTurnTableTradeBroadcast(
+                                broadcastId = animIdCounter++,
+                                proposerId = pid,
+                                proposerOffers = proposerOffers,
+                                proposerRequests = proposerRequests,
+                                aiAcceptorId = lowestVpWillingAi?.id,
+                                players = sTrade.players,
+                                priority = tableOffer.priority,
+                                goalLabel = tableOffer.goalLabel
+                            )
+                            addLog(
+                                "${aiTrader.name} offers the whole table: $offerSummary <-> $reqSummary.",
+                                AncientGlyph.PLAYER_TRADE
+                            )
+
+                            val allTargets = sTrade.players.filter { it.id != pid }.map { it.id }
+                            val willingAiIds = willingOtherAis.map { it.id }.toSet()
+                            val initialResponses = allTargets.associateWith { tid ->
+                                val seat = sTrade.players.getOrNull(tid)
+                                when {
+                                    seat == null -> HumanTradeDecision.DECLINED
+                                    !seat.isHuman -> if (tid in willingAiIds) HumanTradeDecision.WILLING else HumanTradeDecision.DECLINED
+                                    !shouldPromptMultiHumans -> HumanTradeDecision.DECLINED
+                                    sTrade.playMode == PlayMode.LAN_HOST && tid in sTrade.lanState.disconnectedSeatIds ->
+                                        HumanTradeDecision.DECLINED
+                                    else -> HumanTradeDecision.PENDING
+                                }
+                            }
+
+                            val resolvedOffer: HumanTradeOffer = if (shouldPromptMultiHumans) {
+                                val lanTimeoutMs = 25_000L
+                                val multiOffer = HumanTradeOffer(
+                                    id = humanTradeIdCounter++,
+                                    proposerId = pid,
+                                    give = proposerOffers,
+                                    want = proposerRequests,
+                                    targetPlayerIds = allTargets,
+                                    responses = initialResponses,
+                                    isAiInitiated = true,
+                                    proclamation = broadcast.proclamation,
+                                    moodTag = broadcast.moodTag,
+                                    expiresAtMillis = if (sTrade.playMode == PlayMode.LAN_HOST) {
+                                        System.currentTimeMillis() + lanTimeoutMs
+                                    } else null
+                                )
+                                val multiDeferred = CompletableDeferred<HumanTradeOffer>()
+                                aiMultiTableTradeDeferred = multiDeferred
+                                SoundSynthesizer.sfxIncomingTradeKnock()
+                                _state.update { st ->
+                                    val hostModal = when {
+                                        st.playMode == PlayMode.PASS_AND_PLAY -> ActiveModal.TableTradeBoard(multiOffer)
+                                        initialResponses[0] == HumanTradeDecision.PENDING -> ActiveModal.HumanTradeResponse(multiOffer, 0)
+                                        else -> null
+                                    }
+                                    st.copy(
+                                        activeHumanTradeOffer = multiOffer,
+                                        activeModal = hostModal,
+                                        tradeFeedbackMsg = "",
+                                        rivalTradeStatus = RivalTradeStatus.Idle
+                                    )
+                                }
+                                val awaited = if (sTrade.playMode == PlayMode.LAN_HOST) {
+                                    withTimeoutOrNull(lanTimeoutMs) { multiDeferred.await() }
+                                        ?: (_state.value.activeHumanTradeOffer ?: multiOffer)
+                                } else {
+                                    multiDeferred.await()
+                                }
+                                aiMultiTableTradeDeferred = null
+                                _state.update { st ->
+                                    st.copy(
+                                        activeHumanTradeOffer = null,
+                                        activeModal = if (st.activeModal is ActiveModal.TableTradeBoard || st.activeModal is ActiveModal.HumanTradeResponse) null else st.activeModal,
+                                        tradeFeedbackMsg = ""
+                                    )
+                                }
+                                awaited
+                            } else {
+                                HumanTradeOffer(
+                                    id = humanTradeIdCounter++,
+                                    proposerId = pid,
+                                    give = proposerOffers,
+                                    want = proposerRequests,
+                                    targetPlayerIds = allTargets,
+                                    responses = initialResponses,
+                                    isAiInitiated = true
+                                )
+                            }
+
+                            val sResolve = _state.value
+                            val willingCandidateIds = resolvedOffer.responses
+                                .filterValues { it.isWilling }
+                                .keys
+                                .filter { cid ->
+                                    val cand = sResolve.players.getOrNull(cid)
+                                    cand != null && CatanRulesEngine.canAfford(cand, proposerRequests)
+                                }
+                                .sortedWith(
+                                    compareBy<Int> { cid ->
+                                        ExpansionRulesEngine.calcTotalVP(
+                                            pid = cid,
+                                            includeSecret = false,
+                                            players = sResolve.players,
+                                            buildings = sResolve.buildings,
+                                            longestRoadOwner = sResolve.longestRoadOwner,
+                                            largestArmyOwner = sResolve.largestArmyOwner,
+                                            metropolises = sResolve.metropolises,
+                                            merchant = sResolve.merchant,
+                                            harbormasterOwner = sResolve.harbormasterOwner
+                                        )
+                                    }.thenBy { cid -> (cid - pid + totalSeats) % totalSeats }
+                                )
+
+                            val chosenPartnerId = willingCandidateIds.firstOrNull()
+                            if (chosenPartnerId != null) {
+                                val chosenName = sResolve.players.getOrNull(chosenPartnerId)?.name ?: "Player ${chosenPartnerId + 1}"
+                                _state.update { st ->
+                                    val proposerNow = st.players[pid]
+                                    val acceptorNow = st.players[chosenPartnerId]
+                                    if (CatanRulesEngine.canAfford(proposerNow, proposerOffers) &&
+                                        CatanRulesEngine.canAfford(acceptorNow, proposerRequests)
+                                    ) {
+                                        val pRes = proposerNow.res.toMutableMap()
+                                        val aRes = acceptorNow.res.toMutableMap()
+                                        proposerOffers.forEach { (r, qty) ->
+                                            pRes[r] = ((pRes[r] ?: 0) - qty).coerceAtLeast(0)
+                                            aRes[r] = (aRes[r] ?: 0) + qty
+                                        }
+                                        proposerRequests.forEach { (r, qty) ->
+                                            pRes[r] = (pRes[r] ?: 0) + qty
+                                            aRes[r] = ((aRes[r] ?: 0) - qty).coerceAtLeast(0)
+                                        }
+                                        val updatedPlayers = st.players.toMutableList().apply {
+                                            set(pid, proposerNow.copy(res = pRes))
+                                            set(chosenPartnerId, acceptorNow.copy(res = aRes))
+                                        }
+                                        st.copy(players = updatedPlayers)
+                                    } else {
+                                        st
+                                    }
+                                }
+                                SoundSynthesizer.sfxTradeComplete(hushed = !isLocalHudPlayer(chosenPartnerId))
+                                if (isLocalHudPlayer(chosenPartnerId)) {
+                                    emitHaptic(TactilePulse.BRONZE_CONFIRM)
+                                    proposerOffers.forEach { (r, qty) -> spawnCardDelta(r, qty) }
+                                    proposerRequests.forEach { (r, qty) -> spawnCardDelta(r, -qty) }
+                                }
+                                pulseHudPlayer(pid)
+                                pulseHudPlayer(chosenPartnerId)
+                                val tieNote = if (willingCandidateIds.size > 1) {
+                                    " (lowest VP among ${willingCandidateIds.size} willing)"
+                                } else ""
+                                addLog(
+                                    "Table trade sealed: $aiName chose $chosenName$tieNote — $offerSummary <-> $reqSummary!",
+                                    AncientGlyph.PLAYER_TRADE
+                                )
+                                delay(speedDelay(600))
+                            } else if (shouldPromptMultiHumans) {
+                                addLog(
+                                    "No one accepted $aiName's table offer ($offerSummary <-> $reqSummary).",
+                                    AncientGlyph.PLAYER_TRADE
+                                )
+                            }
                         }
                     }
                 }
@@ -7455,7 +8878,7 @@ class GameViewModel : ViewModel() {
 
                     val validRoadsNow = if (aiLoop.roadsLeft > 0) {
                         CatanRulesEngine.getValidRoadEdges(
-                            pid, null, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights
+                            pid, null, stLoop.board, stLoop.buildings, stLoop.roads, stLoop.ships, stLoop.knights, stLoop.damagedRoads
                         )
                     } else emptyList()
                     val roadOpensExpansionOrAward = validSetNow.isEmpty() ||
@@ -7868,7 +9291,7 @@ class GameViewModel : ViewModel() {
                 repeat(2) {
                     val cur = _state.value
                     val ve = if (cur.players[pid].roadsLeft > 0) {
-                        CatanRulesEngine.getValidRoadEdges(pid, null, cur.board, cur.buildings, cur.roads, cur.ships, cur.knights)
+                        CatanRulesEngine.getValidRoadEdges(pid, null, cur.board, cur.buildings, cur.roads, cur.ships, cur.knights, cur.damagedRoads)
                     } else emptyList()
                     if (ve.isNotEmpty()) {
                         val chosenE = AiStrategyEngine.chooseRoadEdge(
@@ -8001,7 +9424,8 @@ class GameViewModel : ViewModel() {
                     longestRoadOwner = cur.longestRoadOwner,
                     largestArmyOwner = cur.largestArmyOwner,
                     metropolises = cur.metropolises,
-                    merchant = cur.merchant
+                    merchant = cur.merchant,
+                    harbormasterOwner = cur.harbormasterOwner
                 )
                 _state.update { st ->
                     val updated = st.players.map { p ->
@@ -8013,7 +9437,8 @@ class GameViewModel : ViewModel() {
                             longestRoadOwner = st.longestRoadOwner,
                             largestArmyOwner = st.largestArmyOwner,
                             metropolises = st.metropolises,
-                            merchant = st.merchant
+                            merchant = st.merchant,
+                            harbormasterOwner = st.harbormasterOwner
                         )
                         if (p.id != pid && pVp >= selfVp && p.totalCards > 1) {
                             var drop = p.totalCards / 2
@@ -8409,7 +9834,7 @@ class GameViewModel : ViewModel() {
                 val cur = _state.value
                 val oppVps = cur.players.filter { it.id != pid }.associate { p ->
                     p.id to ExpansionRulesEngine.calcTotalVP(
-                        p.id, false, cur.players, cur.buildings, cur.longestRoadOwner, cur.largestArmyOwner, cur.metropolises, cur.merchant
+                        p.id, false, cur.players, cur.buildings, cur.longestRoadOwner, cur.largestArmyOwner, cur.metropolises, cur.merchant, cur.harbormasterOwner
                     )
                 }
                 val topOppVp = oppVps.values.maxOrNull() ?: 0
@@ -8702,6 +10127,196 @@ class GameViewModel : ViewModel() {
         broadcastLanMatchStateNow()
     }
 
+    private suspend fun runAiTradersActions(pid: Int, difficulty: AiDifficulty): Boolean {
+        // 1) Pass Old Boot to the highest-visible-VP eligible opponent
+        val s0 = _state.value
+        if (s0.tradersConfig.enableFishermen && s0.oldBootHolderId == pid) {
+            val eligible = TradersRulesEngine.getEligibleOldBootTargets(
+                holderId = pid,
+                players = s0.players,
+                buildings = s0.buildings,
+                longestRoadOwner = s0.longestRoadOwner,
+                largestArmyOwner = s0.largestArmyOwner,
+                metropolises = s0.metropolises,
+                merchant = s0.merchant,
+                harbormasterOwner = s0.harbormasterOwner
+            )
+            val bestTarget = eligible.maxByOrNull { tid ->
+                ExpansionRulesEngine.calcTotalVP(
+                    pid = tid,
+                    includeSecret = false,
+                    players = s0.players,
+                    buildings = s0.buildings,
+                    longestRoadOwner = s0.longestRoadOwner,
+                    largestArmyOwner = s0.largestArmyOwner,
+                    metropolises = s0.metropolises,
+                    merchant = s0.merchant,
+                    harbormasterOwner = s0.harbormasterOwner
+                )
+            }
+            if (bestTarget != null) {
+                _state.update { it.copy(oldBootHolderId = bestTarget) }
+                addLog("${s0.players[pid].name} passed the Old Boot to ${s0.players[bestTarget].name}!", AncientGlyph.OLD_BOOT)
+                delay(speedDelay(360))
+                if (checkVictory()) return true
+            }
+        }
+
+        // 2) Repair any Earthquake-damaged road if affordable so AI can build new roads
+        while (true) {
+            val stRep = _state.value
+            val damagedEdge = TradersRulesEngine.getDamagedRoadsForPlayer(pid, stRep.roads, stRep.damagedRoads).firstOrNull()
+                ?: break
+            val aiRep = stRep.players[pid]
+            if (!CatanRulesEngine.canAfford(aiRep, BUILD_COST_ROAD)) break
+            _state.update { st ->
+                val p = st.players[pid]
+                val newRes = CatanRulesEngine.spendResources(p.res, BUILD_COST_ROAD)
+                val newPlayers = st.players.toMutableList().apply { set(pid, p.copy(res = newRes)) }
+                st.copy(players = newPlayers, damagedRoads = st.damagedRoads - damagedEdge)
+            }
+            SoundSynthesizer.sfxBuildRoad(hushed = true)
+            addLog("${aiRep.name} repaired a damaged road.", AncientGlyph.WRENCH)
+            delay(speedDelay(320))
+        }
+
+        // 3) Spend discrete Fish tokens tactically (up to 2 fish market purchases per turn)
+        if (!_state.value.tradersConfig.enableFishermen) return false
+        repeat(2) {
+            val st = _state.value
+            val ai = st.players[pid]
+            if (ai.fishTokens.isEmpty()) return false
+            val isCk = st.board.expansionMode.hasCitiesAndKnights
+            val isSeafarers = st.board.expansionMode.hasSeafarers
+            val aiName = ai.name
+
+            // Priority A: Remove Robber (2 fish) if it sits on AI's own producing hex
+            val robberHex = st.board.hexes.getOrNull(st.robberHex)
+            val robberBlocksAi = robberHex != null && robberHex.vertices.any { st.buildings[it]?.owner == pid }
+            if (robberBlocksAi) {
+                val idx = TradersRulesEngine.findOptimalTokenIndicesForCost(ai.fishTokens, 2)
+                if (idx != null) {
+                    val spend = TradersRulesEngine.spendDiscreteFishTokens(ai.fishTokens, idx, 2, st.fishPool)
+                    if (spend != null) {
+                        _state.update { sNow ->
+                            val newPlayers = sNow.players.toMutableList().apply { set(pid, sNow.players[pid].copy(fishTokens = spend.remainingHand)) }
+                            sNow.copy(players = newPlayers, fishPool = spend.updatedPool, robberHex = -1)
+                        }
+                        addLog("$aiName spent ${spend.totalSpentValue} fish to chase the Robber off the island!", AncientGlyph.FISH)
+                        delay(speedDelay(400))
+                        return@repeat
+                    }
+                }
+            }
+
+            // Priority B: Free Dev / Progress Card (7 fish)
+            val canDrawCard = if (isCk) st.progressDecks.values.any { it.isNotEmpty() } else st.devDeck.isNotEmpty()
+            val idx7 = if (canDrawCard) TradersRulesEngine.findOptimalTokenIndicesForCost(ai.fishTokens, 7) else null
+            if (idx7 != null) {
+                val spend = TradersRulesEngine.spendDiscreteFishTokens(ai.fishTokens, idx7, 7, st.fishPool)
+                if (spend != null) {
+                    _state.update { sNow ->
+                        val newPlayers = sNow.players.toMutableList().apply { set(pid, sNow.players[pid].copy(fishTokens = spend.remainingHand)) }
+                        sNow.copy(players = newPlayers, fishPool = spend.updatedPool)
+                    }
+                    if (isCk) {
+                        val deck = ProgressCardDeck.entries.firstOrNull { !st.progressDecks[it].isNullOrEmpty() }
+                        if (deck != null) {
+                            drawFreeFishProgressCard(pid, deck, spend.totalSpentValue, "")
+                        }
+                    } else {
+                        _state.update { sNow ->
+                            if (sNow.devDeck.isEmpty()) return@update sNow
+                            val card = sNow.devDeck.last()
+                            val pNow = sNow.players[pid]
+                            val nextP = if (card == DevCardType.VP) pNow.copy(dev = pNow.dev + card) else pNow.copy(newDev = pNow.newDev + card)
+                            val newPlayers = sNow.players.toMutableList().apply { set(pid, nextP) }
+                            sNow.copy(players = newPlayers, devDeck = sNow.devDeck.dropLast(1))
+                        }
+                        addLog("$aiName spent ${spend.totalSpentValue} fish for a free Development Card!", AncientGlyph.FISH)
+                    }
+                    delay(speedDelay(400))
+                    if (checkVictory()) return true
+                    return@repeat
+                }
+            }
+
+            // Priority C: Free Road / Ship (5 fish)
+            val validRoads = if (ai.roadsLeft > 0) {
+                CatanRulesEngine.getValidRoadEdges(pid, null, st.board, st.buildings, st.roads, st.ships, st.knights, st.damagedRoads)
+            } else emptyList()
+            val validShips = if (isSeafarers && ai.shipsLeft > 0) {
+                ExpansionRulesEngine.getValidShipEdges(pid, null, st.board, st.buildings, st.roads, st.ships, st.knights, st.pirateHex)
+            } else emptyList()
+            val idx5 = if (validRoads.isNotEmpty() || validShips.isNotEmpty()) {
+                TradersRulesEngine.findOptimalTokenIndicesForCost(ai.fishTokens, 5)
+            } else null
+            if (idx5 != null) {
+                val spend = TradersRulesEngine.spendDiscreteFishTokens(ai.fishTokens, idx5, 5, st.fishPool)
+                if (spend != null) {
+                    _state.update { sNow ->
+                        val newPlayers = sNow.players.toMutableList().apply { set(pid, sNow.players[pid].copy(fishTokens = spend.remainingHand)) }
+                        sNow.copy(players = newPlayers, fishPool = spend.updatedPool)
+                    }
+                    if (validRoads.isNotEmpty()) {
+                        val edge = AiStrategyEngine.chooseRoadEdge(pid, validRoads, difficulty, st.board, st.buildings, st.roads, st.players, st.longestRoadOwner)
+                        placeRoadInternal(pid, edge, isFree = true)
+                        addLog("$aiName spent ${spend.totalSpentValue} fish for a free Road!", AncientGlyph.FISH)
+                    } else if (validShips.isNotEmpty()) {
+                        val edge = ExpansionAiEngine.chooseShipEdge(pid, validShips, difficulty, st.board, st.buildings, st.roads, st.ships, st.knights, st.players, st.longestRoadOwner)
+                        placeShipInternal(pid, edge, isFree = true)
+                        addLog("$aiName spent ${spend.totalSpentValue} fish for a free Ship!", AncientGlyph.FISH)
+                    }
+                    delay(speedDelay(400))
+                    if (checkVictory()) return true
+                    return@repeat
+                }
+            }
+
+            // Priority D: Free Bank Resource (4 fish) when holding >= 3 tokens so AI avoids hitting the 7-token cap
+            val idx4 = if (ai.fishTokens.size >= 3) {
+                TradersRulesEngine.findOptimalTokenIndicesForCost(ai.fishTokens, 4)
+            } else null
+            if (idx4 != null) {
+                val spend = TradersRulesEngine.spendDiscreteFishTokens(ai.fishTokens, idx4, 4, st.fishPool)
+                if (spend != null) {
+                    _state.update { sNow ->
+                        val newPlayers = sNow.players.toMutableList().apply { set(pid, sNow.players[pid].copy(fishTokens = spend.remainingHand)) }
+                        sNow.copy(players = newPlayers, fishPool = spend.updatedPool)
+                    }
+                    grantAiChoiceResource(pid, "Fish Market")
+                    delay(speedDelay(360))
+                    return@repeat
+                }
+            }
+
+            // Priority E: Steal from highest-VP rival (3 fish) if near 7-token cap
+            val stealTarget = st.players.filter { it.id != pid && it.totalCards > 0 }.maxByOrNull { cand ->
+                ExpansionRulesEngine.calcTotalVP(
+                    cand.id, false, st.players, st.buildings, st.longestRoadOwner, st.largestArmyOwner, st.metropolises, st.merchant, st.harbormasterOwner
+                ) * 100 + cand.totalCards
+            }
+            val idx3 = if (ai.fishTokens.size >= 5 && stealTarget != null) {
+                TradersRulesEngine.findOptimalTokenIndicesForCost(ai.fishTokens, 3)
+            } else null
+            if (idx3 != null && stealTarget != null) {
+                val spend = TradersRulesEngine.spendDiscreteFishTokens(ai.fishTokens, idx3, 3, st.fishPool)
+                if (spend != null) {
+                    _state.update { sNow ->
+                        val newPlayers = sNow.players.toMutableList().apply { set(pid, sNow.players[pid].copy(fishTokens = spend.remainingHand)) }
+                        sNow.copy(players = newPlayers, fishPool = spend.updatedPool)
+                    }
+                    addLog("$aiName spent ${spend.totalSpentValue} fish to steal a card!", AncientGlyph.FISH)
+                    performSteal(pid, stealTarget.id)
+                    delay(speedDelay(360))
+                    return@repeat
+                }
+            }
+            return false
+        }
+        return false
+    }
+
     private fun buildHostLobbySnapshot(s: AppUiState = _state.value): LanLobbySnapshot {
         return LanLobbySnapshot(
             hostName = s.seatConfigs.firstOrNull()?.name ?: "Host",
@@ -8712,6 +10327,7 @@ class GameViewModel : ViewModel() {
             aiDifficulty = s.aiDifficulty,
             aiSpeed = s.aiSpeed,
             randomizerConfig = s.randomizerConfig,
+            tradersConfig = s.tradersConfig,
             seats = s.seatConfigs,
             previewBoard = s.previewBoard
         )
@@ -8845,11 +10461,32 @@ class GameViewModel : ViewModel() {
                     }
                 } else {
                     _state.update { st ->
+                        val nextDisconnected = st.lanState.disconnectedSeatIds + seatId
+                        val currentOffer = st.activeHumanTradeOffer
+                        val updatedOffer = if (currentOffer != null && currentOffer.responses[seatId] == HumanTradeDecision.PENDING) {
+                            currentOffer.copy(responses = currentOffer.responses + (seatId to HumanTradeDecision.DECLINED))
+                        } else {
+                            currentOffer
+                        }
                         st.copy(
+                            activeHumanTradeOffer = updatedOffer,
                             lanState = st.lanState.copy(
-                                disconnectedSeatIds = st.lanState.disconnectedSeatIds + seatId
+                                disconnectedSeatIds = nextDisconnected
                             )
                         )
+                    }
+                    val postDisconnectState = _state.value
+                    val postOffer = postDisconnectState.activeHumanTradeOffer
+                    if (postOffer != null && postOffer.isAiInitiated) {
+                        val anyPendingLeft = postOffer.targetPlayerIds.any { tid ->
+                            postDisconnectState.players.getOrNull(tid)?.isHuman == true &&
+                                postOffer.responses[tid] == HumanTradeDecision.PENDING &&
+                                tid !in postDisconnectState.lanState.disconnectedSeatIds
+                        }
+                        if (!anyPendingLeft) {
+                            aiMultiTableTradeDeferred?.complete(postOffer)
+                            aiMultiTableTradeDeferred = null
+                        }
                     }
                     val pname = s.players.getOrNull(seatId)?.name ?: "Seat ${seatId + 1}"
                     addLog("$pname disconnected. Waiting for reconnect (or tap AI Takeover).", AncientGlyph.SHIELD)
@@ -8929,6 +10566,7 @@ class GameViewModel : ViewModel() {
                 aiDifficulty = lobby.aiDifficulty,
                 aiSpeed = lobby.aiSpeed,
                 randomizerConfig = lobby.randomizerConfig,
+                tradersConfig = lobby.tradersConfig,
                 previewBoard = lobby.previewBoard,
                 seatConfigs = lobby.seats,
                 lanState = st.lanState.copy(
@@ -8963,6 +10601,7 @@ class GameViewModel : ViewModel() {
                     st.activeModal is ActiveModal.CityImprovements ||
                     st.activeModal is ActiveModal.ProgressCards ||
                     st.activeModal is ActiveModal.KnightActions ||
+                    st.activeModal is ActiveModal.FishMarket ||
                     st.activeModal is ActiveModal.Log ||
                     st.activeModal is ActiveModal.VictoryPoints ||
                     st.activeModal is ActiveModal.Rules ||
@@ -9024,6 +10663,15 @@ class GameViewModel : ViewModel() {
                 pendingBarbarianDeckPicks = payload.pendingBarbarianDeckPicks,
                 pendingProgressCardDiscards = payload.pendingProgressCardDiscards,
                 activeHumanTradeOffer = payload.activeHumanTradeOffer,
+                tradersConfig = payload.tradersConfig,
+                harbormasterOwner = payload.harbormasterOwner,
+                eventDeck = payload.eventDeck,
+                epidemicActiveThisRoll = payload.epidemicActiveThisRoll,
+                damagedRoads = payload.damagedRoads,
+                pendingEarthquakePlayers = payload.pendingEarthquakePlayers,
+                fishPool = payload.fishPool,
+                oldBootHolderId = payload.oldBootHolderId,
+                freeShipsFishLeft = payload.freeShipsFishLeft,
                 activeModal = syncedModal,
                 handoffCurtain = null,
                 lanState = st.lanState.copy(
@@ -9125,12 +10773,16 @@ class GameViewModel : ViewModel() {
                     val want = parseResMap(payload["want"])
                     val giveComm = parseCommMap(payload["giveComm"])
                     val wantComm = parseCommMap(payload["wantComm"])
-                    val targets = (payload["targets"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
-                    proposeHumanTrade(give, want, targets, giveComm, wantComm)
+                    proposeHumanTrade(give, want, emptyList(), giveComm, wantComm)
                 }
                 "RESPOND_HUMAN_TRADE" -> {
                     val accept = payload["accept"] as? Boolean ?: false
                     respondToHumanTrade(accept)
+                }
+                "SELECT_TRADE_PARTNER" -> {
+                    val partnerId = (payload["partnerId"] as? Number)?.toInt() ?: return
+                    val acceptCounter = payload["acceptCounter"] as? Boolean ?: false
+                    selectTableTradePartner(partnerId, acceptCounter)
                 }
                 "CANCEL_HUMAN_TRADE" -> cancelHumanTradeOffer()
                 "BUY_DEV" -> buyDevCard()
@@ -9169,6 +10821,18 @@ class GameViewModel : ViewModel() {
                     val takeComm = (payload["takeComm"] as? String)?.let { runCatching { CommodityType.valueOf(it) }.getOrNull() } ?: return
                     confirmCommercialHarbor(victimId, giveRes, takeComm)
                 }
+                "SPEND_FISH" -> {
+                    val action = (payload["action"] as? String)?.let { runCatching { FishActionType.valueOf(it) }.getOrNull() } ?: return
+                    val rawIndices = payload["indices"] as? List<*> ?: emptyList<Any?>()
+                    val indices = rawIndices.mapNotNull { (it as? Number)?.toInt() }.toSet()
+                    spendFishAction(action, indices)
+                }
+                "FISH_STEAL" -> (payload["victimId"] as? Number)?.toInt()?.let { confirmFishStealTarget(it) }
+                "FISH_FREE_CHOICE" -> (payload["asShip"] as? Boolean)?.let { chooseFishFreeRoadOrShip(it) }
+                "FISH_PROGRESS_DECK" -> (payload["deck"] as? String)?.let {
+                    runCatching { ProgressCardDeck.valueOf(it) }.getOrNull()?.let { d -> chooseFishProgressDeck(d) }
+                }
+                "PASS_OLD_BOOT" -> (payload["targetPid"] as? Number)?.toInt()?.let { passOldBootToPlayer(it) }
             }
         } finally {
             remoteActingSeatId = prevRemote

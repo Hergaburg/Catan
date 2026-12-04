@@ -50,5 +50,10 @@ enum class AncientGlyph {
     COMPASS,
     SCIENCE_GEAR,
     POLITICS_PILLAR,
-    TRADE_SHIP
+    TRADE_SHIP,
+    FISH,
+    OLD_BOOT,
+    EVENT_CARD,
+    EARTHQUAKE,
+    WRENCH
 }

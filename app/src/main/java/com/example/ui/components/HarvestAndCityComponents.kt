@@ -63,6 +63,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
@@ -829,6 +831,9 @@ fun CityImprovementTrackDockStrip(
     onOpenTrack: (CityImprovementTrack) -> Unit,
     onCommodityCardPositioned: (CommodityType, Offset) -> Unit,
     compact: Boolean = false,
+    cardMinHeight: Dp = if (compact) 44.dp else 48.dp,
+    emblemSize: Dp = if (compact) 15.dp else 21.dp,
+    countFontSize: TextUnit = if (compact) 12.5.sp else 14.5.sp,
     modifier: Modifier = Modifier
 ) {
     val anyGlowing = harvestGlowCommodities.values.any { it > 0 }
@@ -875,6 +880,9 @@ fun CityImprovementTrackDockStrip(
                 pulseAlpha = pulseAlpha,
                 paceMultiplier = paceMultiplier,
                 compact = compact,
+                cardMinHeight = cardMinHeight,
+                emblemSize = emblemSize,
+                countFontSize = countFontSize,
                 onClick = { onOpenTrack(track) },
                 onPositionedCenter = { center ->
                     onCommodityCardPositioned(comm, center)
@@ -899,6 +907,9 @@ private fun CommodityHandCard(
     pulseAlpha: Float,
     paceMultiplier: Float,
     compact: Boolean,
+    cardMinHeight: Dp,
+    emblemSize: Dp,
+    countFontSize: TextUnit,
     onClick: () -> Unit,
     onPositionedCenter: (Offset) -> Unit,
     modifier: Modifier = Modifier
@@ -985,7 +996,7 @@ private fun CommodityHandCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 44.dp)
+                    .heightIn(min = cardMinHeight)
                     .clip(AncientShapes.Button)
                     .background(cardBgBrush)
                     .border(
@@ -996,8 +1007,8 @@ private fun CommodityHandCard(
                     .semantics { contentDescription = a11yDescription }
                     .clickable(onClick = onClick)
                     .testTag("comm_chip_${commodity.name.lowercase()}")
-                    .padding(horizontal = 4.dp, vertical = 3.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                    .padding(horizontal = 4.5.dp, vertical = 3.5.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1009,13 +1020,13 @@ private fun CommodityHandCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        CommodityEmblem(commodity = commodity, size = 15.dp)
+                        CommodityEmblem(commodity = commodity, size = emblemSize)
                         Text(
                             text = count.toString(),
                             color = Color.White,
-                            fontSize = 12.5.sp,
+                            fontSize = countFontSize,
                             fontWeight = FontWeight.Black,
-                            lineHeight = 13.sp
+                            lineHeight = countFontSize * 1.08f
                         )
                     }
                     when {
@@ -1117,7 +1128,7 @@ private fun CommodityHandCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 48.dp)
+                .heightIn(min = cardMinHeight)
                 .clip(AncientShapes.Button)
                 .background(cardBgBrush)
                 .border(
@@ -1137,7 +1148,7 @@ private fun CommodityHandCard(
                 modifier = Modifier.alpha(if (count == 0 && !isGlowing) 0.50f else 1f),
                 contentAlignment = Alignment.Center
             ) {
-                CommodityEmblem(commodity = commodity, size = 21.dp)
+                CommodityEmblem(commodity = commodity, size = emblemSize)
             }
 
             // Right: Two-line Horizontal Readout (Top: Name + Count + Status Badge; Bottom: Track Level + 5 Pips)
@@ -1158,9 +1169,9 @@ private fun CommodityHandCard(
                         Text(
                             text = count.toString(),
                             color = Color.White,
-                            fontSize = 14.5.sp,
+                            fontSize = countFontSize,
                             fontWeight = FontWeight.Black,
-                            lineHeight = 15.sp
+                            lineHeight = countFontSize * 1.05f
                         )
                         Text(
                             text = commodity.displayName.uppercase(),

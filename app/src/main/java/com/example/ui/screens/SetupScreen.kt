@@ -45,6 +45,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.domain.TradersRulesEngine
 import com.example.model.ActiveModal
 import com.example.model.AiDifficulty
 import com.example.model.AiSpeed
@@ -78,6 +79,9 @@ import com.example.ui.theme.ObsidianMattePanel
 import com.example.ui.theme.ObsidianMatteRaised
 import com.example.ui.theme.ObsidianMatteSelected
 import com.example.ui.theme.Rose400
+import com.example.ui.theme.SeaTeal200
+import com.example.ui.theme.SeaTeal400
+import com.example.ui.theme.SeaTeal900
 import com.example.ui.theme.Slate100
 import com.example.ui.theme.Slate300
 import com.example.ui.theme.Slate400
@@ -526,8 +530,16 @@ private fun SetupMatchOptionsContent(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 SectionLabel("EXPANSION MODE")
+                                val defaultVpWithVariants = TradersRulesEngine.defaultVpTarget(
+                                    state.expansionMode,
+                                    state.tradersConfig
+                                )
                                 Text(
-                                    text = "Default ${state.expansionMode.defaultVp} VP",
+                                    text = if (state.tradersConfig.enableHarbormaster) {
+                                        "Default $defaultVpWithVariants VP (+1 Harbormaster)"
+                                    } else {
+                                        "Default $defaultVpWithVariants VP"
+                                    },
                                     color = BronzeGoldTrim,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold
@@ -650,6 +662,60 @@ private fun SetupMatchOptionsContent(
                                     lineHeight = 14.sp
                                 )
                             }
+                        }
+
+                        // Modular Traders & Barbarians Variants (composable across Base, Seafarers, C&K)
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                SectionLabel("TRADERS & BARBARIANS VARIANTS")
+                                val activeCount = state.tradersConfig.activeLabels().size
+                                Text(
+                                    text = if (activeCount == 0) "Optional Mix-Ins" else "$activeCount Active",
+                                    color = if (activeCount > 0) SeaTeal200 else Slate400,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            }
+                            TradersVariantToggleCard(
+                                title = "Harbormaster",
+                                subtitle = "+2 VP at 3+ Harbor Pts (1/Settlement, 2/City on ports) · +1 VP goal",
+                                glyph = AncientGlyph.HARBOR_PORT,
+                                active = state.tradersConfig.enableHarbormaster,
+                                accentColor = BronzeGoldTrim,
+                                onClick = { viewModel.toggleHarbormaster() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("toggle_harbormaster")
+                            )
+                            TradersVariantToggleCard(
+                                title = "Catan Event Cards",
+                                subtitle = "36-card 2d6 deck + New Year reshuffle · Events resolve before production",
+                                glyph = AncientGlyph.EVENT_CARD,
+                                active = state.tradersConfig.enableEventCards,
+                                accentColor = Amber300,
+                                onClick = { viewModel.toggleEventCards() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("toggle_event_cards")
+                            )
+                            TradersVariantToggleCard(
+                                title = "Fishermen of Catan",
+                                subtitle = "Lake (2,3,11,12) + 6 coastal Fishing Grounds · Discrete tokens & Old Boot",
+                                glyph = AncientGlyph.FISH,
+                                active = state.tradersConfig.enableFishermen,
+                                accentColor = SeaTeal400,
+                                onClick = { viewModel.toggleFishermen() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("toggle_fishermen")
+                            )
                         }
 
                         // Row 1: Players & AI Speed
@@ -1373,4 +1439,80 @@ private fun ExpansionModeCard(
         )
     }
 }
+
+@Composable
+private fun TradersVariantToggleCard(
+    title: String,
+    subtitle: String,
+    glyph: AncientGlyph,
+    active: Boolean,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bgColor = if (active) SeaTeal900.copy(alpha = 0.55f) else ObsidianMatteRaised
+    val borderColor = if (active) accentColor.copy(alpha = 0.85f) else BronzeHairlineDim
+    Row(
+        modifier = modifier
+            .heightIn(min = 54.dp)
+            .clip(AncientShapes.Button)
+            .background(bgColor)
+            .border(if (active) 1.4.dp else 1.dp, borderColor, AncientShapes.Button)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 11.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(AncientShapes.Small)
+                .background(if (active) accentColor.copy(alpha = 0.22f) else ObsidianMatteDeep)
+                .border(1.dp, if (active) accentColor else BronzeHairlineDim, AncientShapes.Small)
+                .padding(7.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            AncientGlyphIcon(
+                glyph = glyph,
+                tint = if (active) accentColor else Slate400,
+                size = 18.dp
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                color = if (active) Amber200 else Slate100,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                color = if (active) Slate100.copy(alpha = 0.86f) else Slate400,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 13.sp,
+                maxLines = 2
+            )
+        }
+        Box(
+            modifier = Modifier
+                .clip(AncientShapes.Small)
+                .background(if (active) accentColor.copy(alpha = 0.24f) else ObsidianMatteDeep)
+                .border(1.dp, if (active) accentColor else BronzeHairlineDim, AncientShapes.Small)
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = if (active) "ON" else "OFF",
+                color = if (active) accentColor else Slate400,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Black
+            )
+        }
+    }
+}
+
 

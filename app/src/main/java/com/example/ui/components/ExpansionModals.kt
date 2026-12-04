@@ -873,11 +873,13 @@ fun KnightActionsModalContent(
                         val dotColor = hex.terrain.resource?.fillColor ?: when (hex.terrain) {
                             TerrainType.GOLD -> Amber400
                             TerrainType.DESERT -> Color(0xFFD6B98C)
+                            TerrainType.LAKE -> Color(0xFF2FA4B8)
                             else -> Slate400
                         }
                         val terrainLabel = hex.terrain.resource?.displayName ?: when (hex.terrain) {
                             TerrainType.GOLD -> "Gold"
                             TerrainType.DESERT -> "Desert"
+                            TerrainType.LAKE -> "Lake"
                             else -> "Land"
                         }
                         val isHotNumber = hex.number == 6 || hex.number == 8
@@ -1769,7 +1771,8 @@ fun MasterMerchantPickerModalContent(
             longestRoadOwner = state.longestRoadOwner,
             largestArmyOwner = state.largestArmyOwner,
             metropolises = state.metropolises,
-            merchant = state.merchant
+            merchant = state.merchant,
+            harbormasterOwner = state.harbormasterOwner
         )
         Row(
             modifier = Modifier

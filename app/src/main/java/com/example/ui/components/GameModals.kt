@@ -123,12 +123,17 @@ fun GameModalHost(
             modal !is ActiveModal.SpyPicker &&
             modal !is ActiveModal.MasterMerchantPicker &&
             modal !is ActiveModal.CommercialHarborPicker &&
-            modal !is ActiveModal.HumanTradeResponse
+            modal !is ActiveModal.HumanTradeResponse &&
+            modal !is ActiveModal.TableTradeBoard &&
+            modal !is ActiveModal.FishStealPicker &&
+            modal !is ActiveModal.FishFreeRoadOrShipPicker &&
+            modal !is ActiveModal.FishProgressDeckPicker
 
     val headerGlyph = when (modal) {
         is ActiveModal.Trade -> AncientGlyph.BALANCE_SCALES
         is ActiveModal.AiTableTradeOffer -> RIVAL_PERSONAS[modal.broadcast.proposerId]?.crestGlyph ?: AncientGlyph.PLAYER_TRADE
         is ActiveModal.HumanTradeResponse -> AncientGlyph.PLAYER_TRADE
+        is ActiveModal.TableTradeBoard -> AncientGlyph.PLAYER_TRADE
         is ActiveModal.DevCards -> AncientGlyph.SCROLL
         is ActiveModal.YearOfPlenty -> AncientGlyph.WHEAT_PLENTY
         is ActiveModal.Monopoly -> AncientGlyph.CROWN
@@ -155,6 +160,10 @@ fun GameModalHost(
         is ActiveModal.SpyPicker -> AncientGlyph.SCROLL
         is ActiveModal.MasterMerchantPicker -> AncientGlyph.BALANCE_SCALES
         is ActiveModal.CommercialHarborPicker -> AncientGlyph.HARBOR_PORT
+        is ActiveModal.FishMarket -> AncientGlyph.FISH
+        is ActiveModal.FishStealPicker -> AncientGlyph.FISH
+        is ActiveModal.FishFreeRoadOrShipPicker -> AncientGlyph.FISH
+        is ActiveModal.FishProgressDeckPicker -> AncientGlyph.FISH
     }
 
     val title = when (modal) {
@@ -162,7 +171,11 @@ fun GameModalHost(
         is ActiveModal.AiTableTradeOffer -> "${modal.broadcast.proposerName}'s Open-Table Trade Offer"
         is ActiveModal.HumanTradeResponse -> {
             val proposerName = state.players.getOrNull(modal.offer.proposerId)?.name ?: "Player ${modal.offer.proposerId + 1}"
-            "$proposerName's Trade Offer"
+            "$proposerName's Table Offer"
+        }
+        is ActiveModal.TableTradeBoard -> {
+            val proposerName = state.players.getOrNull(modal.offer.proposerId)?.name ?: "Player ${modal.offer.proposerId + 1}"
+            "Table Trade — $proposerName"
         }
         is ActiveModal.DevCards -> "Development Cards"
         is ActiveModal.YearOfPlenty -> "Year of Plenty — Pick 2 Resources"
@@ -193,6 +206,10 @@ fun GameModalHost(
         is ActiveModal.SpyPicker -> "Spy — Steal Progress Card"
         is ActiveModal.MasterMerchantPicker -> "Master Merchant"
         is ActiveModal.CommercialHarborPicker -> "Commercial Harbor"
+        is ActiveModal.FishMarket -> "Fish Market & Old Boot"
+        is ActiveModal.FishStealPicker -> "Fish Market — Steal a Card"
+        is ActiveModal.FishFreeRoadOrShipPicker -> "Fish Market — Free Road or Ship"
+        is ActiveModal.FishProgressDeckPicker -> "Fish Market — Choose Progress Deck"
     }
 
     BoxWithConstraints(
@@ -295,7 +312,8 @@ fun GameModalHost(
                     when (modal) {
                         is ActiveModal.Trade -> TradeModalContent(state, modal.preselectedGive, viewModel, isLandscape)
                         is ActiveModal.AiTableTradeOffer -> AiTableTradeOfferModalContent(state, modal.broadcast, modal.startInCounterMode, viewModel)
-                        is ActiveModal.HumanTradeResponse -> HumanTradeResponseModalContent(state, modal.offer, modal.responderId, viewModel)
+                        is ActiveModal.HumanTradeResponse -> HumanTradeResponseModalContent(state, modal.offer, modal.responderId, viewModel, isLandscape)
+                        is ActiveModal.TableTradeBoard -> TableTradeBoardModalContent(state, modal.offer, viewModel, isLandscape)
                         is ActiveModal.DevCards -> DevCardsModalContent(state, viewModel)
                         is ActiveModal.YearOfPlenty -> YearOfPlentyModalContent(modal.picks, viewModel)
                         is ActiveModal.Monopoly -> MonopolyModalContent(viewModel)
@@ -333,6 +351,10 @@ fun GameModalHost(
                         is ActiveModal.SpyPicker -> SpyPickerModalContent(state, modal.targetPlayerIds, viewModel)
                         is ActiveModal.MasterMerchantPicker -> MasterMerchantPickerModalContent(state, modal.targetPlayerIds, viewModel)
                         is ActiveModal.CommercialHarborPicker -> CommercialHarborPickerModalContent(state, modal.targetPlayerIds, viewModel)
+                        is ActiveModal.FishMarket -> FishMarketModalContent(state, viewModel)
+                        is ActiveModal.FishStealPicker -> FishStealPickerModalContent(state, modal.targets, viewModel)
+                        is ActiveModal.FishFreeRoadOrShipPicker -> FishFreeRoadOrShipModalContent(viewModel)
+                        is ActiveModal.FishProgressDeckPicker -> FishProgressDeckModalContent(state, viewModel)
                     }
                 }
             }
@@ -371,19 +393,11 @@ private fun TradeModalContent(
 
     val startOnBank = preselectedGive != null &&
         (p.res[preselectedGive] ?: 0) >= ExpansionRulesEngine.getEffectiveResourceTradeRate(localPid, preselectedGive, state.board, state.buildings, state.merchant)
-    // 0 = Bank/Harbors, 1 = AI Rivals, 2 = Human Players
-    val defaultTab = when {
-        startOnBank -> 0
-        otherHumans.isNotEmpty() -> 2
-        else -> 1
-    }
+    // 0 = Bank/Harbors, 1 = Offer to Table (unified whole-table broadcast to all humans & AI bots)
+    val defaultTab = if (startOnBank) 0 else 1
     var activeTab by remember { mutableStateOf(defaultTab) }
     val isBankTab = activeTab == 0
-    val isHumanTab = activeTab == 2 && otherHumans.isNotEmpty()
-
-    var selectedHumanTargetIds by remember(otherHumans) {
-        mutableStateOf(otherHumans.map { it.id }.toSet())
-    }
+    val isMultiplayerTable = otherHumans.isNotEmpty()
 
     // Do not auto-fill any resource or commodity amounts when opening Trade
     val aiGiveAmounts = remember {
@@ -468,16 +482,16 @@ private fun TradeModalContent(
                 CommodityType.entries.all { c -> (aiGiveCommAmounts[c] ?: 0) <= (p.commodities[c] ?: 0) } &&
                 CommodityType.entries.none { c -> (aiGiveCommAmounts[c] ?: 0) > 0 && (aiGetCommAmounts[c] ?: 0) > 0 }
             ))
-    val canHumanTrade = canAiTrade && selectedHumanTargetIds.isNotEmpty()
+    val canTableTrade = canAiTrade
 
-    // Mode Tabs
+    // Unified Two-Tab Header: Bank / Harbors + Offer to Table (Whole Table)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         TradeTabSlab(
             glyph = AncientGlyph.BANK_TRADE,
-            text = if (otherHumans.isNotEmpty() && otherAis.isNotEmpty()) "Bank" else "Bank / Harbors",
+            text = "Bank / Harbors",
             selected = isBankTab,
             onClick = {
                 if (activeTab != 0) stoneTap()
@@ -487,34 +501,18 @@ private fun TradeModalContent(
                 .weight(1f)
                 .testTag("trade_tab_bank")
         )
-        if (otherHumans.isNotEmpty()) {
-            TradeTabSlab(
-                glyph = AncientGlyph.PLAYER_TRADE,
-                text = "Players",
-                selected = isHumanTab,
-                onClick = {
-                    if (activeTab != 2) stoneTap()
-                    activeTab = 2
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("trade_tab_humans")
-            )
-        }
-        if (otherAis.isNotEmpty()) {
-            TradeTabSlab(
-                glyph = AncientGlyph.CROWN,
-                text = if (otherHumans.isNotEmpty()) "AI Rivals" else "Offer to Table",
-                selected = activeTab == 1,
-                onClick = {
-                    if (activeTab != 1) stoneTap()
-                    activeTab = 1
-                },
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("trade_tab_ai")
-            )
-        }
+        TradeTabSlab(
+            glyph = if (isMultiplayerTable) AncientGlyph.PLAYER_TRADE else AncientGlyph.CROWN,
+            text = "Offer to Table",
+            selected = !isBankTab,
+            onClick = {
+                if (activeTab != 1) stoneTap()
+                activeTab = 1
+            },
+            modifier = Modifier
+                .weight(1f)
+                .testTag("trade_tab_table")
+        )
     }
 
     if (isBankTab) {
@@ -799,208 +797,88 @@ private fun TradeModalContent(
             }
         }
     } else {
-        // HUMAN-TO-HUMAN OR AI OPEN-TABLE HEADER
-        if (isHumanTab) {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(
-                    text = "SEND TRADE OFFER TO HUMAN PLAYERS",
-                    color = Amber300,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 0.7.sp
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    otherHumans.forEach { hp ->
-                        val pal = state.players.paletteFor(hp.id)
-                        val selected = hp.id in selectedHumanTargetIds
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(AncientShapes.Small)
-                                .background(if (selected) ObsidianMatteSelected else ObsidianMatteDeep)
-                                .border(
-                                    width = if (selected) 1.4.dp else 1.dp,
-                                    color = if (selected) pal.color else BronzeHairlineDim,
-                                    shape = AncientShapes.Small
-                                )
-                                .clickable {
-                                    stoneTap()
-                                    selectedHumanTargetIds = if (selected) {
-                                        selectedHumanTargetIds - hp.id
-                                    } else {
-                                        selectedHumanTargetIds + hp.id
-                                    }
-                                }
-                                .testTag("human_trade_target_${hp.id}")
-                                .padding(vertical = 6.dp, horizontal = 6.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
+        // UNIFIED WHOLE-TABLE ROSTER HEADER (ALL HUMANS & AI BOTS HEAR EVERY OFFER)
+        val tableOpponents = remember(state.players, localPid) {
+            state.players.filter { it.id != localPid }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(
+                text = if (isMultiplayerTable && otherAis.isNotEmpty()) {
+                    "WHOLE-TABLE OFFER (ALL HUMANS & AI BOTS RESPOND; YOU PICK)"
+                } else if (isMultiplayerTable) {
+                    "WHOLE-TABLE OFFER (ALL PLAYERS RESPOND; YOU PICK)"
+                } else {
+                    "OPEN-TABLE BROADCAST (ALL AI RIVALS HEAR EVERY OFFER)"
+                },
+                color = Amber300,
+                fontSize = 9.5.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 0.6.sp
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                tableOpponents.forEach { opp ->
+                    val pal = state.players.paletteFor(opp.id)
+                    val persona = if (!opp.isHuman) RIVAL_PERSONAS[opp.id] else null
+                    val isCounterTarget = !isMultiplayerTable && counterTargetRivalId == opp.id
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(AncientShapes.Small)
+                            .background(if (isCounterTarget) ObsidianMatteSelected else ObsidianMatteDeep)
+                            .border(
+                                width = if (isCounterTarget) 1.3.dp else 1.dp,
+                                color = if (isCounterTarget) Amber300 else pal.color.copy(alpha = 0.65f),
+                                shape = AncientShapes.Small
+                            )
+                            .padding(vertical = 5.dp, horizontal = 5.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
+                            if (opp.isHuman) {
                                 Box(
                                     modifier = Modifier
-                                        .size(9.dp)
+                                        .size(8.dp)
                                         .clip(CircleShape)
                                         .background(pal.color)
                                         .border(0.8.dp, pal.outline, CircleShape)
                                 )
-                                Text(
-                                    text = hp.name,
-                                    color = if (selected) Slate100 else Slate400,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                            }
-                            Text(
-                                text = "${hp.totalCards} cards • ${if (selected) "Selected" else "Tap"}",
-                                color = if (selected) Amber300 else Slate400,
-                                fontSize = 9.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-                val activeOffer = state.activeHumanTradeOffer
-                if (activeOffer != null && activeOffer.proposerId == localPid) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(AncientShapes.Small)
-                            .background(ObsidianMatteSelected)
-                            .border(1.dp, Amber300, AncientShapes.Small)
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Offer active — awaiting player response",
-                                color = Amber200,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Withdraw",
-                                color = Rose400,
-                                fontSize = 10.5.sp,
-                                fontWeight = FontWeight.Black,
-                                modifier = Modifier
-                                    .clip(AncientShapes.Micro)
-                                    .background(ObsidianMatteDeep)
-                                    .border(0.8.dp, Rose400.copy(alpha = 0.6f), AncientShapes.Micro)
-                                    .clickable {
-                                        stoneTap()
-                                        viewModel.cancelHumanTradeOffer()
-                                    }
-                                    .testTag("withdraw_human_trade_button")
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            TradeBundleBadgesRow(
-                                resources = activeOffer.give,
-                                commodities = activeOffer.giveComm,
-                                textColor = Amber200,
-                                modifier = Modifier.weight(1f)
-                            )
-                            AncientGlyphIcon(AncientGlyph.PLAYER_TRADE, tint = BronzeGoldTrim, size = 14.dp)
-                            TradeBundleBadgesRow(
-                                resources = activeOffer.want,
-                                commodities = activeOffer.wantComm,
-                                textColor = Emerald400,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "OPEN-TABLE BROADCAST (ALL AI RIVALS HEAR EVERY OFFER)",
-                        color = Amber300,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 0.7.sp
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    otherAis.forEach { ai ->
-                        val persona = RIVAL_PERSONAS[ai.id]
-                        val pal = state.players.paletteFor(ai.id)
-                        val isCounterTarget = counterTargetRivalId == ai.id
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(AncientShapes.Small)
-                                .background(if (isCounterTarget) ObsidianMatteSelected else ObsidianMatteDeep)
-                                .border(
-                                    width = if (isCounterTarget) 1.3.dp else 1.dp,
-                                    color = if (isCounterTarget) Amber300 else BronzeHairlineDim,
-                                    shape = AncientShapes.Small
-                                )
-                                .padding(vertical = 5.dp, horizontal = 5.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                            } else {
                                 AncientGlyphIcon(
                                     glyph = persona?.crestGlyph ?: AncientGlyph.CROWN,
                                     tint = pal.light,
                                     size = 11.dp
                                 )
-                                Text(
-                                    text = ai.name,
-                                    color = pal.light,
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                                AncientGlyphIcon(
-                                    glyph = AncientGlyph.CARDS,
-                                    tint = BronzeGoldTrim,
-                                    size = 9.5.dp
-                                )
-                                Text(
-                                    text = "${ai.totalCards}",
-                                    color = Amber200,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
                             }
-                            if (persona != null) {
-                                Text(
-                                    text = "Covets ${persona.preferredResources.joinToString("/") { it.shortCode }}",
-                                    color = Slate400,
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                            Text(
+                                text = opp.name,
+                                color = pal.light,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1
+                            )
                         }
+                        Text(
+                            text = if (opp.isHuman) {
+                                "Human • ${opp.totalCards} cards"
+                            } else if (isMultiplayerTable) {
+                                "AI • ${opp.totalCards} cards"
+                            } else if (persona != null) {
+                                "${opp.totalCards} • ${persona.preferredResources.joinToString("/") { it.shortCode }}"
+                            } else {
+                                "AI • ${opp.totalCards}"
+                            },
+                            color = Slate400,
+                            fontSize = 8.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
                 }
             }
@@ -1463,8 +1341,8 @@ private fun TradeModalContent(
     val giveBundleText = CatanRulesEngine.formatTradeBundle(aiGiveAmounts, if (isCk) aiGiveCommAmounts else emptyMap())
     val getBundleText = CatanRulesEngine.formatTradeBundle(aiGetAmounts, if (isCk) aiGetCommAmounts else emptyMap())
 
-    // Simultaneous Table Responses (in AI Rivals tab)
-    if (!isBankTab && !isHumanTab) {
+    // Simultaneous Solo AI Table Responses (multiplayer uses the shared TableTradeBoard modal on broadcast)
+    if (!isBankTab && !isMultiplayerTable) {
         when (val tradeStatus = state.rivalTradeStatus) {
             is RivalTradeStatus.Idle -> {}
             is RivalTradeStatus.Evaluating -> {
@@ -1536,11 +1414,7 @@ private fun TradeModalContent(
         }
     }
 
-    val submitEnabled = when {
-        isBankTab -> canBankTrade
-        isHumanTab -> canHumanTrade
-        else -> canAiTrade
-    }
+    val submitEnabled = if (isBankTab) canBankTrade else canTableTrade
     Button(
         onClick = {
             if (isBankTab) {
@@ -1551,11 +1425,11 @@ private fun TradeModalContent(
                     getComm = selectedGetComm,
                     batches = clampedBatches
                 )
-            } else if (isHumanTab) {
+            } else if (isMultiplayerTable) {
                 viewModel.proposeHumanTrade(
                     giveMap = aiGiveAmounts.toMap(),
                     wantMap = aiGetAmounts.toMap(),
-                    targetPlayerIds = selectedHumanTargetIds.toList().sorted(),
+                    targetPlayerIds = emptyList(),
                     giveCommMap = if (isCk) aiGiveCommAmounts.toMap() else emptyMap(),
                     wantCommMap = if (isCk) aiGetCommAmounts.toMap() else emptyMap()
                 )
@@ -1585,11 +1459,11 @@ private fun TradeModalContent(
         border = BorderStroke(
             width = 1.dp,
             color = if (submitEnabled) {
-                if (!isBankTab && !isHumanTab && counterTargetRival != null) Amber300 else Emerald400
+                if (!isBankTab && !isMultiplayerTable && counterTargetRival != null) Amber300 else Emerald400
             } else BronzeHairlineDim
         ),
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (!isBankTab && !isHumanTab && counterTargetRival != null) Amber400 else Emerald500,
+            containerColor = if (!isBankTab && !isMultiplayerTable && counterTargetRival != null) Amber400 else Emerald500,
             contentColor = Slate950,
             disabledContainerColor = ObsidianMatteRaised,
             disabledContentColor = Slate400
@@ -1604,11 +1478,9 @@ private fun TradeModalContent(
                 } else {
                     "Select Give & Receive"
                 }
-            } else if (isHumanTab) {
-                if (canHumanTrade) {
-                    "Send Trade Offer: $giveBundleText → $getBundleText"
-                } else if (selectedHumanTargetIds.isEmpty()) {
-                    "Select At Least 1 Player"
+            } else if (isMultiplayerTable) {
+                if (canTableTrade) {
+                    "Broadcast to Table: $giveBundleText → $getBundleText"
                 } else {
                     "Select Offer & Request"
                 }
@@ -1631,7 +1503,7 @@ private fun TradeModalContent(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun TradeBundleBadgesRow(
+internal fun TradeBundleBadgesRow(
     resources: Map<ResourceType, Int>,
     commodities: Map<CommodityType, Int>,
     textColor: Color,
@@ -1690,162 +1562,7 @@ private fun TradeBundleBadgesRow(
     }
 }
 
-@Composable
-private fun HumanTradeResponseModalContent(
-    state: AppUiState,
-    offer: HumanTradeOffer,
-    responderId: Int,
-    viewModel: GameViewModel
-) {
-    val responder = state.players.getOrNull(responderId) ?: return
-    val proposerName = state.players.getOrNull(offer.proposerId)?.name ?: "Player ${offer.proposerId + 1}"
-    val proposerPal = state.players.paletteFor(offer.proposerId)
-    val haptics = rememberAncientHaptics()
-    val canAfford = CatanRulesEngine.canAffordBundle(responder, offer.want, offer.wantComm)
-    val includesCommodities = offer.giveComm.values.any { it > 0 } || offer.wantComm.values.any { it > 0 }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(AncientShapes.Panel)
-            .background(ObsidianMatteDeep)
-            .border(1.2.dp, proposerPal.color.copy(alpha = 0.85f), AncientShapes.Panel)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(14.dp)
-                    .clip(CircleShape)
-                    .background(proposerPal.color)
-                    .border(1.2.dp, proposerPal.outline, CircleShape)
-            )
-            Column {
-                Text(
-                    text = "$proposerName offers a player trade",
-                    color = Slate100,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Black
-                )
-                Text(
-                    text = "Responding as ${responder.name}",
-                    color = Slate400,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.SemiBold
-                )
-            }
-        }
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(AncientShapes.Button)
-                .background(ObsidianMatteSelected)
-                .border(1.dp, BronzeHairline, AncientShapes.Button)
-                .padding(horizontal = 10.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "YOU RECEIVE",
-                    color = Emerald400,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 0.6.sp
-                )
-                TradeBundleBadgesRow(
-                    resources = offer.give,
-                    commodities = offer.giveComm,
-                    textColor = Emerald400
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(1.dp)
-                    .background(BronzeHairlineDim)
-            )
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "YOU GIVE",
-                    color = Amber300,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 0.6.sp
-                )
-                TradeBundleBadgesRow(
-                    resources = offer.want,
-                    commodities = offer.wantComm,
-                    textColor = Amber200
-                )
-            }
-        }
-
-        if (!canAfford) {
-            Text(
-                text = if (includesCommodities) {
-                    "You do not currently have all requested resources & commodities."
-                } else {
-                    "You do not currently have all requested resources."
-                },
-                color = Rose400,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Button(
-            onClick = {
-                SoundSynthesizer.sfxStoneButtonClick()
-                haptics.perform(TactilePulse.STONE_TAP)
-                viewModel.respondToHumanTrade(accept = false)
-            },
-            modifier = Modifier
-                .weight(1f)
-                .heightIn(min = 48.dp)
-                .testTag("human_trade_decline_button"),
-            shape = AncientShapes.Button,
-            border = BorderStroke(1.dp, Rose400.copy(alpha = 0.7f)),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = ObsidianMatteRaised,
-                contentColor = Rose200
-            )
-        ) {
-            Text("Decline", fontWeight = FontWeight.Black, fontSize = 12.5.sp)
-        }
-        Button(
-            onClick = {
-                SoundSynthesizer.sfxTradeComplete()
-                haptics.perform(TactilePulse.BRONZE_CONFIRM)
-                viewModel.respondToHumanTrade(accept = true)
-            },
-            enabled = canAfford,
-            modifier = Modifier
-                .weight(1.25f)
-                .heightIn(min = 48.dp)
-                .testTag("human_trade_accept_button"),
-            shape = AncientShapes.Button,
-            border = BorderStroke(1.dp, if (canAfford) Emerald400 else BronzeHairlineDim),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = Emerald500,
-                contentColor = Slate950,
-                disabledContainerColor = ObsidianMatteRaised,
-                disabledContentColor = Slate400
-            )
-        ) {
-            Text("Accept Trade", fontWeight = FontWeight.Black, fontSize = 12.5.sp)
-        }
-    }
-}
+// HumanTradeResponseModalContent & TableTradeBoardModalContent live in TableTradeBoardModal.kt
 
 @Composable
 private fun RivalTableResponseSlab(
@@ -3226,7 +2943,8 @@ private fun StealPickerModalContent(
             longestRoadOwner = state.longestRoadOwner,
             largestArmyOwner = state.largestArmyOwner,
             metropolises = state.metropolises,
-            merchant = state.merchant
+            merchant = state.merchant,
+            harbormasterOwner = state.harbormasterOwner
         )
         Row(
             modifier = Modifier
@@ -3273,7 +2991,11 @@ private fun DetailsModalContent(state: AppUiState) {
         longestRoadOwner = state.longestRoadOwner,
         largestArmyOwner = state.largestArmyOwner,
         metropolises = state.metropolises,
-        merchant = state.merchant
+        merchant = state.merchant,
+        harbormasterOwner = state.harbormasterOwner
+    )
+    val effectiveGoal = com.example.domain.TradersRulesEngine.effectiveVpTarget(
+        state.vpTarget, localPid, state.oldBootHolderId
     )
     val expansion = state.board.expansionMode
     val ports = CatanRulesEngine.getPlayerPorts(localPid, state.board, state.buildings)
@@ -3295,7 +3017,11 @@ private fun DetailsModalContent(state: AppUiState) {
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
         Text(
-            text = "Your Empire ($vp / ${state.vpTarget} VP) • ${expansion.title}",
+            text = if (state.oldBootHolderId == localPid) {
+                "Your Empire ($vp / $effectiveGoal VP · Old Boot +1) • ${expansion.title}"
+            } else {
+                "Your Empire ($vp / $effectiveGoal VP) • ${expansion.title}"
+            },
             color = Amber300,
             fontSize = 13.sp,
             fontWeight = FontWeight.Black
@@ -3441,6 +3167,9 @@ private fun RulesModalContent() {
         "Seafarers: Build Ships (1 Wool, 1 Lumber) on coastal/sea edges, sail open ships once per turn, harvest any resource on Gold Fields, settle foreign islands for +2 VP, and move the Pirate on 7.",
         "Cities & Knights: Cities on Pasture/Mountains/Forest produce Cloth/Coin/Paper commodities. Upgrade Trade, Politics, and Science tracks to unlock Lv 3 powers, earn Progress Cards on City Gate rolls, and claim +2 VP Metropolises at Lv 4-5.",
         "Barbarian Raid: Every Barbarian Ship on the Event Die advances the fleet. At step 7, compare Total Active Knight Strength vs Total Cities on the board — defenders win +1 VP; otherwise the weakest defender loses a City.",
+        "Traders & Barbarians — Harbormaster: +1 VP target. Count 1 Harbor Point per Settlement and 2 per City on ports. First to 3+ earns +2 VP; strictly more (>) Harbor Points steals it (recalculated after builds, upgrades, and Barbarian pillages).",
+        "Traders & Barbarians — Event Cards: 36-card 2d6 deck with New Year above the untouched bottom 5 cards. Resolve the Event first, then Production. Earthquake damages 1 road per player (repair for 1 Lumber + 1 Brick before building new roads).",
+        "Traders & Barbarians — Fishermen of Catan: Lake (2, 3, 11, 12) replaces Desert + 6 coastal Fishing Grounds (4–6, 8–10). Discrete 1–3 Fish tokens (max 7; no change) buy actions (2–7 fish). Old Boot raises only its holder's VP goal by +1 and can be passed to any player with >= visible VP.",
         "Navigation: Pinch with two fingers (or tap + / -) to zoom in, and drag to pan smoothly around the archipelago."
     )
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3859,11 +3588,14 @@ private fun VictoryModalContent(
     viewModel: GameViewModel
 ) {
     val winner = state.players.getOrNull(winnerId) ?: return
+    val winnerGoal = com.example.domain.TradersRulesEngine.effectiveVpTarget(
+        state.vpTarget, winner.id, state.oldBootHolderId
+    )
     Text(
         text = if (winner.id == state.localSeatId) {
             "Congratulations! ${winner.name} settled and ruled the Island of Catan!"
         } else {
-            "${winner.name} reached ${state.vpTarget} Victory Points."
+            "${winner.name} reached $winnerGoal Victory Points."
         },
         color = Amber200,
         fontSize = 13.5.sp,

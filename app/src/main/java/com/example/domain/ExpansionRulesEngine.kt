@@ -717,7 +717,8 @@ object ExpansionRulesEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?,
         metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
-        merchant: MerchantPiece? = null
+        merchant: MerchantPiece? = null,
+        harbormasterOwner: Int? = null
     ): Int {
         var vp = CatanRulesEngine.calcVP(
             pid = pid,
@@ -729,6 +730,7 @@ object ExpansionRulesEngine {
         )
         vp += metropolises.values.count { it.ownerId == pid } * 2
         if (merchant?.ownerId == pid) vp += 1
+        if (harbormasterOwner == pid) vp += TradersRulesEngine.HARBORMASTER_VP
         val p = players.getOrNull(pid)
         if (p != null) {
             vp += p.defenderVp

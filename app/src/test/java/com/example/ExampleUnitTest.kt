@@ -1513,31 +1513,40 @@ class ExampleUnitTest {
             }
         )
 
-        // Alice proposes 2 Lumber for 1 Brick to Bob
+        // Alice proposes 2 Lumber for 1 Brick to the whole table (all humans + AI bots)
         vm.proposeHumanTrade(
             giveMap = mapOf(ResourceType.LUMBER to 2),
-            wantMap = mapOf(ResourceType.BRICK to 1),
-            targetPlayerIds = listOf(1)
+            wantMap = mapOf(ResourceType.BRICK to 1)
         )
-        assertNotNull(vm.state.value.activeHumanTradeOffer)
-        assertNotNull(vm.state.value.handoffCurtain)
-        assertEquals(1, vm.state.value.handoffCurtain?.targetPlayerId)
+        val offer = vm.state.value.activeHumanTradeOffer
+        assertNotNull(offer)
+        // Always broadcast to the entire table (every seat other than proposer, including AI seats)
+        val expectedTargets = vm.state.value.players.filter { it.id != 0 }.map { it.id }
+        assertEquals(expectedTargets, offer!!.targetPlayerIds)
+        // Shared table response board in Pass & Play: no slow privacy handoff curtain
+        assertNull(vm.state.value.handoffCurtain)
+        assertTrue(vm.state.value.activeModal is ActiveModal.TableTradeBoard)
 
-        // Bob dismisses curtain and accepts
-        vm.dismissHandoffCurtain()
-        assertTrue(vm.state.value.activeModal is ActiveModal.HumanTradeResponse)
-        vm.respondToHumanTrade(accept = true)
+        // Bob marks himself Willing on the shared board — swap must NOT auto-execute yet
+        vm.respondToHumanTrade(accept = true, explicitResponderId = 1)
+        assertEquals(
+            com.example.model.HumanTradeDecision.WILLING,
+            vm.state.value.activeHumanTradeOffer?.responses?.get(1)
+        )
+        assertEquals(3, vm.state.value.players[0].res[ResourceType.LUMBER])
+
+        // Alice (proposer) selects Bob from the willing partners to seal the deal
+        vm.selectTableTradePartner(partnerId = 1)
 
         // Trade executed cleanly and resources swapped
         assertNull(vm.state.value.activeHumanTradeOffer)
+        assertNull(vm.state.value.activeModal)
         val alice = vm.state.value.players[0]
         val bob = vm.state.value.players[1]
         assertEquals(1, alice.res[ResourceType.LUMBER])
         assertEquals(1, alice.res[ResourceType.BRICK])
         assertEquals(2, bob.res[ResourceType.LUMBER])
         assertEquals(1, bob.res[ResourceType.BRICK])
-        // Handoff curtain returns device to Alice
-        assertEquals(0, vm.state.value.handoffCurtain?.targetPlayerId)
     }
 
     @Test
@@ -3196,9 +3205,13 @@ class ExampleUnitTest {
             tmpDir.deleteRecursively()
         }
 
-        // Switch to P1 and accept the mixed trade
-        stateFlow.value = vm.state.value.copy(viewingPlayerId = 1, handoffCurtain = null)
-        vm.respondToHumanTrade(accept = true)
+        // P1 marks Willing on the shared table board, then P0 (proposer) selects P1 to seal the swap
+        vm.respondToHumanTrade(accept = true, explicitResponderId = 1)
+        assertEquals(
+            com.example.model.HumanTradeDecision.WILLING,
+            vm.state.value.activeHumanTradeOffer?.responses?.get(1)
+        )
+        vm.selectTableTradePartner(partnerId = 1)
 
         val after = vm.state.value
         assertNull(after.activeHumanTradeOffer)
@@ -3211,6 +3224,71 @@ class ExampleUnitTest {
         assertEquals(0, after.players[1].res[ResourceType.ORE])
         assertEquals(1, after.players[1].commodities[CommodityType.PAPER])
         assertEquals(1, after.players[1].commodities[CommodityType.COIN])
+    }
+
+    @Test
+    fun wholeTableTrade_includesAiBotsAlongsideHumansAndProposerChoosesPartner() {
+        val vm = GameViewModel()
+        vm.setPlayerCount(4)
+        vm.setPlayMode(PlayMode.PASS_AND_PLAY)
+        // Seat 0 = Human Alice, Seat 1 = Human Bob, Seats 2 & 3 = AI bots
+        if (!vm.state.value.seatConfigs[0].isHuman) vm.toggleSeatHuman(0)
+        if (!vm.state.value.seatConfigs[1].isHuman) vm.toggleSeatHuman(1)
+        if (vm.state.value.seatConfigs[2].isHuman) vm.toggleSeatHuman(2)
+        if (vm.state.value.seatConfigs[3].isHuman) vm.toggleSeatHuman(3)
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+
+        val sField = GameViewModel::class.java.getDeclaredField("_state").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        val stateFlow = sField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+        stateFlow.value = stateFlow.value.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 0,
+            viewingPlayerId = 0,
+            hasRolled = true,
+            handoffCurtain = null,
+            activeModal = null,
+            players = stateFlow.value.players.map { p ->
+                when (p.id) {
+                    0 -> p.copy(res = mapOf(ResourceType.LUMBER to 3, ResourceType.BRICK to 0, ResourceType.WOOL to 0, ResourceType.GRAIN to 0, ResourceType.ORE to 0))
+                    1 -> p.copy(res = mapOf(ResourceType.LUMBER to 0, ResourceType.BRICK to 0, ResourceType.WOOL to 0, ResourceType.GRAIN to 0, ResourceType.ORE to 0))
+                    2 -> p.copy(res = mapOf(ResourceType.LUMBER to 0, ResourceType.BRICK to 3, ResourceType.WOOL to 0, ResourceType.GRAIN to 0, ResourceType.ORE to 0))
+                    3 -> p.copy(res = mapOf(ResourceType.LUMBER to 0, ResourceType.BRICK to 2, ResourceType.WOOL to 0, ResourceType.GRAIN to 0, ResourceType.ORE to 0))
+                    else -> p
+                }
+            }
+        )
+
+        // Even if caller passes a subset target list, whole table (seat 1 human + seats 2, 3 AI) receives the offer
+        vm.proposeHumanTrade(
+            giveMap = mapOf(ResourceType.LUMBER to 2),
+            wantMap = mapOf(ResourceType.BRICK to 1),
+            targetPlayerIds = listOf(1)
+        )
+        val offer = vm.state.value.activeHumanTradeOffer
+        assertNotNull(offer)
+        assertEquals(listOf(1, 2, 3), offer!!.targetPlayerIds)
+        assertEquals(com.example.model.HumanTradeDecision.PENDING, offer.responses[1])
+        assertTrue("AI seats must be evaluated immediately alongside humans", offer.aiProposals.containsKey(2))
+        assertTrue("AI seats must be evaluated immediately alongside humans", offer.aiProposals.containsKey(3))
+
+        // Deferred affordability check: Bob holds 0 Brick, tapping Willing stays PENDING with feedback
+        vm.respondToHumanTrade(accept = true, explicitResponderId = 1)
+        assertEquals(
+            com.example.model.HumanTradeDecision.PENDING,
+            vm.state.value.activeHumanTradeOffer?.responses?.get(1)
+        )
+        assertTrue(vm.state.value.tradeFeedbackMsg.contains("does not hold"))
+
+        // If an AI marked WILLING, Alice (proposer) can choose that AI partner directly
+        val willingAi = vm.state.value.activeHumanTradeOffer?.responses?.entries
+            ?.firstOrNull { (id, dec) -> id >= 2 && dec.isWilling }?.key
+        if (willingAi != null) {
+            vm.selectTableTradePartner(willingAi)
+            assertNull(vm.state.value.activeHumanTradeOffer)
+            assertEquals(1, vm.state.value.players[0].res[ResourceType.BRICK])
+            assertEquals(1, vm.state.value.players[0].res[ResourceType.LUMBER])
+        }
     }
 
     @Test
@@ -3275,6 +3353,90 @@ class ExampleUnitTest {
         assertTrue(after.players[0].progressCards.contains(ProgressCardType.MERCHANT))
         assertEquals(ProgressCardType.MERCHANT, after.progressCardReveal?.card)
         assertEquals("BARBARIAN DEFENSE REWARD", after.progressCardReveal?.customHeaderLabel)
+    }
+
+    @Test
+    fun matchLayoutProfile_adaptsAcrossModesAndOrientations() {
+        val basePortrait = com.example.ui.screens.computeMatchLayoutProfile(
+            availableWidth = androidx.compose.ui.unit.Dp(412f),
+            availableHeight = androidx.compose.ui.unit.Dp(860f),
+            expansionMode = ExpansionMode.BASE,
+            playerCount = 4,
+            isLan = false,
+            boardAspectRatio = 1.08f
+        )
+        val combinedPortrait = com.example.ui.screens.computeMatchLayoutProfile(
+            availableWidth = androidx.compose.ui.unit.Dp(412f),
+            availableHeight = androidx.compose.ui.unit.Dp(720f),
+            expansionMode = ExpansionMode.SEAFARERS_CITIES_AND_KNIGHTS,
+            playerCount = 6,
+            isLan = true,
+            boardAspectRatio = 1.45f
+        )
+        assertEquals(com.example.ui.screens.MatchDensityTier.SPACIOUS, basePortrait.densityTier)
+        assertTrue(basePortrait.useTwoRowPortraitActions)
+        assertEquals(1, basePortrait.portraitPlayerGridRows)
+        assertTrue(basePortrait.actionButtonHeight > combinedPortrait.actionButtonHeight)
+        assertTrue(basePortrait.resourceCardMinHeight > combinedPortrait.resourceCardMinHeight)
+
+        assertEquals(com.example.ui.screens.MatchDensityTier.COMPACT, combinedPortrait.densityTier)
+        assertFalse(combinedPortrait.useTwoRowPortraitActions)
+        assertEquals(2, combinedPortrait.portraitPlayerGridRows)
+
+        val baseLandscape = com.example.ui.screens.computeMatchLayoutProfile(
+            availableWidth = androidx.compose.ui.unit.Dp(860f),
+            availableHeight = androidx.compose.ui.unit.Dp(412f),
+            expansionMode = ExpansionMode.BASE,
+            playerCount = 4,
+            isLan = false,
+            boardAspectRatio = 1.08f
+        )
+        val seaLandscape = com.example.ui.screens.computeMatchLayoutProfile(
+            availableWidth = androidx.compose.ui.unit.Dp(860f),
+            availableHeight = androidx.compose.ui.unit.Dp(412f),
+            expansionMode = ExpansionMode.SEAFARERS,
+            playerCount = 4,
+            isLan = false,
+            boardAspectRatio = 1.45f
+        )
+        val ckLandscape = com.example.ui.screens.computeMatchLayoutProfile(
+            availableWidth = androidx.compose.ui.unit.Dp(860f),
+            availableHeight = androidx.compose.ui.unit.Dp(412f),
+            expansionMode = ExpansionMode.CITIES_AND_KNIGHTS,
+            playerCount = 4,
+            isLan = false,
+            boardAspectRatio = 1.08f
+        )
+        assertTrue(baseLandscape.isLandscape)
+        assertEquals(com.example.ui.screens.MatchDensityTier.SPACIOUS, baseLandscape.densityTier)
+        assertTrue(baseLandscape.landscapeRailDistributeVertically)
+        // Wide Seafarers without C&K trims side rails compared to C&K to give the center map more room
+        val seaRailTotal = seaLandscape.landscapeLeftRailWidth + seaLandscape.landscapeRightRailWidth
+        val ckRailTotal = ckLandscape.landscapeLeftRailWidth + ckLandscape.landscapeRightRailWidth
+        assertTrue(seaRailTotal < ckRailTotal)
+    }
+
+    @Test
+    fun boardViewportFillAndPanClamp_respectActualBoardEdges() {
+        // Wide Seafarers board (1000 x 650) inside a tall Portrait canvas (400 x 520)
+        val canvas = androidx.compose.ui.geometry.Size(400f, 520f)
+        val fillScale = com.example.ui.screens.computeFillViewportScale(
+            canvasSize = canvas,
+            boardWUnits = 1000f,
+            boardHUnits = 650f
+        )
+        assertTrue("Wide board in portrait should offer meaningful Fill scale", fillScale in 1.5f..1.85f)
+
+        // At Fill zoom, board overflows horizontally but fits vertically: vertical pan must stay 0, horizontal pan allowed
+        val clamped = com.example.ui.screens.clampBoardPanOffset(
+            panOffset = androidx.compose.ui.geometry.Offset(900f, 300f),
+            canvasSize = canvas,
+            boardWUnits = 1000f,
+            boardHUnits = 650f,
+            zoomScale = fillScale
+        )
+        assertTrue("Horizontal pan should be non-zero when zoomed beyond width", clamped.x > 0f && clamped.x < 900f)
+        assertEquals("Vertical pan stays centered when board height <= canvas height", 0f, clamped.y, 0.01f)
     }
 }
 

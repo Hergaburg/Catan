@@ -167,8 +167,13 @@ data class PassAndPlayHandoff(
 
 enum class HumanTradeDecision {
     PENDING,
+    WILLING,
+    COUNTER,
     ACCEPTED,
-    DECLINED
+    DECLINED;
+
+    val isWilling: Boolean
+        get() = this == WILLING || this == ACCEPTED
 }
 
 data class HumanTradeOffer(
@@ -179,7 +184,12 @@ data class HumanTradeOffer(
     val targetPlayerIds: List<Int>,
     val responses: Map<Int, HumanTradeDecision> = targetPlayerIds.associateWith { HumanTradeDecision.PENDING },
     val giveComm: Map<CommodityType, Int> = emptyMap(),
-    val wantComm: Map<CommodityType, Int> = emptyMap()
+    val wantComm: Map<CommodityType, Int> = emptyMap(),
+    val aiProposals: Map<Int, RivalTradeProposal> = emptyMap(),
+    val isAiInitiated: Boolean = false,
+    val proclamation: String = "",
+    val moodTag: String = "",
+    val expiresAtMillis: Long? = null
 )
 
 data class DiscoveredLanGame(

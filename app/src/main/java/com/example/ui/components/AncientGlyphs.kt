@@ -97,6 +97,11 @@ fun AncientGlyphIcon(
             AncientGlyph.SCIENCE_GEAR -> drawScienceGear(u, tint, stroke, fineStroke)
             AncientGlyph.POLITICS_PILLAR -> drawPoliticsPillar(u, tint, stroke, fineStroke)
             AncientGlyph.TRADE_SHIP -> drawTradeShip(u, tint, stroke, fineStroke)
+            AncientGlyph.FISH -> drawFish(u, tint, stroke, fineStroke)
+            AncientGlyph.OLD_BOOT -> drawOldBoot(u, tint, stroke, fineStroke)
+            AncientGlyph.EVENT_CARD -> drawEventCard(u, tint, stroke, fineStroke)
+            AncientGlyph.EARTHQUAKE -> drawEarthquake(u, tint, stroke, fineStroke)
+            AncientGlyph.WRENCH -> drawWrench(u, tint, stroke, fineStroke)
         }
     }
 }
@@ -847,4 +852,99 @@ private fun DrawScope.drawTradeShip(u: Float, tint: Color, stroke: Stroke, fine:
     // Merchant banner pennant
     drawCircle(tint, radius = 1.5f * u, center = Offset(8f * u, 9.5f * u))
 }
+
+private fun DrawScope.drawFish(u: Float, tint: Color, stroke: Stroke, fine: Stroke) {
+    val body = Path().apply {
+        moveTo(19.5f * u, 12f * u)
+        cubicTo(16.5f * u, 6.5f * u, 10.5f * u, 6.5f * u, 7.5f * u, 12f * u)
+        cubicTo(10.5f * u, 17.5f * u, 16.5f * u, 17.5f * u, 19.5f * u, 12f * u)
+        close()
+    }
+    drawPath(body, tint, style = stroke)
+    val tail = Path().apply {
+        moveTo(7.5f * u, 12f * u)
+        lineTo(4f * u, 8.2f * u)
+        lineTo(5.2f * u, 12f * u)
+        lineTo(4f * u, 15.8f * u)
+        close()
+    }
+    drawPath(tail, tint, style = stroke)
+    drawCircle(tint, radius = 1.2f * u, center = Offset(15.6f * u, 11.1f * u))
+    drawLine(tint, Offset(12.2f * u, 9.8f * u), Offset(11.3f * u, 14.2f * u), strokeWidth = fine.width)
+}
+
+private fun DrawScope.drawOldBoot(u: Float, tint: Color, stroke: Stroke, fine: Stroke) {
+    val boot = Path().apply {
+        moveTo(8f * u, 5f * u)
+        lineTo(13.5f * u, 5f * u)
+        lineTo(13.5f * u, 13f * u)
+        lineTo(18.5f * u, 14.5f * u)
+        cubicTo(20f * u, 15f * u, 20f * u, 18.5f * u, 18f * u, 18.8f * u)
+        lineTo(7f * u, 18.8f * u)
+        lineTo(7f * u, 14.5f * u)
+        lineTo(8f * u, 13f * u)
+        close()
+    }
+    drawPath(boot, tint, style = stroke)
+    drawLine(tint, Offset(7f * u, 17f * u), Offset(19f * u, 17f * u), strokeWidth = fine.width)
+    drawLine(tint, Offset(9.5f * u, 8.2f * u), Offset(12f * u, 8.2f * u), strokeWidth = fine.width)
+    drawLine(tint, Offset(9.5f * u, 10.6f * u), Offset(12f * u, 10.6f * u), strokeWidth = fine.width)
+}
+
+private fun DrawScope.drawEventCard(u: Float, tint: Color, stroke: Stroke, fine: Stroke) {
+    val card = Path().apply {
+        moveTo(6.5f * u, 4f * u)
+        lineTo(17.5f * u, 4f * u)
+        lineTo(17.5f * u, 20f * u)
+        lineTo(6.5f * u, 20f * u)
+        close()
+    }
+    drawPath(card, tint, style = stroke)
+    val star = Path().apply {
+        moveTo(12f * u, 7.2f * u)
+        lineTo(13.4f * u, 10.6f * u)
+        lineTo(16.2f * u, 12f * u)
+        lineTo(13.4f * u, 13.4f * u)
+        lineTo(12f * u, 16.8f * u)
+        lineTo(10.6f * u, 13.4f * u)
+        lineTo(7.8f * u, 12f * u)
+        lineTo(10.6f * u, 10.6f * u)
+        close()
+    }
+    drawPath(star, tint, style = fine)
+}
+
+private fun DrawScope.drawEarthquake(u: Float, tint: Color, stroke: Stroke, fine: Stroke) {
+    val fissure = Path().apply {
+        moveTo(4f * u, 16.5f * u)
+        lineTo(9.5f * u, 16.5f * u)
+        lineTo(11f * u, 19.5f * u)
+        lineTo(13f * u, 13.5f * u)
+        lineTo(15f * u, 16.5f * u)
+        lineTo(20f * u, 16.5f * u)
+    }
+    drawPath(fissure, tint, style = stroke)
+    val bolt = Path().apply {
+        moveTo(13.5f * u, 4.5f * u)
+        lineTo(9.5f * u, 10.5f * u)
+        lineTo(12.5f * u, 10.5f * u)
+        lineTo(10.5f * u, 14.5f * u)
+    }
+    drawPath(bolt, tint, style = fine)
+}
+
+private fun DrawScope.drawWrench(u: Float, tint: Color, stroke: Stroke, fine: Stroke) {
+    drawLine(tint, Offset(6.5f * u, 17.5f * u), Offset(14.5f * u, 9.5f * u), strokeWidth = stroke.width)
+    val head = Path().apply {
+        moveTo(13.5f * u, 7.2f * u)
+        cubicTo(15.5f * u, 4.8f * u, 19.2f * u, 5.5f * u, 19.2f * u, 8.5f * u)
+        lineTo(16.8f * u, 8.5f * u)
+        lineTo(16.8f * u, 10.5f * u)
+        lineTo(19f * u, 10.5f * u)
+        cubicTo(18.5f * u, 12.8f * u, 15.2f * u, 13.2f * u, 13.5f * u, 11.2f * u)
+    }
+    drawPath(head, tint, style = stroke)
+    drawCircle(tint, radius = 1.4f * u, center = Offset(6.5f * u, 17.5f * u), style = fine)
+}
+
 

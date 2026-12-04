@@ -502,7 +502,7 @@ object AiStrategyEngine {
         val metroVertices = metropolises.values.associateBy { it.vertexId }
 
         val scoredHexes = board.hexes
-            .filter { it.isVisibleLand && it.id != robberHex }
+            .filter { it.isVisibleLand && it.terrain.isRobberAllowed && it.id != robberHex }
             .map { h ->
                 val pips = (PIPS[h.number] ?: 0).toFloat()
                 val goldBoost = if (h.terrain == TerrainType.GOLD) 1.6f else 1.0f
@@ -742,8 +742,8 @@ object AiStrategyEngine {
         merchant: MerchantPiece? = null
     ): Boolean {
         val ai = players[aiId]
-        val blockedHex = board.hexes[robberHex]
-        val blockedMine = blockedHex.vertices.any { vid -> buildings[vid]?.owner == aiId }
+        val blockedHex = board.hexes.getOrNull(robberHex)
+        val blockedMine = blockedHex?.vertices?.any { vid -> buildings[vid]?.owner == aiId } == true
         val maxOtherKnights = players.filter { it.id != aiId }.maxOfOrNull { it.knights } ?: 0
         val wouldClaimArmy = (ai.knights + 1) >= 3 &&
             largestArmyOwner != aiId &&

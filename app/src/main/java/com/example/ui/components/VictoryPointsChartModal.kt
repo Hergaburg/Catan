@@ -74,6 +74,7 @@ private val ColorLongestRoad = Color(0xFFE0A43B) // Burnished Gold
 private val ColorLargestArmy = Color(0xFFD14942) // Imperial Vermilion
 private val ColorMetropolis = Color(0xFF38BDF8)  // Metropolis Cyan
 private val ColorExpansionBonus = Color(0xFF34D399) // Emerald Discovery / Defender / Merchant
+private val ColorHarbormaster = Color(0xFF14B8A6) // Sea-Glass Teal
 private val ColorSecretVp = Color(0xFFA668A3)    // Tyrian Purple
 
 private data class PlayerVpBreakdown(
@@ -87,6 +88,9 @@ private data class PlayerVpBreakdown(
     val cityVp: Int,
     val longestRoadVp: Int,
     val largestArmyVp: Int,
+    val harbormasterVp: Int,
+    val harborPoints: Int,
+    val hasOldBoot: Boolean,
     val metropolisVp: Int,
     val expansionBonusVp: Int,
     val secretVp: Int,
@@ -97,7 +101,7 @@ private data class PlayerVpBreakdown(
     val merchantVp: Int
 ) {
     val totalVp: Int
-        get() = settlementVp + cityVp + longestRoadVp + largestArmyVp + metropolisVp + expansionBonusVp + secretVp
+        get() = settlementVp + cityVp + longestRoadVp + largestArmyVp + harbormasterVp + metropolisVp + expansionBonusVp + secretVp
 }
 
 private data class VpBarSegment(
@@ -118,6 +122,8 @@ fun VictoryPointsModalContent(
         state.buildings,
         state.longestRoadOwner,
         state.largestArmyOwner,
+        state.harbormasterOwner,
+        state.oldBootHolderId,
         state.metropolises,
         state.merchant,
         state.localSeatId,
@@ -133,6 +139,10 @@ fun VictoryPointsModalContent(
             }
             val lrVp = if (state.longestRoadOwner == p.id) 2 else 0
             val laVp = if (state.largestArmyOwner == p.id) 2 else 0
+            val hmVp = if (state.harbormasterOwner == p.id) 2 else 0
+            val harborPts = if (state.tradersConfig.enableHarbormaster) {
+                com.example.domain.TradersRulesEngine.calcHarborPoints(p.id, state.board, state.buildings)
+            } else 0
             val metroVp = state.metropolises.values.count { it.ownerId == p.id } * 2
             val merchantVp = if (state.merchant?.ownerId == p.id) 1 else 0
             val progVp = p.allVpProgressCards.size
@@ -154,6 +164,9 @@ fun VictoryPointsModalContent(
                 cityVp = cities * 2,
                 longestRoadVp = lrVp,
                 largestArmyVp = laVp,
+                harbormasterVp = hmVp,
+                harborPoints = harborPts,
+                hasOldBoot = state.oldBootHolderId == p.id,
                 metropolisVp = metroVp,
                 expansionBonusVp = expBonus,
                 secretVp = vpCards,
@@ -188,6 +201,7 @@ fun VictoryPointsModalContent(
         selectedPlayerId = selectedPlayerId,
         hasSeafarers = expansion.hasSeafarers,
         hasCitiesAndKnights = expansion.hasCitiesAndKnights,
+        hasHarbormaster = state.tradersConfig.enableHarbormaster,
         onSelectPlayer = { selectedPlayerId = it }
     )
 
@@ -199,7 +213,8 @@ fun VictoryPointsModalContent(
             players = state.players,
             vpTarget = state.vpTarget,
             hasSeafarers = expansion.hasSeafarers,
-            hasCitiesAndKnights = expansion.hasCitiesAndKnights
+            hasCitiesAndKnights = expansion.hasCitiesAndKnights,
+            hasHarbormaster = state.tradersConfig.enableHarbormaster
         )
     }
 
@@ -247,6 +262,43 @@ fun VictoryPointsModalContent(
             )
         }
     }
+
+    if (state.tradersConfig.enableHarbormaster || state.oldBootHolderId != null) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (state.tradersConfig.enableHarbormaster) {
+                val hmHolder = state.harbormasterOwner?.let { id -> state.players.getOrNull(id) }
+                val hmPts = hmHolder?.let {
+                    com.example.domain.TradersRulesEngine.calcHarborPoints(it.id, state.board, state.buildings)
+                } ?: 0
+                AwardStatusSummaryCard(
+                    glyph = AncientGlyph.HARBOR_PORT,
+                    title = "Harbormaster",
+                    accentColor = ColorHarbormaster,
+                    holderName = hmHolder?.name,
+                    holderId = hmHolder?.id,
+                    players = state.players,
+                    detailText = if (hmHolder != null) "$hmPts harbor pts • +2 VP" else "Unclaimed (3+)",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (state.oldBootHolderId != null) {
+                val bootHolder = state.players.getOrNull(state.oldBootHolderId)
+                AwardStatusSummaryCard(
+                    glyph = AncientGlyph.OLD_BOOT,
+                    title = "Old Boot",
+                    accentColor = Color(0xFFFB7185),
+                    holderName = bootHolder?.name,
+                    holderId = bootHolder?.id,
+                    players = state.players,
+                    detailText = "Needs ${state.vpTarget + 1} VP to win (+1 goal)",
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -258,6 +310,7 @@ private fun RechartsVictoryPointsBarChart(
     selectedPlayerId: Int,
     hasSeafarers: Boolean,
     hasCitiesAndKnights: Boolean,
+    hasHarbormaster: Boolean,
     onSelectPlayer: (Int) -> Unit
 ) {
     var playAnim by remember { mutableStateOf(false) }
@@ -409,6 +462,7 @@ private fun RechartsVictoryPointsBarChart(
                         if (item.cityVp > 0) add(VpBarSegment("Cities", item.cityVp, ColorCities))
                         if (item.longestRoadVp > 0) add(VpBarSegment("Longest Road", item.longestRoadVp, ColorLongestRoad))
                         if (item.largestArmyVp > 0) add(VpBarSegment("Largest Army", item.largestArmyVp, ColorLargestArmy))
+                        if (item.harbormasterVp > 0) add(VpBarSegment("Harbormaster", item.harbormasterVp, ColorHarbormaster))
                         if (item.metropolisVp > 0) add(VpBarSegment("Metropolis", item.metropolisVp, ColorMetropolis))
                         if (item.expansionBonusVp > 0) add(VpBarSegment("Expansion VP", item.expansionBonusVp, ColorExpansionBonus))
                         if (item.secretVp > 0) add(VpBarSegment("VP Cards", item.secretVp, ColorSecretVp))
@@ -512,6 +566,9 @@ private fun RechartsVictoryPointsBarChart(
             if (hasSeafarers && !hasCitiesAndKnights) {
                 LegendChip(color = ColorExpansionBonus, label = "Island Discovery (+2)")
             }
+            if (hasHarbormaster) {
+                LegendChip(color = ColorHarbormaster, label = "Harbormaster (+2)")
+            }
         }
     }
 }
@@ -543,8 +600,10 @@ private fun VpTooltipInspectorCard(
     players: List<PlayerState>,
     vpTarget: Int,
     hasSeafarers: Boolean,
-    hasCitiesAndKnights: Boolean
+    hasCitiesAndKnights: Boolean,
+    hasHarbormaster: Boolean
 ) {
+    val effectiveGoal = if (breakdown.hasOldBoot) vpTarget + 1 else vpTarget
     val pal = players.paletteFor(breakdown.playerId)
     Column(
         modifier = Modifier
@@ -619,7 +678,11 @@ private fun VpTooltipInspectorCard(
                     .padding(horizontal = 8.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = "${breakdown.totalVp} / $vpTarget VP",
+                    text = if (breakdown.hasOldBoot) {
+                        "${breakdown.totalVp} / $effectiveGoal VP (Boot +1)"
+                    } else {
+                        "${breakdown.totalVp} / $effectiveGoal VP"
+                    },
                     color = Amber200,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Black
@@ -684,6 +747,14 @@ private fun VpTooltipInspectorCard(
                     label = "Foreign Island Discovery (+2 each)",
                     value = "+${breakdown.foreignIslandVp} VP",
                     dimmed = breakdown.foreignIslandVp == 0
+                )
+            }
+            if (hasHarbormaster) {
+                TooltipRow(
+                    dotColor = ColorHarbormaster,
+                    label = "Harbormaster (${breakdown.harborPoints} harbor pts)",
+                    value = if (breakdown.harbormasterVp > 0) "+2 VP" else "0 VP",
+                    dimmed = breakdown.harbormasterVp == 0
                 )
             }
         }

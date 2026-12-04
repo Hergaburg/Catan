@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -45,6 +46,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionRulesEngine
+import com.example.domain.TradersRulesEngine
 import com.example.model.ActiveModal
 import com.example.model.AncientGlyph
 import com.example.model.BUILD_COST_CITY
@@ -83,6 +85,10 @@ import com.example.ui.theme.ObsidianMatteRaised
 import com.example.ui.theme.ObsidianMatteSelected
 import com.example.ui.theme.Rose400
 import com.example.ui.theme.Rose950
+import com.example.ui.theme.SeaTeal200
+import com.example.ui.theme.SeaTeal400
+import com.example.ui.theme.SeaTeal800
+import com.example.ui.theme.SeaTeal900
 import com.example.ui.theme.Slate200
 import com.example.ui.theme.Slate300
 import com.example.ui.theme.Slate400
@@ -100,30 +106,30 @@ import com.example.viewmodel.GameViewModel
  */
 @Composable
 internal fun LandscapeGameLayout(
-    availableWidth: Dp,
+    layoutProfile: MatchLayoutProfile,
     state: AppUiState,
     viewModel: GameViewModel,
     zoomScale: Float,
     panOffset: Offset,
+    fillViewportScale: Float,
     boardTransform: BoardViewportTransform,
     onTransformGesture: (Float, Offset) -> Unit,
     onZoomChange: (Float, Offset) -> Unit,
+    onToggleFitFill: () -> Unit,
     onViewportChanged: (BoardViewportTransform) -> Unit,
     onPlayerChipPositioned: (Int, Offset) -> Unit,
     onResourceCardPositioned: (ResourceType, Offset) -> Unit,
     onCommodityCardPositioned: (CommodityType, Offset) -> Unit
 ) {
-    val leftRailWidth = (availableWidth * 0.235f).coerceIn(174.dp, 226.dp)
-    val rightRailWidth = (availableWidth * 0.285f).coerceIn(216.dp, 272.dp)
-
     Row(modifier = Modifier.fillMaxSize()) {
-        // 1. LEFT RAIL: Turn Indicator, Utilities, Player Score Stack, Barbarians & Ticker
+        // 1. LEFT RAIL: Adaptive Telemetry, Utilities, Player Score Stack, Barbarians & Ticker
         LandscapeLeftTelemetryRail(
+            layoutProfile = layoutProfile,
             state = state,
             viewModel = viewModel,
             onPlayerChipPositioned = onPlayerChipPositioned,
             modifier = Modifier
-                .width(leftRailWidth)
+                .width(layoutProfile.landscapeLeftRailWidth)
                 .fillMaxHeight()
         )
 
@@ -135,7 +141,7 @@ internal fun LandscapeGameLayout(
                 .background(BronzeHairlineDim)
         )
 
-        // 2. CENTER FULL-HEIGHT HEX BOARD STAGE
+        // 2. CENTER FULL-HEIGHT HEX BOARD STAGE (widened dynamically in lighter & wide-board modes)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -149,9 +155,11 @@ internal fun LandscapeGameLayout(
                 viewModel = viewModel,
                 zoomScale = zoomScale,
                 panOffset = panOffset,
+                fillViewportScale = fillViewportScale,
                 boardTransform = boardTransform,
                 onTransformGesture = onTransformGesture,
                 onZoomChange = onZoomChange,
+                onToggleFitFill = onToggleFitFill,
                 onViewportChanged = onViewportChanged,
                 isLandscape = true,
                 modifier = Modifier
@@ -168,14 +176,15 @@ internal fun LandscapeGameLayout(
                 .background(BronzeHairline)
         )
 
-        // 3. RIGHT RAIL: Hand Summary, Compact Resources/Commodities, Build/Action Grid & Pinned Primary CTA
+        // 3. RIGHT RAIL: Adaptive Hand Summary, Scaled Cards, Build/Action Grid & Pinned Primary CTA
         LandscapeRightCommandRail(
+            layoutProfile = layoutProfile,
             state = state,
             viewModel = viewModel,
             onResourceCardPositioned = onResourceCardPositioned,
             onCommodityCardPositioned = onCommodityCardPositioned,
             modifier = Modifier
-                .width(rightRailWidth)
+                .width(layoutProfile.landscapeRightRailWidth)
                 .fillMaxHeight()
         )
     }
@@ -184,6 +193,7 @@ internal fun LandscapeGameLayout(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LandscapeLeftTelemetryRail(
+    layoutProfile: MatchLayoutProfile,
     state: AppUiState,
     viewModel: GameViewModel,
     onPlayerChipPositioned: (Int, Offset) -> Unit,
@@ -205,32 +215,41 @@ private fun LandscapeLeftTelemetryRail(
             state.players
         }
     }
+    val hasCK = state.board.expansionMode.hasCitiesAndKnights
+    val slabMinHeight = when {
+        layoutProfile.landscapeRailDistributeVertically && !hasCK && orderedPlayers.size <= 3 -> 64.dp
+        layoutProfile.landscapeRailDistributeVertically && !hasCK && orderedPlayers.size == 4 -> 54.dp
+        layoutProfile.densityTier == MatchDensityTier.SPACIOUS -> 50.dp
+        else -> 0.dp
+    }
 
     Column(
         modifier = modifier
             .background(ObsidianMatteDeep)
             .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Vertical))
-            .padding(horizontal = 6.dp, vertical = 5.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+            .padding(horizontal = layoutProfile.hudOuterPadH, vertical = layoutProfile.hudOuterPadV),
+        verticalArrangement = Arrangement.spacedBy(layoutProfile.hudRowGap)
     ) {
         // Turn Indicator + Menu Shortcut Row
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = layoutProfile.hudButtonMinHeight)
                     .clip(AncientShapes.Small)
                     .background(ObsidianMatteSelected)
                     .border(1.dp, BronzeHairline, AncientShapes.Small)
-                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                    .padding(horizontal = 7.dp, vertical = layoutProfile.turnBadgePadV),
+                contentAlignment = Alignment.CenterStart
             ) {
                 Text(
                     text = turnBadgeText,
                     color = Amber200,
-                    fontSize = 10.sp,
+                    fontSize = layoutProfile.turnBadgeFontSize,
                     fontWeight = FontWeight.ExtraBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -240,26 +259,38 @@ private fun LandscapeLeftTelemetryRail(
                 glyph = AncientGlyph.MENU,
                 glyphTint = BronzeGoldTrim,
                 contentDescription = "Open menu",
+                minHeight = layoutProfile.hudButtonMinHeight,
+                horizontalPad = layoutProfile.hudButtonPadH,
+                glyphSize = layoutProfile.hudButtonGlyphSize,
+                fontSize = layoutProfile.hudButtonFontSize,
                 onClick = { viewModel.openModal(ActiveModal.Menu) },
                 tag = "btn_menu"
             )
         }
 
-        // Compact Utility Actions Flow
+        // Adaptive Utility Actions Flow
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             HudSlabButton(
                 glyph = if (state.soundEnabled) AncientGlyph.SOUND_ON else AncientGlyph.SOUND_OFF,
                 glyphTint = if (state.soundEnabled) BronzeGoldTrim else Slate400,
                 contentDescription = if (state.soundEnabled) "Mute sound" else "Enable sound",
+                minHeight = layoutProfile.hudButtonMinHeight,
+                horizontalPad = layoutProfile.hudButtonPadH,
+                glyphSize = layoutProfile.hudButtonGlyphSize,
+                fontSize = layoutProfile.hudButtonFontSize,
                 onClick = { viewModel.toggleSound() },
                 tag = "btn_sound"
             )
             HudSlabButton(
                 text = state.aiSpeed.label,
+                minHeight = layoutProfile.hudButtonMinHeight,
+                horizontalPad = layoutProfile.hudButtonPadH,
+                glyphSize = layoutProfile.hudButtonGlyphSize,
+                fontSize = layoutProfile.hudButtonFontSize,
                 onClick = { viewModel.toggleAiSpeed() },
                 tag = "btn_speed"
             )
@@ -268,6 +299,10 @@ private fun LandscapeLeftTelemetryRail(
                 glyphTint = BronzeGoldTrim,
                 text = "VP",
                 textColor = Amber200,
+                minHeight = layoutProfile.hudButtonMinHeight,
+                horizontalPad = layoutProfile.hudButtonPadH,
+                glyphSize = layoutProfile.hudButtonGlyphSize,
+                fontSize = layoutProfile.hudButtonFontSize,
                 onClick = { viewModel.openModal(ActiveModal.VictoryPoints) },
                 tag = "btn_vp_summary"
             )
@@ -275,6 +310,10 @@ private fun LandscapeLeftTelemetryRail(
                 glyph = AncientGlyph.SCROLL,
                 glyphTint = Slate300,
                 text = "Log",
+                minHeight = layoutProfile.hudButtonMinHeight,
+                horizontalPad = layoutProfile.hudButtonPadH,
+                glyphSize = layoutProfile.hudButtonGlyphSize,
+                fontSize = layoutProfile.hudButtonFontSize,
                 onClick = { viewModel.openModal(ActiveModal.Log) },
                 tag = "btn_log"
             )
@@ -282,33 +321,40 @@ private fun LandscapeLeftTelemetryRail(
                 HudSlabButton(
                     text = "Offers: Off",
                     textColor = Rose400,
+                    minHeight = layoutProfile.hudButtonMinHeight,
+                    horizontalPad = layoutProfile.hudButtonPadH,
+                    glyphSize = layoutProfile.hudButtonGlyphSize,
+                    fontSize = layoutProfile.hudButtonFontSize,
                     onClick = { viewModel.toggleAiTradeOffersMuted() },
                     tag = "btn_unmute_ai_trades"
                 )
             }
         }
 
-        // Scrollable Vertical Stack of Player Score Slabs
+        // Scrollable Vertical Stack of Player Score Slabs (scales comfortably to eliminate dead void)
         Column(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(layoutProfile.hudRowGap)
         ) {
             orderedPlayers.forEach { player ->
                 PlayerScoreSlab(
                     player = player,
                     state = state,
+                    layoutProfile = layoutProfile,
                     onClick = { viewModel.openModal(ActiveModal.VictoryPoints) },
                     onPositionedCenter = { center -> onPlayerChipPositioned(player.id, center) },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (slabMinHeight > 0.dp) Modifier.heightIn(min = slabMinHeight) else Modifier)
                 )
             }
         }
 
         // Anchored Bottom: C&K Barbarian Track + Tappable Event Ticker
-        if (state.board.expansionMode.hasCitiesAndKnights) {
+        if (hasCK) {
             BarbarianRaidStrip(
                 state = state,
                 compact = true,
@@ -324,7 +370,7 @@ private fun LandscapeLeftTelemetryRail(
                 .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
                 .clickable { viewModel.openModal(ActiveModal.Log) }
                 .testTag("hud_event_ticker")
-                .padding(horizontal = 6.dp, vertical = 4.dp),
+                .padding(horizontal = 7.dp, vertical = layoutProfile.tickerPadV),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
@@ -332,14 +378,14 @@ private fun LandscapeLeftTelemetryRail(
                 AncientGlyphIcon(
                     glyph = glyph,
                     tint = BronzeGoldTrim,
-                    size = 11.dp
+                    size = layoutProfile.playerStatGlyphSize + 1.5.dp
                 )
             }
             Text(
                 text = state.eventTicker,
                 color = Slate300,
-                fontSize = 9.5.sp,
-                lineHeight = 12.sp,
+                fontSize = layoutProfile.tickerFontSize,
+                lineHeight = layoutProfile.tickerFontSize * 1.25f,
                 fontWeight = FontWeight.Medium,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
@@ -351,6 +397,7 @@ private fun LandscapeLeftTelemetryRail(
 
 @Composable
 private fun LandscapeRightCommandRail(
+    layoutProfile: MatchLayoutProfile,
     state: AppUiState,
     viewModel: GameViewModel,
     onResourceCardPositioned: (ResourceType, Offset) -> Unit,
@@ -369,14 +416,25 @@ private fun LandscapeRightCommandRail(
     val blockingModes = setOf(
         UiMode.MOVE_ROBBER, UiMode.MOVE_ROBBER_OR_PIRATE, UiMode.PLACE_MERCHANT,
         UiMode.INVENTOR_PICK_HEX_1, UiMode.INVENTOR_PICK_HEX_2,
-        UiMode.DIPLOMAT_REMOVE_ROAD, UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT
+        UiMode.DIPLOMAT_REMOVE_ROAD, UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT,
+        UiMode.EARTHQUAKE_DAMAGE_ROAD, UiMode.FREE_SHIP_FISH
     )
     val myTurn = state.phase == GamePhase.PLAY && state.isLocalPlayersTurn && !state.busy
-    val canAct = myTurn && state.hasRolled && state.uiMode !in blockingModes && state.freeRoadsLeft == 0
+    val canAct = myTurn && state.hasRolled && state.uiMode !in blockingModes &&
+        state.freeRoadsLeft == 0 && state.freeShipsFishLeft == 0
 
-    val canRoad = canAct && p.roadsLeft > 0 &&
+    val hasDamagedRoad = TradersRulesEngine.hasDamagedRoad(localPid, state.roads, state.damagedRoads)
+    val canRepairRoad = canAct && hasDamagedRoad && CatanRulesEngine.canAfford(p, BUILD_COST_ROAD)
+    val canRoad = canAct && !hasDamagedRoad && p.roadsLeft > 0 &&
         CatanRulesEngine.canAfford(p, BUILD_COST_ROAD) &&
-        CatanRulesEngine.getValidRoadEdges(localPid, null, state.board, state.buildings, state.roads, state.ships, state.knights).isNotEmpty()
+        CatanRulesEngine.getValidRoadEdges(
+            localPid, null, state.board, state.buildings, state.roads, state.ships, state.knights, state.damagedRoads
+        ).isNotEmpty()
+    val hasFishermen = state.tradersConfig.enableFishermen
+    val hasEventCards = state.tradersConfig.enableEventCards
+    val canOpenFishMarket = hasFishermen && state.phase == GamePhase.PLAY &&
+        state.uiMode !in blockingModes && !state.busy &&
+        state.freeRoadsLeft == 0 && state.freeShipsFishLeft == 0
 
     val canSettle = canAct && p.settlementsLeft > 0 &&
         CatanRulesEngine.canAfford(p, BUILD_COST_SETTLEMENT) &&
@@ -427,11 +485,11 @@ private fun LandscapeRightCommandRail(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Vertical))
-                .padding(horizontal = 6.dp, vertical = 5.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+                .padding(horizontal = layoutProfile.dockOuterPadH, vertical = layoutProfile.dockOuterPadV),
+            verticalArrangement = Arrangement.spacedBy(layoutProfile.dockSectionGap)
         ) {
-            // 1. Compact Hand Summary & Details Header
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            // 1. Adaptive Hand Summary & Details Header
+            Column(verticalArrangement = Arrangement.spacedBy(3.5.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -444,7 +502,7 @@ private fun LandscapeRightCommandRail(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(8.dp)
+                                .size(if (layoutProfile.densityTier == MatchDensityTier.SPACIOUS) 9.dp else 8.dp)
                                 .clip(CircleShape)
                                 .background(localPal.color)
                                 .border(1.dp, localPal.outline, CircleShape)
@@ -452,7 +510,7 @@ private fun LandscapeRightCommandRail(
                         Text(
                             text = if (p.name.equals("You", ignoreCase = true)) "HAND" else p.name.uppercase(),
                             color = Amber300,
-                            fontSize = 9.5.sp,
+                            fontSize = layoutProfile.handHeaderFontSize,
                             fontWeight = FontWeight.Black,
                             letterSpacing = 0.7.sp,
                             maxLines = 1,
@@ -467,12 +525,12 @@ private fun LandscapeRightCommandRail(
                                     color = if (risk) Rose400 else BronzeHairlineDim,
                                     shape = AncientShapes.Small
                                 )
-                                .padding(horizontal = 5.dp, vertical = 1.5.dp)
+                                .padding(horizontal = 5.dp, vertical = 2.dp)
                         ) {
                             Text(
                                 text = if (risk) "$total/$handLimit!" else "$total/$handLimit",
                                 color = if (risk) Color(0xFFFECDD3) else Slate200,
-                                fontSize = 9.sp,
+                                fontSize = layoutProfile.handChipFontSize,
                                 fontWeight = FontWeight.Black,
                                 maxLines = 1
                             )
@@ -481,17 +539,19 @@ private fun LandscapeRightCommandRail(
 
                     Box(
                         modifier = Modifier
+                            .heightIn(min = if (layoutProfile.densityTier == MatchDensityTier.SPACIOUS) 30.dp else 26.dp)
                             .clip(AncientShapes.Small)
                             .background(ObsidianMatteRaised)
                             .border(1.dp, BronzeHairline, AncientShapes.Small)
                             .clickable { viewModel.openModal(ActiveModal.Details) }
                             .testTag("btn_inventory_details")
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .padding(horizontal = 7.dp, vertical = 3.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = "Details",
                             color = Amber200,
-                            fontSize = 9.5.sp,
+                            fontSize = layoutProfile.handHeaderFontSize,
                             fontWeight = FontWeight.ExtraBold
                         )
                     }
@@ -504,38 +564,42 @@ private fun LandscapeRightCommandRail(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        AncientGlyphIcon(AncientGlyph.ROAD, tint = Slate400, size = 10.dp)
-                        Text("${p.roadsLeft}", color = Slate400, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        AncientGlyphIcon(AncientGlyph.ROAD, tint = Slate400, size = layoutProfile.handCounterGlyphSize)
+                        Text("${p.roadsLeft}", color = Slate400, fontSize = layoutProfile.handChipFontSize, fontWeight = FontWeight.Bold)
                     }
                     if (isSeafarers) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            AncientGlyphIcon(AncientGlyph.SHIP, tint = Color(0xFF38BDF8), size = 10.dp)
-                            Text("${p.shipsLeft}", color = Slate300, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                            AncientGlyphIcon(AncientGlyph.SHIP, tint = Color(0xFF38BDF8), size = layoutProfile.handCounterGlyphSize)
+                            Text("${p.shipsLeft}", color = Slate300, fontSize = layoutProfile.handChipFontSize, fontWeight = FontWeight.Bold)
                         }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        AncientGlyphIcon(AncientGlyph.SETTLEMENT, tint = Slate400, size = 10.dp)
-                        Text("${p.settlementsLeft}", color = Slate400, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        AncientGlyphIcon(AncientGlyph.SETTLEMENT, tint = Slate400, size = layoutProfile.handCounterGlyphSize)
+                        Text("${p.settlementsLeft}", color = Slate400, fontSize = layoutProfile.handChipFontSize, fontWeight = FontWeight.Bold)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        AncientGlyphIcon(AncientGlyph.CITY, tint = Slate400, size = 10.dp)
-                        Text("${p.citiesLeft}", color = Slate400, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        AncientGlyphIcon(AncientGlyph.CITY, tint = Slate400, size = layoutProfile.handCounterGlyphSize)
+                        Text("${p.citiesLeft}", color = Slate400, fontSize = layoutProfile.handChipFontSize, fontWeight = FontWeight.Bold)
                     }
                 }
             }
 
-            // 2. Scrollable Middle Section: Resource Hand + Commodities + Action Grid
+            // 2. Scrollable Middle Section: Scaled Resource Hand + Commodities + Action Grid
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(5.dp)
+                verticalArrangement = if (layoutProfile.landscapeRailDistributeVertically) {
+                    Arrangement.spacedBy(layoutProfile.dockSectionGap, Alignment.CenterVertically)
+                } else {
+                    Arrangement.spacedBy(layoutProfile.dockSectionGap)
+                }
             ) {
-                // 5 Compact Resource Cards in a Single Row
+                // 5 Adaptive Resource Cards in a Single Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    horizontalArrangement = Arrangement.spacedBy(layoutProfile.resourceCardGap)
                 ) {
                     ResourceType.entries.forEach { res ->
                         val count = p.res[res] ?: 0
@@ -551,6 +615,13 @@ private fun LandscapeRightCommandRail(
                             harvestGlowCount = state.harvestGlowResources[res] ?: 0,
                             paceMultiplier = state.aiSpeed.multiplier,
                             compact = true,
+                            minHeight = layoutProfile.resourceCardMinHeight,
+                            emblemSize = layoutProfile.resourceEmblemSize,
+                            labelFontSize = layoutProfile.resourceLabelFontSize,
+                            countFontSize = layoutProfile.resourceCountFontSize,
+                            badgeFontSize = layoutProfile.resourceBadgeFontSize,
+                            verticalPad = layoutProfile.resourceCardPadV,
+                            useShortLabel = layoutProfile.resourceCardShortLabel,
                             onClick = {
                                 if (canAct && count >= 1) {
                                     viewModel.openModal(ActiveModal.Trade(preselectedGive = res))
@@ -566,7 +637,7 @@ private fun LandscapeRightCommandRail(
                     }
                 }
 
-                // Cities & Knights Compact Commodities & Track Strip
+                // Cities & Knights Adaptive Commodities & Track Strip
                 if (isCK) {
                     CityImprovementTrackDockStrip(
                         state = state,
@@ -576,6 +647,9 @@ private fun LandscapeRightCommandRail(
                         harvestGlowCommodities = state.harvestGlowCommodities,
                         paceMultiplier = state.aiSpeed.multiplier,
                         compact = true,
+                        cardMinHeight = layoutProfile.commodityCardMinHeight,
+                        emblemSize = layoutProfile.commodityEmblemSize,
+                        countFontSize = layoutProfile.commodityCountFontSize,
                         onOpenTrack = { track ->
                             viewModel.openModal(ActiveModal.CityImprovements(initialTrack = track))
                         },
@@ -586,19 +660,40 @@ private fun LandscapeRightCommandRail(
                 // Core Build Row (Road, Settle, City)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(layoutProfile.actionButtonGap)
                 ) {
-                    DockActionButton(
-                        glyph = AncientGlyph.ROAD,
-                        label = "Road",
-                        enabled = canRoad,
-                        highlighted = state.uiMode == UiMode.BUILD_ROAD,
-                        onClick = { viewModel.toggleBuildMode(UiMode.BUILD_ROAD) },
-                        tag = "act_road_button",
-                        height = 36.dp,
-                        compact = true,
-                        modifier = Modifier.weight(1f)
-                    )
+                    if (hasDamagedRoad) {
+                        DockActionButton(
+                            glyph = AncientGlyph.WRENCH,
+                            label = "Repair",
+                            enabled = canRepairRoad,
+                            highlighted = state.uiMode == UiMode.REPAIR_DAMAGED_ROAD || canRepairRoad,
+                            bgColor = Rose950,
+                            borderColor = Rose400,
+                            glyphTint = Rose400,
+                            onClick = { viewModel.toggleBuildMode(UiMode.REPAIR_DAMAGED_ROAD) },
+                            tag = "act_repair_road_button",
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
+                            compact = layoutProfile.actionButtonCompact,
+                            modifier = Modifier.weight(1f)
+                        )
+                    } else {
+                        DockActionButton(
+                            glyph = AncientGlyph.ROAD,
+                            label = "Road",
+                            enabled = canRoad,
+                            highlighted = state.uiMode == UiMode.BUILD_ROAD,
+                            onClick = { viewModel.toggleBuildMode(UiMode.BUILD_ROAD) },
+                            tag = "act_road_button",
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
+                            compact = layoutProfile.actionButtonCompact,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                     DockActionButton(
                         glyph = AncientGlyph.SETTLEMENT,
                         label = "Settle",
@@ -606,8 +701,10 @@ private fun LandscapeRightCommandRail(
                         highlighted = state.uiMode == UiMode.BUILD_SETTLEMENT,
                         onClick = { viewModel.toggleBuildMode(UiMode.BUILD_SETTLEMENT) },
                         tag = "act_settle_button",
-                        height = 36.dp,
-                        compact = true,
+                        height = layoutProfile.actionButtonHeight,
+                        glyphSize = layoutProfile.actionButtonGlyphSize,
+                        fontSize = layoutProfile.actionButtonFontSize,
+                        compact = layoutProfile.actionButtonCompact,
                         modifier = Modifier.weight(1f)
                     )
                     DockActionButton(
@@ -617,8 +714,10 @@ private fun LandscapeRightCommandRail(
                         highlighted = state.uiMode == UiMode.BUILD_CITY,
                         onClick = { viewModel.toggleBuildMode(UiMode.BUILD_CITY) },
                         tag = "act_city_button",
-                        height = 36.dp,
-                        compact = true,
+                        height = layoutProfile.actionButtonHeight,
+                        glyphSize = layoutProfile.actionButtonGlyphSize,
+                        fontSize = layoutProfile.actionButtonFontSize,
+                        compact = layoutProfile.actionButtonCompact,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -626,7 +725,7 @@ private fun LandscapeRightCommandRail(
                 // Trade + Cards/Dev Row (2 Wide Columns for Badge Readability)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(layoutProfile.actionButtonGap)
                 ) {
                     DockActionButton(
                         glyph = AncientGlyph.BALANCE_SCALES,
@@ -638,8 +737,10 @@ private fun LandscapeRightCommandRail(
                         glyphTint = BronzeGoldTrim,
                         onClick = { viewModel.openModal(ActiveModal.Trade()) },
                         tag = "act_trade_button",
-                        height = 36.dp,
-                        compact = true,
+                        height = layoutProfile.actionButtonHeight,
+                        glyphSize = layoutProfile.actionButtonGlyphSize,
+                        fontSize = layoutProfile.actionButtonFontSize,
+                        compact = layoutProfile.actionButtonCompact,
                         modifier = Modifier.weight(1f)
                     )
 
@@ -661,8 +762,10 @@ private fun LandscapeRightCommandRail(
                             contentDescriptionOverride = stringResource(R.string.progress_cards_dock_cd, ordinaryCount),
                             onClick = { viewModel.openModal(ActiveModal.ProgressCards) },
                             tag = "act_progress_cards_button",
-                            height = 36.dp,
-                            compact = true,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
+                            compact = layoutProfile.actionButtonCompact,
                             modifier = Modifier.weight(1.1f)
                         )
                     } else {
@@ -682,18 +785,44 @@ private fun LandscapeRightCommandRail(
                             contentDescriptionOverride = stringResource(R.string.dev_cards_dock_cd, devCount),
                             onClick = { viewModel.openModal(ActiveModal.DevCards) },
                             tag = "act_dev_button",
-                            height = 36.dp,
-                            compact = true,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
+                            compact = layoutProfile.actionButtonCompact,
                             modifier = Modifier.weight(1.1f)
                         )
                     }
+                }
+
+                // Fishermen of Catan — Fish Market & Old Boot CTA
+                if (hasFishermen) {
+                    DockActionButton(
+                        glyph = AncientGlyph.FISH,
+                        label = if (state.oldBootHolderId == localPid) "Fish • Old Boot" else "Fish Market",
+                        enabled = canOpenFishMarket,
+                        highlighted = p.fishTokens.sum() >= 2 && canAct,
+                        bgColor = SeaTeal900,
+                        borderColor = if (state.oldBootHolderId == localPid) Rose400 else SeaTeal400,
+                        glyphTint = SeaTeal200,
+                        badgeText = "${p.fishTokens.size}/7",
+                        badgeBgColor = SeaTeal800,
+                        badgeTextColor = Color.White,
+                        badgeBorderColor = SeaTeal200,
+                        onClick = { viewModel.openModal(ActiveModal.FishMarket) },
+                        tag = "act_fish_market_button",
+                        height = layoutProfile.actionButtonHeight,
+                        glyphSize = layoutProfile.actionButtonGlyphSize,
+                        fontSize = layoutProfile.actionButtonFontSize,
+                        compact = layoutProfile.actionButtonCompact,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
 
                 // Seafarers Row (Ship & Sail)
                 if (isSeafarers) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(layoutProfile.actionButtonGap)
                     ) {
                         DockActionButton(
                             glyph = AncientGlyph.SHIP,
@@ -703,8 +832,10 @@ private fun LandscapeRightCommandRail(
                             glyphTint = Color(0xFF38BDF8),
                             onClick = { viewModel.toggleBuildMode(UiMode.BUILD_SHIP) },
                             tag = "act_ship_button",
-                            height = 36.dp,
-                            compact = true,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
+                            compact = layoutProfile.actionButtonCompact,
                             modifier = Modifier.weight(1f)
                         )
                         DockActionButton(
@@ -715,8 +846,10 @@ private fun LandscapeRightCommandRail(
                             glyphTint = Color(0xFF38BDF8),
                             onClick = { viewModel.toggleBuildMode(UiMode.MOVE_SHIP_SELECT) },
                             tag = "act_sail_ship_button",
-                            height = 36.dp,
-                            compact = true,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
+                            compact = layoutProfile.actionButtonCompact,
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -735,14 +868,16 @@ private fun LandscapeRightCommandRail(
                             glyphTint = Emerald400,
                             onClick = { viewModel.playProgressCard(alchemistIdx) },
                             tag = "act_alchemist_button",
-                            height = 36.dp,
-                            compact = true,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
+                            compact = layoutProfile.actionButtonCompact,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(layoutProfile.actionButtonGap)
                     ) {
                         val knightModeActive = state.uiMode == UiMode.PLACE_KNIGHT || state.uiMode == UiMode.MOVE_KNIGHT_DEST
                         DockActionButton(
@@ -774,8 +909,10 @@ private fun LandscapeRightCommandRail(
                                 }
                             },
                             tag = "act_knight_button",
-                            height = 36.dp,
-                            compact = true,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
+                            compact = layoutProfile.actionButtonCompact,
                             modifier = Modifier.weight(1.25f)
                         )
                         DockActionButton(
@@ -786,8 +923,10 @@ private fun LandscapeRightCommandRail(
                             glyphTint = Emerald400,
                             onClick = { viewModel.toggleBuildMode(UiMode.BUILD_CITY_WALL) },
                             tag = "act_wall_button",
-                            height = 36.dp,
-                            compact = true,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
+                            compact = layoutProfile.actionButtonCompact,
                             modifier = Modifier.weight(0.85f)
                         )
                         DockActionButton(
@@ -800,8 +939,10 @@ private fun LandscapeRightCommandRail(
                             glyphTint = BronzeGoldTrim,
                             onClick = { viewModel.openModal(ActiveModal.CityImprovements()) },
                             tag = "act_cities_track_button",
-                            height = 36.dp,
-                            compact = true,
+                            height = layoutProfile.actionButtonHeight,
+                            glyphSize = layoutProfile.actionButtonGlyphSize,
+                            fontSize = layoutProfile.actionButtonFontSize,
+                            compact = layoutProfile.actionButtonCompact,
                             modifier = Modifier.weight(1.05f)
                         )
                     }
@@ -817,8 +958,8 @@ private fun LandscapeRightCommandRail(
             )
             if (!state.hasRolled && myTurn) {
                 DockActionButton(
-                    glyph = AncientGlyph.DICE,
-                    label = "Roll Dice",
+                    glyph = if (hasEventCards) AncientGlyph.EVENT_CARD else AncientGlyph.DICE,
+                    label = if (hasEventCards) "Draw Event" else "Roll Dice",
                     enabled = true,
                     highlighted = true,
                     bgColor = Amber400,
@@ -827,7 +968,9 @@ private fun LandscapeRightCommandRail(
                     glyphTint = Slate950,
                     onClick = { viewModel.rollDiceAction() },
                     tag = "act_roll_button",
-                    height = 46.dp,
+                    height = layoutProfile.primaryCtaHeight,
+                    glyphSize = layoutProfile.primaryCtaGlyphSize,
+                    fontSize = layoutProfile.primaryCtaFontSize,
                     modifier = Modifier.fillMaxWidth()
                 )
             } else {
@@ -842,7 +985,9 @@ private fun LandscapeRightCommandRail(
                     glyphTint = Slate950,
                     onClick = { viewModel.endTurnAction() },
                     tag = "act_end_button",
-                    height = 46.dp,
+                    height = layoutProfile.primaryCtaHeight,
+                    glyphSize = layoutProfile.primaryCtaGlyphSize,
+                    fontSize = layoutProfile.primaryCtaFontSize,
                     modifier = Modifier.fillMaxWidth()
                 )
             }

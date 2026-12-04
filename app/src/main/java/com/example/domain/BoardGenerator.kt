@@ -8,6 +8,7 @@ import com.example.model.CX
 import com.example.model.CY
 import com.example.model.EdgeTerrain
 import com.example.model.ExpansionMode
+import com.example.model.FishingGroundAnchor
 import com.example.model.GameBoard
 import com.example.model.HEX_R
 import com.example.model.HarborAnchor
@@ -16,6 +17,7 @@ import com.example.model.HexTile
 import com.example.model.PointF2D
 import com.example.model.SeafarersScenario
 import com.example.model.TerrainType
+import com.example.model.TradersVariantConfig
 import com.example.model.VIEW_H
 import com.example.model.VIEW_W
 import kotlin.math.abs
@@ -197,12 +199,13 @@ object BoardGenerator {
         config: BoardRandomizerConfig,
         expansionMode: ExpansionMode,
         seafarersScenario: SeafarersScenario = SeafarersScenario.NEW_SHORES,
-        random: Random = Random.Default
+        random: Random = Random.Default,
+        tradersConfig: TradersVariantConfig = TradersVariantConfig()
     ): GameBoard {
         return if (expansionMode.hasSeafarers) {
-            generateSeafarersBoard(config, expansionMode, seafarersScenario, random)
+            generateSeafarersBoard(config, expansionMode, seafarersScenario, random, tradersConfig)
         } else {
-            generateClassicBoard(config, expansionMode, random)
+            generateClassicBoard(config, expansionMode, random, tradersConfig)
         }
     }
 
@@ -237,7 +240,10 @@ object BoardGenerator {
         var number: Int? = null,
         var islandId: Int = 1,
         var isFog: Boolean = false
-    )
+    ) {
+        val isVisibleLand: Boolean
+            get() = terrain.isLand && !isFog
+    }
 
     private data class SeafarersScenarioSpec(
         val islandMap: Map<Pair<Int, Int>, Int>,
@@ -359,10 +365,18 @@ object BoardGenerator {
         )
     }
 
+    private data class CoastalEdgeInfo(
+        val edge: MutableEdge,
+        val mx: Float,
+        val my: Float,
+        val ang: Float
+    )
+
     private fun generateClassicBoard(
         config: BoardRandomizerConfig,
         expansionMode: ExpansionMode,
-        random: Random
+        random: Random,
+        tradersConfig: TradersVariantConfig = TradersVariantConfig()
     ): GameBoard {
         val hexes = SPIRAL_COORDS.mapIndexed { id, (q, r) ->
             val cx = CX + HEX_R * sqrt(3f) * (q + r / 2f)
@@ -371,13 +385,6 @@ object BoardGenerator {
         }
 
         val (vertices, edges) = buildGraph(hexes)
-
-        data class CoastalEdgeInfo(
-            val edge: MutableEdge,
-            val mx: Float,
-            val my: Float,
-            val ang: Float
-        )
 
         val coastalEdges = edges.filter { it.hexes.size == 1 }.map { e ->
             val a = vertices[e.v1]
@@ -390,7 +397,12 @@ object BoardGenerator {
         val harborSlots = listOf(0, 3, 7, 10, 13, 17, 20, 23, 27)
         val coastLoop = traceCoastLoop(coastalEdges.map { it.edge }, vertices)
 
-        val terrains = if (config.randomizeHexes) TERRAIN_BAG.shuffled(random) else CLASSIC_TERRAINS
+        val rawTerrains = if (config.randomizeHexes) TERRAIN_BAG.shuffled(random) else CLASSIC_TERRAINS
+        val terrains = if (tradersConfig.enableFishermen) {
+            rawTerrains.map { if (it == TerrainType.DESERT) TerrainType.LAKE else it }
+        } else {
+            rawTerrains
+        }
         hexes.forEachIndexed { idx, h ->
             h.terrain = terrains[idx]
             h.number = null
@@ -426,11 +438,22 @@ object BoardGenerator {
             )
         }
 
-        val desertHexId = hexes.firstOrNull { it.terrain == TerrainType.DESERT }?.id ?: 18
+        val fishingGrounds = if (tradersConfig.enableFishermen) {
+            placeClassicFishingGrounds(
+                coastalEdges = coastalEdges,
+                randomize = config.randomizeNumbers || config.randomizePorts,
+                random = random
+            )
+        } else {
+            emptyList()
+        }
+
+        val desertHexId = hexes.firstOrNull { it.terrain == TerrainType.DESERT || it.terrain == TerrainType.LAKE }?.id ?: 18
         val immutableVertices = vertices.map { it.toImmutable() }
         val (minX, maxX, minY, maxY) = computeTightBoardBounds(
             vertices = immutableVertices,
             harbors = harbors,
+            fishingGrounds = fishingGrounds,
             isSeafarers = false
         )
 
@@ -453,7 +476,9 @@ object BoardGenerator {
             minY = minY,
             maxY = maxY,
             islandCoastLoops = if (coastLoop.isNotEmpty()) listOf(coastLoop) else emptyList(),
-            initialPirateHexId = null
+            initialPirateHexId = null,
+            fishingGrounds = fishingGrounds,
+            tradersConfig = tradersConfig
         )
     }
 
@@ -461,7 +486,8 @@ object BoardGenerator {
         config: BoardRandomizerConfig,
         expansionMode: ExpansionMode,
         scenario: SeafarersScenario,
-        random: Random
+        random: Random,
+        tradersConfig: TradersVariantConfig = TradersVariantConfig()
     ): GameBoard {
         val spec = buildScenarioSpec(scenario, randomize = config.randomizeHexes, random = random)
 
@@ -533,7 +559,16 @@ object BoardGenerator {
         )
         hexes.forEachIndexed { idx, h -> h.number = assignedNumbers[idx] }
 
-        val desertHexId = hexes.firstOrNull { !it.isFog && it.terrain == TerrainType.DESERT }?.id
+        // If Fishermen of Catan is enabled, replace the primary Desert hex with the Lake hex
+        if (tradersConfig.enableFishermen) {
+            val desertToReplace = hexes.firstOrNull { !it.isFog && it.terrain == TerrainType.DESERT }
+            if (desertToReplace != null) {
+                desertToReplace.terrain = TerrainType.LAKE
+                desertToReplace.number = null
+            }
+        }
+
+        val desertHexId = hexes.firstOrNull { !it.isFog && (it.terrain == TerrainType.DESERT || it.terrain == TerrainType.LAKE) }?.id
             ?: hexes.firstOrNull { !it.isFog && it.terrain.isLand }?.id ?: 0
         val pirateHexId = hexes.firstOrNull { !it.isFog && (it.q to it.r) == spec.pirateCoord && it.terrain.isWater }?.id
             ?: hexes.firstOrNull { !it.isFog && it.terrain.isWater }?.id
@@ -554,11 +589,30 @@ object BoardGenerator {
             preferredEdgeIds = null
         )
 
-        // Tight dynamic viewport bounds covering all 37 hexes AND outer coastal harbors cleanly
+        val fishingGrounds = if (tradersConfig.enableFishermen) {
+            placeSeafarersFishingGrounds(
+                hexes = hexes,
+                vertices = vertices,
+                edges = builtEdges,
+                harbors = harbors,
+                pirateHexId = pirateHexId,
+                numbers = if (config.randomizeNumbers || config.randomizePorts) {
+                    TradersRulesEngine.FISHING_GROUND_NUMBERS.shuffled(random)
+                } else {
+                    TradersRulesEngine.FISHING_GROUND_NUMBERS
+                },
+                preferredEdgeIds = null
+            )
+        } else {
+            emptyList()
+        }
+
+        // Tight dynamic viewport bounds covering all 37 hexes, outer harbors & fishing grounds cleanly
         val immutableVertices = vertices.map { it.toImmutable() }
         val (minX, maxX, minY, maxY) = computeTightBoardBounds(
             vertices = immutableVertices,
             harbors = harbors,
+            fishingGrounds = fishingGrounds,
             isSeafarers = true
         )
 
@@ -578,7 +632,9 @@ object BoardGenerator {
             minY = minY,
             maxY = maxY,
             islandCoastLoops = islandLoops,
-            initialPirateHexId = pirateHexId
+            initialPirateHexId = pirateHexId,
+            fishingGrounds = fishingGrounds,
+            tradersConfig = tradersConfig
         )
     }
 
@@ -792,9 +848,121 @@ object BoardGenerator {
         }
     }
 
+    private fun placeClassicFishingGrounds(
+        coastalEdges: List<CoastalEdgeInfo>,
+        randomize: Boolean,
+        random: Random,
+        preferredEdgeIds: List<Int>? = null,
+        preferredNumbers: List<Int>? = null
+    ): List<FishingGroundAnchor> {
+        if (coastalEdges.isEmpty()) return emptyList()
+        val numbers = when {
+            !preferredNumbers.isNullOrEmpty() && preferredNumbers.size == 6 -> preferredNumbers
+            randomize -> TradersRulesEngine.FISHING_GROUND_NUMBERS.shuffled(random)
+            else -> TradersRulesEngine.FISHING_GROUND_NUMBERS
+        }
+        // 6 evenly-spaced non-harbor perimeter slots (harbors occupy 0, 3, 7, 10, 13, 17, 20, 23, 27)
+        val defaultSlots = listOf(1, 5, 11, 15, 21, 25)
+        val selectedEdges = if (!preferredEdgeIds.isNullOrEmpty() && preferredEdgeIds.size == 6) {
+            val byId = coastalEdges.associateBy { it.edge.id }
+            preferredEdgeIds.mapIndexed { idx, eid ->
+                byId[eid] ?: coastalEdges[defaultSlots[idx] % coastalEdges.size]
+            }
+        } else {
+            defaultSlots.map { slot -> coastalEdges[slot % coastalEdges.size] }
+        }
+        return selectedEdges.mapIndexed { idx, ce ->
+            val vx = ce.mx - CX
+            val vy = ce.my - CY
+            val len = hypot(vx, vy).let { if (it == 0f) 1f else it }
+            FishingGroundAnchor(
+                edgeId = ce.edge.id,
+                v1 = ce.edge.v1,
+                v2 = ce.edge.v2,
+                mx = ce.mx,
+                my = ce.my,
+                dx = ce.mx + (vx / len) * 41f,
+                dy = ce.my + (vy / len) * 41f,
+                number = numbers[idx % numbers.size]
+            )
+        }
+    }
+
+    private fun placeSeafarersFishingGrounds(
+        hexes: List<MutableHex>,
+        vertices: List<MutableVertex>,
+        edges: List<BoardEdge>,
+        harbors: List<HarborAnchor>,
+        pirateHexId: Int?,
+        numbers: List<Int>,
+        preferredEdgeIds: List<Int>?
+    ): List<FishingGroundAnchor> {
+        val harborEdgeSet = harbors.map { it.edgeId }.toSet()
+        val edgeById = edges.associateBy { it.id }
+
+        fun makeAnchor(edge: BoardEdge, num: Int): FishingGroundAnchor {
+            val a = vertices[edge.v1]
+            val b = vertices[edge.v2]
+            val mx = (a.x + b.x) / 2f
+            val my = (a.y + b.y) / 2f
+            val landHex = edge.hexes.firstOrNull { hexes[it].isVisibleLand }?.let { hexes[it] }
+            val seaHex = edge.hexes.firstOrNull { !hexes[it].isVisibleLand }?.let { hexes[it] }
+            val (dirX, dirY) = when {
+                seaHex != null -> (seaHex.cx - mx) to (seaHex.cy - my)
+                landHex != null -> (mx - landHex.cx) to (my - landHex.cy)
+                else -> (mx - CX) to (my - CY)
+            }
+            val len = hypot(dirX, dirY).let { if (it == 0f) 1f else it }
+            val dist = if (seaHex != null) 30f else 36f
+            return FishingGroundAnchor(
+                edgeId = edge.id,
+                v1 = edge.v1,
+                v2 = edge.v2,
+                mx = mx,
+                my = my,
+                dx = mx + (dirX / len) * dist,
+                dy = my + (dirY / len) * dist,
+                number = num
+            )
+        }
+
+        if (!preferredEdgeIds.isNullOrEmpty() && preferredEdgeIds.size == 6) {
+            val restored = preferredEdgeIds.mapIndexedNotNull { idx, eid ->
+                val e = edgeById[eid] ?: return@mapIndexedNotNull null
+                makeAnchor(e, numbers[idx % numbers.size])
+            }
+            if (restored.size == 6) return restored
+        }
+
+        val candidates = edges.filter { e ->
+            e.edgeTerrain == EdgeTerrain.COASTAL &&
+                e.id !in harborEdgeSet &&
+                e.hexes.none { hexes[it].isFog } &&
+                (pirateHexId == null || pirateHexId !in e.hexes)
+        }.map { e -> makeAnchor(e, 0) }
+
+        if (candidates.isEmpty()) return emptyList()
+        val chosen = mutableListOf<FishingGroundAnchor>()
+        val usedEdgeIds = mutableSetOf<Int>()
+
+        repeat(6) { idx ->
+            val best = candidates
+                .filter { it.edgeId !in usedEdgeIds }
+                .maxByOrNull { cand ->
+                    val minHarborDist = harbors.minOfOrNull { hb -> hypot(cand.dx - hb.dx, cand.dy - hb.dy) } ?: 999f
+                    val minFgDist = chosen.minOfOrNull { fg -> hypot(cand.dx - fg.dx, cand.dy - fg.dy) } ?: 999f
+                    val outerBonus = if (edgeById[cand.edgeId]?.hexes?.size == 1) 14f else 0f
+                    minOf(minHarborDist, minFgDist) + outerBonus
+                } ?: return@repeat
+            usedEdgeIds.add(best.edgeId)
+            chosen.add(best.copy(number = numbers[idx % numbers.size]))
+        }
+        return chosen
+    }
+
     /**
      * Rebuilds an exact GameBoard from saved hex terrains, number tokens, harbor types,
-     * optional Fog states, and optional harbor edge IDs while preserving deterministic geometry.
+     * optional Fog states, optional harbor edge IDs, and optional Traders & Barbarians Fishermen data.
      */
     fun buildBoardFromSavedLayout(
         terrains: List<TerrainType>,
@@ -804,13 +972,17 @@ object BoardGenerator {
         expansionMode: ExpansionMode = ExpansionMode.BASE,
         seafarersScenario: SeafarersScenario = SeafarersScenario.NEW_SHORES,
         hexIsFog: List<Boolean>? = null,
-        harborEdgeIds: List<Int>? = null
+        harborEdgeIds: List<Int>? = null,
+        tradersConfig: TradersVariantConfig = TradersVariantConfig(),
+        fishingGroundEdgeIds: List<Int>? = null,
+        fishingGroundNumbers: List<Int>? = null
     ): GameBoard {
         val base = generateBoard(
             config = BoardMode.CLASSIC.toConfig(),
             expansionMode = expansionMode,
             seafarersScenario = seafarersScenario,
-            random = Random(1)
+            random = Random(1),
+            tradersConfig = tradersConfig
         )
         if (terrains.size != base.hexes.size || numbers.size != base.hexes.size) {
             return base
@@ -884,8 +1056,39 @@ object BoardGenerator {
             mapped
         }
 
+        val updatedFishingGrounds = if (tradersConfig.enableFishermen) {
+            if (expansionMode.hasSeafarers) {
+                placeSeafarersFishingGrounds(
+                    hexes = mHexes,
+                    vertices = mVertices,
+                    edges = updatedEdges,
+                    harbors = updatedHarbors,
+                    pirateHexId = base.initialPirateHexId,
+                    numbers = fishingGroundNumbers?.takeIf { it.size == 6 } ?: TradersRulesEngine.FISHING_GROUND_NUMBERS,
+                    preferredEdgeIds = fishingGroundEdgeIds
+                )
+            } else {
+                val coastalEdges = mEdges.filter { it.hexes.size == 1 }.map { e ->
+                    val a = mVertices[e.v1]
+                    val b = mVertices[e.v2]
+                    val mx = (a.x + b.x) / 2f
+                    val my = (a.y + b.y) / 2f
+                    CoastalEdgeInfo(edge = e, mx = mx, my = my, ang = atan2(my - CY, mx - CX))
+                }.sortedBy { it.ang }
+                placeClassicFishingGrounds(
+                    coastalEdges = coastalEdges,
+                    randomize = false,
+                    random = Random(1),
+                    preferredEdgeIds = fishingGroundEdgeIds,
+                    preferredNumbers = fishingGroundNumbers
+                )
+            }
+        } else {
+            emptyList()
+        }
+
         val updatedVertices = mVertices.map { it.toImmutable() }
-        val desertHexId = updatedHexes.firstOrNull { !it.isFog && it.terrain == TerrainType.DESERT }?.id
+        val desertHexId = updatedHexes.firstOrNull { !it.isFog && (it.terrain == TerrainType.DESERT || it.terrain == TerrainType.LAKE) }?.id
             ?: updatedHexes.firstOrNull { !it.isFog && it.terrain.isLand }?.id ?: 0
 
         val restored = base.copy(
@@ -897,11 +1100,14 @@ object BoardGenerator {
             mode = config.matchedPreset,
             randomizerConfig = config,
             expansionMode = expansionMode,
-            seafarersScenario = seafarersScenario
+            seafarersScenario = seafarersScenario,
+            fishingGrounds = updatedFishingGrounds,
+            tradersConfig = tradersConfig
         )
         val (minX, maxX, minY, maxY) = computeTightBoardBounds(
             vertices = updatedVertices,
             harbors = updatedHarbors,
+            fishingGrounds = updatedFishingGrounds,
             isSeafarers = expansionMode.hasSeafarers
         )
         return if (expansionMode.hasSeafarers) {
@@ -931,25 +1137,31 @@ object BoardGenerator {
     private fun computeTightBoardBounds(
         vertices: List<BoardVertex>,
         harbors: List<HarborAnchor>,
+        fishingGrounds: List<FishingGroundAnchor> = emptyList(),
         isSeafarers: Boolean
     ): TightBounds {
-        val vertexPad = if (isSeafarers) 18f else 20f
-        val harborMargin = if (isSeafarers) 24f else 28f
+        // Tight clearance: harbor & fishing ground outer radius + glow is ~24-26f (21-22f Seafarers); vertex rings + halo ~16-18f.
+        val vertexPad = if (isSeafarers) 16f else 18f
+        val harborMargin = if (isSeafarers) 22f else 26f
         val minX = minOf(
             (vertices.minOfOrNull { it.x } ?: 0f) - vertexPad,
-            (harbors.minOfOrNull { it.dx - harborMargin } ?: Float.MAX_VALUE)
+            (harbors.minOfOrNull { it.dx - harborMargin } ?: Float.MAX_VALUE),
+            (fishingGrounds.minOfOrNull { it.dx - harborMargin } ?: Float.MAX_VALUE)
         )
         val maxX = maxOf(
             (vertices.maxOfOrNull { it.x } ?: VIEW_W) + vertexPad,
-            (harbors.maxOfOrNull { it.dx + harborMargin } ?: Float.MIN_VALUE)
+            (harbors.maxOfOrNull { it.dx + harborMargin } ?: Float.MIN_VALUE),
+            (fishingGrounds.maxOfOrNull { it.dx + harborMargin } ?: Float.MIN_VALUE)
         )
         val minY = minOf(
             (vertices.minOfOrNull { it.y } ?: 0f) - vertexPad,
-            (harbors.minOfOrNull { it.dy - harborMargin } ?: Float.MAX_VALUE)
+            (harbors.minOfOrNull { it.dy - harborMargin } ?: Float.MAX_VALUE),
+            (fishingGrounds.minOfOrNull { it.dy - harborMargin } ?: Float.MAX_VALUE)
         )
         val maxY = maxOf(
             (vertices.maxOfOrNull { it.y } ?: VIEW_H) + vertexPad,
-            (harbors.maxOfOrNull { it.dy + harborMargin } ?: Float.MIN_VALUE)
+            (harbors.maxOfOrNull { it.dy + harborMargin } ?: Float.MIN_VALUE),
+            (fishingGrounds.maxOfOrNull { it.dy + harborMargin } ?: Float.MIN_VALUE)
         )
         return TightBounds(minX = minX, maxX = maxX, minY = minY, maxY = maxY)
     }
@@ -978,7 +1190,7 @@ object BoardGenerator {
 
     /**
      * Layer-preserving update: updates ONLY the terrain hex layer (and swaps the displaced
-     * number token if the desert moved) while preserving harbors and existing numbers.
+     * number token if the desert/lake moved) while preserving harbors, fishing grounds, and existing numbers.
      */
     fun updateHexLayer(
         board: GameBoard,
@@ -986,15 +1198,26 @@ object BoardGenerator {
         random: Random = Random.Default
     ): GameBoard {
         if (board.expansionMode.hasSeafarers) {
-            return generateSeafarersBoard(config, board.expansionMode, board.seafarersScenario, random)
+            return generateSeafarersBoard(
+                config,
+                board.expansionMode,
+                board.seafarersScenario,
+                random,
+                board.tradersConfig
+            )
         }
-        val newTerrains = if (config.randomizeHexes) {
+        val rawTerrains = if (config.randomizeHexes) {
             TERRAIN_BAG.shuffled(random)
         } else {
             CLASSIC_TERRAINS
         }
+        val newTerrains = if (board.tradersConfig.enableFishermen) {
+            rawTerrains.map { if (it == TerrainType.DESERT) TerrainType.LAKE else it }
+        } else {
+            rawTerrains
+        }
         val oldDesertId = board.desertHexId
-        val newDesertId = newTerrains.indexOfFirst { it == TerrainType.DESERT }.takeIf { it >= 0 } ?: 18
+        val newDesertId = newTerrains.indexOfFirst { it == TerrainType.DESERT || it == TerrainType.LAKE }.takeIf { it >= 0 } ?: 18
         val neighborsByHex = board.hexes.map { it.neighbors }
 
         val newNumbers: List<Int?> = if (!config.randomizeNumbers) {
