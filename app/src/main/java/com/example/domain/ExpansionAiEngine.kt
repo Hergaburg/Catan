@@ -410,7 +410,7 @@ object ExpansionAiEngine {
 
     /**
      * Decides whether the AI should move the Pirate (on a SEA hex) instead of the Robber (on a LAND hex).
-     * Returns Pair(movePirate: Boolean, targetHexId: Int).
+     * Returns Pair(movePirate: Boolean, targetHexId: Int), or `null` when Friendly Robber leaves no legal target.
      */
     fun chooseRobberOrPirateTarget(
         aiId: Int,
@@ -428,8 +428,8 @@ object ExpansionAiEngine {
         metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
         merchant: MerchantPiece? = null,
         harbormasterOwner: Int? = null
-    ): Pair<Boolean, Int> {
-        val robberTarget = AiStrategyEngine.chooseRobberHex(
+    ): Pair<Boolean, Int>? {
+        val robberTarget = AiStrategyEngine.chooseRobberHexOrNull(
             aiId = aiId,
             robberHex = robberHex,
             vpTarget = vpTarget,
@@ -445,7 +445,7 @@ object ExpansionAiEngine {
             harbormasterOwner = harbormasterOwner
         )
 
-        if (!board.expansionMode.hasSeafarers) return false to robberTarget
+        if (!board.expansionMode.hasSeafarers) return robberTarget?.let { false to it }
 
         val oppVps = players.filter { it.id != aiId }.associate { p ->
             p.id to ExpansionRulesEngine.calcTotalVP(
@@ -454,16 +454,46 @@ object ExpansionAiEngine {
         }
         val topOppVp = oppVps.values.maxOrNull() ?: 0
 
-        val seaCandidates = board.hexes.filter { it.isVisibleWater && it.id != pirateHex }
+        val validPirateIds = TradersRulesEngine.getValidPirateHexes(
+            moverId = aiId,
+            currentPirateHex = pirateHex,
+            board = board,
+            players = players,
+            buildings = buildings,
+            ships = ships,
+            longestRoadOwner = longestRoadOwner,
+            largestArmyOwner = largestArmyOwner,
+            metropolises = metropolises,
+            merchant = merchant,
+            harbormasterOwner = harbormasterOwner
+        )
+        val seaCandidates = validPirateIds.mapNotNull { board.hexes.getOrNull(it) }
         val bestSea = seaCandidates.mapNotNull { h ->
             val oppShipOwners = h.edges.mapNotNull { eid -> ships[eid]?.owner?.takeIf { it != aiId } }
             val ownShips = h.edges.count { eid -> ships[eid]?.owner == aiId }
             if (oppShipOwners.isEmpty() || ownShips > 0) return@mapNotNull null
-            val stealCount = ExpansionRulesEngine.getPirateStealTargets(h.id, aiId, board, ships, players).size
+            val stealCount = ExpansionRulesEngine.getPirateStealTargets(
+                hexId = h.id,
+                thiefId = aiId,
+                board = board,
+                ships = ships,
+                players = players,
+                buildings = buildings,
+                longestRoadOwner = longestRoadOwner,
+                largestArmyOwner = largestArmyOwner,
+                metropolises = metropolises,
+                merchant = merchant,
+                harbormasterOwner = harbormasterOwner
+            ).size
             val leaderTouch = oppShipOwners.any { (oppVps[it] ?: 0) == topOppVp && topOppVp >= 3 }
             val leaderBonus = if (leaderTouch && difficulty >= AiDifficulty.HARD) 9f else 0f
             h.id to (oppShipOwners.size * 9f + stealCount * 7f + leaderBonus)
         }.maxByOrNull { it.second }
+
+        if (robberTarget == null) {
+            if (bestSea != null) return true to bestSea.first
+            return validPirateIds.firstOrNull()?.let { true to it }
+        }
 
         val robberOppBuildings = board.hexes[robberTarget].vertices.count { vid ->
             buildings[vid]?.owner?.let { it != aiId } == true
@@ -1053,11 +1083,22 @@ object ExpansionAiEngine {
         }
         ProgressCardType.BISHOP -> {
             if (robberHex < 0) return 0f
-            val targetHex = AiStrategyEngine.chooseRobberHex(
+            val targetHex = AiStrategyEngine.chooseRobberHexOrNull(
                 ai.id, robberHex, 13, difficulty, board, buildings, players, longestRoadOwner, null,
                 metropolises = metropolises, merchant = merchant, harbormasterOwner = harbormasterOwner
-            )
-            val victims = CatanRulesEngine.getStealTargets(targetHex, ai.id, board, buildings, players).size
+            ) ?: return 0f
+            val victims = CatanRulesEngine.getStealTargets(
+                hexId = targetHex,
+                thiefId = ai.id,
+                board = board,
+                buildings = buildings,
+                players = players,
+                longestRoadOwner = longestRoadOwner,
+                largestArmyOwner = null,
+                metropolises = metropolises,
+                merchant = merchant,
+                harbormasterOwner = harbormasterOwner
+            ).size
             36f + victims * 18f
         }
         ProgressCardType.COMMERCIAL_HARBOR -> {

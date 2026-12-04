@@ -8,15 +8,17 @@ package com.example.model
 data class TradersVariantConfig(
     val enableHarbormaster: Boolean = false,
     val enableEventCards: Boolean = false,
-    val enableFishermen: Boolean = false
+    val enableFishermen: Boolean = false,
+    val enableFriendlyRobber: Boolean = false
 ) {
     val anyEnabled: Boolean
-        get() = enableHarbormaster || enableEventCards || enableFishermen
+        get() = enableHarbormaster || enableEventCards || enableFishermen || enableFriendlyRobber
 
     fun activeLabels(): List<String> = buildList {
         if (enableHarbormaster) add("Harbormaster")
         if (enableEventCards) add("Event Cards")
         if (enableFishermen) add("Fishermen")
+        if (enableFriendlyRobber) add("Friendly Robber")
     }
 }
 

@@ -146,6 +146,9 @@ fun HexBoardCanvas(
     cityWalls: Set<Int> = emptySet(),
     metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
     merchant: MerchantPiece? = null,
+    longestRoadOwner: Int? = null,
+    largestArmyOwner: Int? = null,
+    harbormasterOwner: Int? = null,
     selectedMoveShipEdge: Int? = null,
     selectedKnightVertex: Int? = null,
     inventorFirstHexId: Int? = null,
@@ -299,16 +302,50 @@ fun HexBoardCanvas(
     val validEdges = routeEdgesInfo.first
     val isRouteShipHighlight = routeEdgesInfo.second
 
-    val validHexes = remember(board, uiMode, robberHex, pirateHex, currentPlayer, buildings, inventorFirstHexId) {
+    val validHexes = remember(
+        board, uiMode, robberHex, pirateHex, currentPlayer, players, buildings, ships,
+        longestRoadOwner, largestArmyOwner, metropolises, merchant, harbormasterOwner, inventorFirstHexId
+    ) {
         if (isPreview) emptyList()
         else when (uiMode) {
             UiMode.MOVE_ROBBER ->
-                board.hexes.filter { it.isVisibleLand && it.terrain.isRobberAllowed && it.id != robberHex }.map { it.id }
+                TradersRulesEngine.getValidRobberHexes(
+                    moverId = currentPlayer,
+                    currentRobberHex = robberHex,
+                    board = board,
+                    players = players,
+                    buildings = buildings,
+                    longestRoadOwner = longestRoadOwner,
+                    largestArmyOwner = largestArmyOwner,
+                    metropolises = metropolises,
+                    merchant = merchant,
+                    harbormasterOwner = harbormasterOwner
+                )
             UiMode.MOVE_ROBBER_OR_PIRATE ->
-                board.hexes.filter { h ->
-                    (h.isVisibleLand && h.terrain.isRobberAllowed && h.id != robberHex) ||
-                        (h.isVisibleWater && h.id != pirateHex)
-                }.map { it.id }
+                TradersRulesEngine.getValidRobberHexes(
+                    moverId = currentPlayer,
+                    currentRobberHex = robberHex,
+                    board = board,
+                    players = players,
+                    buildings = buildings,
+                    longestRoadOwner = longestRoadOwner,
+                    largestArmyOwner = largestArmyOwner,
+                    metropolises = metropolises,
+                    merchant = merchant,
+                    harbormasterOwner = harbormasterOwner
+                ) + TradersRulesEngine.getValidPirateHexes(
+                    moverId = currentPlayer,
+                    currentPirateHex = pirateHex,
+                    board = board,
+                    players = players,
+                    buildings = buildings,
+                    ships = ships,
+                    longestRoadOwner = longestRoadOwner,
+                    largestArmyOwner = largestArmyOwner,
+                    metropolises = metropolises,
+                    merchant = merchant,
+                    harbormasterOwner = harbormasterOwner
+                )
             UiMode.PLACE_MERCHANT ->
                 ExpansionRulesEngine.getValidMerchantHexes(currentPlayer, board, buildings)
             UiMode.INVENTOR_PICK_HEX_1, UiMode.INVENTOR_PICK_HEX_2 ->

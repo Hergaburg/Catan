@@ -12,6 +12,7 @@ import com.example.model.MerchantPiece
 import com.example.model.MetropolisClaim
 import com.example.model.PlayerState
 import com.example.model.ResourceType
+import com.example.model.ShipPiece
 import com.example.model.TerrainType
 import com.example.model.TradersVariantConfig
 import kotlin.random.Random
@@ -646,5 +647,160 @@ object TradersRulesEngine {
                 harbormasterOwner = harbormasterOwner
             )
         }
+    }
+
+    // =========================================================================
+    // 4. FRIENDLY ROBBER
+    // =========================================================================
+
+    /**
+     * Visible Victory Point protection threshold for the Friendly Robber variant:
+     * - Base Game & Seafarers: <= 2 visible VP (players start at 2 VP)
+     * - Cities & Knights & Seafarers + C&K: <= 3 visible VP (players start at 3 VP)
+     */
+    fun friendlyRobberThreshold(mode: ExpansionMode): Int {
+        return if (mode.hasCitiesAndKnights) 3 else 2
+    }
+
+    /**
+     * Returns true when Friendly Robber is enabled on [board] and [pid] has visible VP
+     * (excluding hidden Base Game VP Dev Cards) at or below [friendlyRobberThreshold].
+     */
+    fun isPlayerProtectedByFriendlyRobber(
+        pid: Int,
+        board: GameBoard,
+        players: List<PlayerState>,
+        buildings: Map<Int, Building>,
+        longestRoadOwner: Int? = null,
+        largestArmyOwner: Int? = null,
+        metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
+        merchant: MerchantPiece? = null,
+        harbormasterOwner: Int? = null
+    ): Boolean {
+        if (!board.tradersConfig.enableFriendlyRobber) return false
+        if (pid !in players.indices) return false
+        val visibleVp = ExpansionRulesEngine.calcTotalVP(
+            pid = pid,
+            includeSecret = false,
+            players = players,
+            buildings = buildings,
+            longestRoadOwner = longestRoadOwner,
+            largestArmyOwner = largestArmyOwner,
+            metropolises = metropolises,
+            merchant = merchant,
+            harbormasterOwner = harbormasterOwner
+        )
+        return visibleVp <= friendlyRobberThreshold(board.expansionMode)
+    }
+
+    /**
+     * Computes all legal land hex IDs for moving the Robber.
+     * Enforces visible land, [TerrainType.isRobberAllowed], `hexId != currentRobberHex`,
+     * and Friendly Robber protection (cannot border a protected opponent).
+     *
+     * Fallback: if every non-current legal land hex borders a protected opponent,
+     * allows placing the Robber on a non-current Desert hex (if present); otherwise
+     * returns an empty list so callers skip the move without soft-locking.
+     */
+    fun getValidRobberHexes(
+        moverId: Int,
+        currentRobberHex: Int,
+        board: GameBoard,
+        players: List<PlayerState>,
+        buildings: Map<Int, Building>,
+        longestRoadOwner: Int? = null,
+        largestArmyOwner: Int? = null,
+        metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
+        merchant: MerchantPiece? = null,
+        harbormasterOwner: Int? = null
+    ): List<Int> {
+        val baseLegal = board.hexes
+            .filter { it.isVisibleLand && it.terrain.isRobberAllowed && it.id != currentRobberHex }
+            .map { it.id }
+        if (!board.tradersConfig.enableFriendlyRobber) return baseLegal
+
+        val protectedOpponents = players
+            .filter { p ->
+                p.id != moverId && isPlayerProtectedByFriendlyRobber(
+                    pid = p.id,
+                    board = board,
+                    players = players,
+                    buildings = buildings,
+                    longestRoadOwner = longestRoadOwner,
+                    largestArmyOwner = largestArmyOwner,
+                    metropolises = metropolises,
+                    merchant = merchant,
+                    harbormasterOwner = harbormasterOwner
+                )
+            }
+            .map { it.id }
+            .toSet()
+
+        if (protectedOpponents.isEmpty()) return baseLegal
+
+        val friendlyLegal = baseLegal.filter { hid ->
+            board.hexes[hid].vertices.none { vid ->
+                val b = buildings[vid]
+                b != null && b.owner in protectedOpponents
+            }
+        }
+        if (friendlyLegal.isNotEmpty()) return friendlyLegal
+
+        // Fallback: allow parking on a non-current Desert hex if one exists
+        return baseLegal.filter { hid -> board.hexes[hid].terrain == TerrainType.DESERT }
+    }
+
+    /**
+     * Computes all legal sea hex IDs for moving the Seafarers Pirate.
+     * Enforces visible water, `hexId != currentPirateHex`, and Friendly Robber protection
+     * (cannot border a ship owned by a protected opponent).
+     */
+    fun getValidPirateHexes(
+        moverId: Int,
+        currentPirateHex: Int?,
+        board: GameBoard,
+        players: List<PlayerState>,
+        buildings: Map<Int, Building>,
+        ships: Map<Int, ShipPiece>,
+        longestRoadOwner: Int? = null,
+        largestArmyOwner: Int? = null,
+        metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
+        merchant: MerchantPiece? = null,
+        harbormasterOwner: Int? = null
+    ): List<Int> {
+        val baseLegal = board.hexes
+            .filter { it.isVisibleWater && it.id != currentPirateHex }
+            .map { it.id }
+        if (!board.tradersConfig.enableFriendlyRobber) return baseLegal
+
+        val protectedOpponents = players
+            .filter { p ->
+                p.id != moverId && isPlayerProtectedByFriendlyRobber(
+                    pid = p.id,
+                    board = board,
+                    players = players,
+                    buildings = buildings,
+                    longestRoadOwner = longestRoadOwner,
+                    largestArmyOwner = largestArmyOwner,
+                    metropolises = metropolises,
+                    merchant = merchant,
+                    harbormasterOwner = harbormasterOwner
+                )
+            }
+            .map { it.id }
+            .toSet()
+
+        if (protectedOpponents.isEmpty()) return baseLegal
+
+        val blockedSeaHexes = mutableSetOf<Int>()
+        ships.forEach { (eid, ship) ->
+            if (ship.owner in protectedOpponents) {
+                board.edges.getOrNull(eid)?.hexes?.forEach { hid ->
+                    blockedSeaHexes.add(hid)
+                }
+            }
+        }
+
+        return baseLegal.filter { it !in blockedSeaHexes }
     }
 }

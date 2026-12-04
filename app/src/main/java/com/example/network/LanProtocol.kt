@@ -284,7 +284,8 @@ object LanProtocol {
         "tradersConfig" to linkedMapOf(
             "enableHarbormaster" to lobby.tradersConfig.enableHarbormaster,
             "enableEventCards" to lobby.tradersConfig.enableEventCards,
-            "enableFishermen" to lobby.tradersConfig.enableFishermen
+            "enableFishermen" to lobby.tradersConfig.enableFishermen,
+            "enableFriendlyRobber" to lobby.tradersConfig.enableFriendlyRobber
         ),
         "randomizerConfig" to linkedMapOf(
             "randomizeHexes" to lobby.randomizerConfig.randomizeHexes,
@@ -327,7 +328,8 @@ object LanProtocol {
         val tradersCfg = TradersVariantConfig(
             enableHarbormaster = tradersObj["enableHarbormaster"] as? Boolean ?: false,
             enableEventCards = tradersObj["enableEventCards"] as? Boolean ?: false,
-            enableFishermen = tradersObj["enableFishermen"] as? Boolean ?: false
+            enableFishermen = tradersObj["enableFishermen"] as? Boolean ?: false,
+            enableFriendlyRobber = tradersObj["enableFriendlyRobber"] as? Boolean ?: false
         )
         val randObj = obj["randomizerConfig"] as? Map<String, Any?> ?: emptyMap()
         val randCfg = BoardRandomizerConfig(

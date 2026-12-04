@@ -4,11 +4,13 @@ import com.example.data.LocalSaveStore
 import com.example.domain.AiStrategyEngine
 import com.example.domain.BoardGenerator
 import com.example.domain.CatanRulesEngine
+import com.example.domain.ExpansionAiEngine
 import com.example.domain.ExpansionRulesEngine
 import com.example.domain.TradersRulesEngine
 import com.example.model.ActiveModal
 import com.example.model.AiDifficulty
 import com.example.model.BoardMode
+import com.example.model.BoardRandomizerConfig
 import com.example.model.Building
 import com.example.model.BuildingType
 import com.example.model.DevCardType
@@ -22,9 +24,11 @@ import com.example.model.CityImprovementTrack
 import com.example.model.PlayerState
 import com.example.model.ResourceType
 import com.example.model.SeafarersScenario
+import com.example.model.ShipPiece
 import com.example.model.TerrainType
 import com.example.model.TradersVariantConfig
 import com.example.model.UiMode
+import com.example.network.LanLobbySnapshot
 import com.example.network.LanProtocol
 import com.example.viewmodel.GameViewModel
 import java.nio.file.Files
@@ -505,8 +509,11 @@ class TradersAndBarbariansUnitTest {
             vm1.toggleHarbormaster()
             vm1.toggleEventCards()
             vm1.toggleFishermen()
+            vm1.toggleFriendlyRobber()
 
             assertEquals(11, vm1.state.value.vpTarget) // Base 10 + 1 Harbormaster
+            assertTrue(vm1.state.value.tradersConfig.enableFriendlyRobber)
+            assertTrue("Friendly Robber" in vm1.state.value.tradersConfig.activeLabels())
             vm1.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
             val started = vm1.state.value
             assertEquals(-1, started.robberHex)
@@ -522,11 +529,36 @@ class TradersAndBarbariansUnitTest {
 
             val loaded = vm2.state.value
             assertEquals(started.tradersConfig, loaded.tradersConfig)
+            assertTrue(loaded.tradersConfig.enableFriendlyRobber)
             assertEquals(11, loaded.vpTarget)
             assertEquals(-1, loaded.robberHex)
             assertEquals(started.eventDeck, loaded.eventDeck)
             assertEquals(started.fishPool, loaded.fishPool)
             assertEquals(started.board.fishingGrounds, loaded.board.fishingGrounds)
+
+            // LAN lobby round-trip preserves enableFriendlyRobber
+            val lobbyJson = LanProtocol.encodeLobbyState(
+                LanLobbySnapshot(
+                    hostName = "Host",
+                    expansionMode = ExpansionMode.BASE,
+                    seafarersScenario = SeafarersScenario.NEW_SHORES,
+                    playerCount = 4,
+                    vpTarget = 11,
+                    aiDifficulty = AiDifficulty.MEDIUM,
+                    aiSpeed = loaded.aiSpeed,
+                    tradersConfig = started.tradersConfig,
+                    randomizerConfig = started.randomizerConfig,
+                    seats = emptyList(),
+                    previewBoard = started.board
+                )
+            )
+            val decodedLobby = LanProtocol.parseEnvelope(lobbyJson)?.let {
+                @Suppress("UNCHECKED_CAST")
+                LanProtocol.decodeLobbyMap(it["lobby"] as? Map<String, Any?>)
+            }
+            assertNotNull(decodedLobby)
+            assertEquals(started.tradersConfig, decodedLobby!!.tradersConfig)
+            assertTrue(decodedLobby.tradersConfig.enableFriendlyRobber)
 
             // LAN snapshot masking: masks opponents' discrete fish token values as 0 while keeping counts & local values
             val stateWithFish = loaded.copy(
@@ -546,5 +578,335 @@ class TradersAndBarbariansUnitTest {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    // =========================================================================
+    // 5. FRIENDLY ROBBER VARIANT RULES & EDGE CASES
+    // =========================================================================
+    @Test
+    fun friendlyRobber_baseGameBlocksProtectedOpponentAndUnlocksAt3Vp() {
+        val board = BoardGenerator.generateBoard(
+            config = BoardRandomizerConfig(),
+            expansionMode = ExpansionMode.BASE,
+            tradersConfig = TradersVariantConfig(enableFriendlyRobber = true)
+        )
+        val players = listOf(
+            PlayerState(id = 0, name = "You", isHuman = true),
+            PlayerState(id = 1, name = "Rival", isHuman = false, res = mapOf(ResourceType.LUMBER to 2))
+        )
+        val landHexes = board.hexes.filter { it.isVisibleLand && it.terrain != TerrainType.DESERT }
+        val targetHex = landHexes.first()
+        val otherHex = landHexes.first { h -> h.id != targetHex.id && h.vertices.none { it in targetHex.vertices } }
+        val thirdHex = landHexes.first { h ->
+            h.id != targetHex.id && h.id != otherHex.id &&
+                h.vertices.none { it in targetHex.vertices || it in otherHex.vertices }
+        }
+
+        // Rival starts at 2 visible VP (2 settlements)
+        val v1 = targetHex.vertices[0]
+        val v2 = targetHex.vertices[2]
+        val twoVpBuildings = mapOf(
+            v1 to Building(owner = 1, type = BuildingType.SETTLEMENT),
+            v2 to Building(owner = 1, type = BuildingType.SETTLEMENT)
+        )
+
+        assertTrue(TradersRulesEngine.isPlayerProtectedByFriendlyRobber(1, board, players, twoVpBuildings))
+        val legalWhileProtected = TradersRulesEngine.getValidRobberHexes(
+            moverId = 0,
+            currentRobberHex = board.desertHexId,
+            board = board,
+            players = players,
+            buildings = twoVpBuildings
+        )
+        assertFalse("Hex bordering <=2 VP opponent must be illegal", targetHex.id in legalWhileProtected)
+        assertTrue("Uncontested hex remains legal", otherHex.id in legalWhileProtected)
+        assertTrue(
+            "Protected opponent cannot be stolen from",
+            CatanRulesEngine.getStealTargets(targetHex.id, 0, board, twoVpBuildings, players).isEmpty()
+        )
+
+        // Rival builds a 3rd settlement -> 3 visible VP unlocks robber targeting and stealing
+        val threeVpBuildings = twoVpBuildings + (thirdHex.vertices[0] to Building(owner = 1, type = BuildingType.SETTLEMENT))
+        assertFalse(TradersRulesEngine.isPlayerProtectedByFriendlyRobber(1, board, players, threeVpBuildings))
+        val legalOnceUnlocked = TradersRulesEngine.getValidRobberHexes(
+            moverId = 0,
+            currentRobberHex = board.desertHexId,
+            board = board,
+            players = players,
+            buildings = threeVpBuildings
+        )
+        assertTrue("Hex bordering 3 VP opponent must unlock", targetHex.id in legalOnceUnlocked)
+        assertEquals(listOf(1), CatanRulesEngine.getStealTargets(targetHex.id, 0, board, threeVpBuildings, players))
+    }
+
+    @Test
+    fun friendlyRobber_hiddenBaseVpDevCardsDoNotRemoveProtection() {
+        val board = BoardGenerator.generateBoard(
+            config = BoardRandomizerConfig(),
+            expansionMode = ExpansionMode.BASE,
+            tradersConfig = TradersVariantConfig(enableFriendlyRobber = true)
+        )
+        val landHex = board.hexes.first { it.isVisibleLand && it.terrain != TerrainType.DESERT }
+        val players = listOf(
+            PlayerState(id = 0, name = "You", isHuman = true),
+            PlayerState(
+                id = 1,
+                name = "Rival",
+                isHuman = false,
+                dev = listOf(DevCardType.VP, DevCardType.VP) // +2 hidden VP (4 total, 2 visible)
+            )
+        )
+        val buildings = mapOf(
+            landHex.vertices[0] to Building(owner = 1, type = BuildingType.SETTLEMENT),
+            landHex.vertices[2] to Building(owner = 1, type = BuildingType.SETTLEMENT)
+        )
+
+        // Secret VP dev cards do NOT remove protection
+        assertTrue(TradersRulesEngine.isPlayerProtectedByFriendlyRobber(1, board, players, buildings))
+        val legal = TradersRulesEngine.getValidRobberHexes(0, board.desertHexId, board, players, buildings)
+        assertFalse(landHex.id in legal)
+
+        // Face-up VP (Longest Road = +2 visible VP -> 4 visible VP) DOES remove protection
+        assertFalse(
+            TradersRulesEngine.isPlayerProtectedByFriendlyRobber(
+                pid = 1,
+                board = board,
+                players = players,
+                buildings = buildings,
+                longestRoadOwner = 1
+            )
+        )
+        val legalWithRoad = TradersRulesEngine.getValidRobberHexes(
+            moverId = 0,
+            currentRobberHex = board.desertHexId,
+            board = board,
+            players = players,
+            buildings = buildings,
+            longestRoadOwner = 1
+        )
+        assertTrue(landHex.id in legalWithRoad)
+    }
+
+    @Test
+    fun friendlyRobber_citiesAndKnightsUses3VpThreshold() {
+        assertEquals(2, TradersRulesEngine.friendlyRobberThreshold(ExpansionMode.BASE))
+        assertEquals(2, TradersRulesEngine.friendlyRobberThreshold(ExpansionMode.SEAFARERS))
+        assertEquals(3, TradersRulesEngine.friendlyRobberThreshold(ExpansionMode.CITIES_AND_KNIGHTS))
+        assertEquals(3, TradersRulesEngine.friendlyRobberThreshold(ExpansionMode.SEAFARERS_CITIES_AND_KNIGHTS))
+
+        val board = BoardGenerator.generateBoard(
+            config = BoardRandomizerConfig(),
+            expansionMode = ExpansionMode.CITIES_AND_KNIGHTS,
+            tradersConfig = TradersVariantConfig(enableFriendlyRobber = true)
+        )
+        val landHex = board.hexes.first { it.isVisibleLand && it.terrain != TerrainType.DESERT }
+        val players = listOf(
+            PlayerState(id = 0, name = "You", isHuman = true),
+            PlayerState(id = 1, name = "Rival", isHuman = false)
+        )
+        // Starting C&K setup: 1 Settlement + 1 City = 3 visible VP -> still protected!
+        val threeVpBuildings = mapOf(
+            landHex.vertices[0] to Building(owner = 1, type = BuildingType.SETTLEMENT),
+            landHex.vertices[2] to Building(owner = 1, type = BuildingType.CITY)
+        )
+        assertTrue(TradersRulesEngine.isPlayerProtectedByFriendlyRobber(1, board, players, threeVpBuildings))
+        assertFalse(
+            landHex.id in TradersRulesEngine.getValidRobberHexes(0, board.desertHexId, board, players, threeVpBuildings)
+        )
+
+        // 4 visible VP unlocks targeting in C&K
+        val fourVpBuildings = threeVpBuildings + (landHex.vertices[4] to Building(owner = 1, type = BuildingType.SETTLEMENT))
+        assertFalse(TradersRulesEngine.isPlayerProtectedByFriendlyRobber(1, board, players, fourVpBuildings))
+        assertTrue(
+            landHex.id in TradersRulesEngine.getValidRobberHexes(0, board.desertHexId, board, players, fourVpBuildings)
+        )
+    }
+
+    @Test
+    fun friendlyRobber_seafarersPirateRespectsProtectedShipOwners() {
+        val board = BoardGenerator.generateBoard(
+            config = BoardRandomizerConfig(),
+            expansionMode = ExpansionMode.SEAFARERS,
+            seafarersScenario = SeafarersScenario.NEW_SHORES,
+            tradersConfig = TradersVariantConfig(enableFriendlyRobber = true)
+        )
+        val players = listOf(
+            PlayerState(id = 0, name = "You", isHuman = true),
+            PlayerState(id = 1, name = "Rival", isHuman = false, res = mapOf(ResourceType.ORE to 1))
+        )
+        val seaEdge = board.edges.first { e ->
+            e.hexes.any { hid -> board.hexes[hid].isVisibleWater && hid != board.initialPirateHexId }
+        }
+        val targetSeaHexId = seaEdge.hexes.first { hid ->
+            board.hexes[hid].isVisibleWater && hid != board.initialPirateHexId
+        }
+        val ships = mapOf(seaEdge.id to ShipPiece(owner = 1, builtTurn = 1))
+        val landVerts = board.hexes.first { it.isVisibleLand }.vertices
+
+        // Rival at 2 visible VP: sea hex adjacent to their ship is illegal and cannot steal
+        val twoVpBuildings = mapOf(
+            landVerts[0] to Building(owner = 1, type = BuildingType.SETTLEMENT),
+            landVerts[2] to Building(owner = 1, type = BuildingType.SETTLEMENT)
+        )
+        val legalSeaProtected = TradersRulesEngine.getValidPirateHexes(
+            moverId = 0,
+            currentPirateHex = board.initialPirateHexId,
+            board = board,
+            players = players,
+            buildings = twoVpBuildings,
+            ships = ships
+        )
+        assertFalse("Pirate cannot target sea hex bordering protected opponent's ship", targetSeaHexId in legalSeaProtected)
+        assertTrue(
+            "Pirate cannot steal from protected opponent",
+            ExpansionRulesEngine.getPirateStealTargets(
+                hexId = targetSeaHexId,
+                thiefId = 0,
+                board = board,
+                ships = ships,
+                players = players,
+                buildings = twoVpBuildings
+            ).isEmpty()
+        )
+
+        // Rival reaches 3 visible VP: sea hex unlocks and rival is stealable
+        val threeVpBuildings = twoVpBuildings + (landVerts[4] to Building(owner = 1, type = BuildingType.SETTLEMENT))
+        val legalSeaUnlocked = TradersRulesEngine.getValidPirateHexes(
+            moverId = 0,
+            currentPirateHex = board.initialPirateHexId,
+            board = board,
+            players = players,
+            buildings = threeVpBuildings,
+            ships = ships
+        )
+        assertTrue("Pirate unlocks sea hex once opponent reaches 3 visible VP", targetSeaHexId in legalSeaUnlocked)
+        assertEquals(
+            listOf(1),
+            ExpansionRulesEngine.getPirateStealTargets(
+                hexId = targetSeaHexId,
+                thiefId = 0,
+                board = board,
+                ships = ships,
+                players = players,
+                buildings = threeVpBuildings
+            )
+        )
+    }
+
+    @Test
+    fun friendlyRobber_noValidHexFallbackResolvesCleanlyWithoutSoftLock() {
+        // Case 1: Base board with Desert — when every non-desert hex touches a protected rival, fallback allows Desert
+        val baseBoard = BoardGenerator.generateBoard(
+            config = BoardRandomizerConfig(),
+            expansionMode = ExpansionMode.BASE,
+            tradersConfig = TradersVariantConfig(enableFriendlyRobber = true)
+        )
+        val desertId = baseBoard.desertHexId
+        val nonDesertHex = baseBoard.hexes.first { it.isVisibleLand && it.id != desertId }
+        val basePlayers = (0..18).map { idx ->
+            PlayerState(id = idx, name = "P$idx", isHuman = idx == 0)
+        }
+        // Place one 1-VP protected opponent settlement on every non-desert land hex
+        val allBlockedBuildings = mutableMapOf<Int, Building>()
+        var rivalId = 1
+        for (h in baseBoard.hexes) {
+            if (h.isVisibleLand && h.id != desertId) {
+                val v = h.vertices.firstOrNull { it !in allBlockedBuildings }
+                if (v != null) {
+                    allBlockedBuildings[v] = Building(owner = rivalId, type = BuildingType.SETTLEMENT)
+                    rivalId++
+                }
+            }
+        }
+        val fallbackFromNonDesert = TradersRulesEngine.getValidRobberHexes(
+            moverId = 0,
+            currentRobberHex = nonDesertHex.id,
+            board = baseBoard,
+            players = basePlayers,
+            buildings = allBlockedBuildings
+        )
+        assertEquals(listOf(desertId), fallbackFromNonDesert)
+
+        // When robber is ALREADY on Desert, no legal hex remains at all -> empty list & AI returns null
+        val fallbackFromDesert = TradersRulesEngine.getValidRobberHexes(
+            moverId = 0,
+            currentRobberHex = desertId,
+            board = baseBoard,
+            players = basePlayers,
+            buildings = allBlockedBuildings
+        )
+        assertTrue(fallbackFromDesert.isEmpty())
+        assertNull(
+            AiStrategyEngine.chooseRobberHexOrNull(
+                aiId = 0,
+                robberHex = desertId,
+                vpTarget = 10,
+                difficulty = AiDifficulty.HARD,
+                board = baseBoard,
+                buildings = allBlockedBuildings,
+                players = basePlayers,
+                longestRoadOwner = null,
+                largestArmyOwner = null
+            )
+        )
+        assertNull(
+            ExpansionAiEngine.chooseRobberOrPirateTarget(
+                aiId = 0,
+                robberHex = desertId,
+                pirateHex = null,
+                vpTarget = 10,
+                difficulty = AiDifficulty.HARD,
+                board = baseBoard,
+                buildings = allBlockedBuildings,
+                ships = emptyMap(),
+                players = basePlayers,
+                longestRoadOwner = null,
+                largestArmyOwner = null
+            )
+        )
+
+        // Case 2: Fishermen (Lake replaces Desert) — no desert exists; playing a Knight skips cleanly to IDLE and logs message
+        val vm = GameViewModel()
+        vm.toggleFishermen()
+        vm.toggleFriendlyRobber()
+        vm.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
+        val st = vm.state.value
+        val fishBoard = st.board
+        val fishBlockedBuildings = mutableMapOf<Int, Building>()
+        val extraPlayers = (0..18).map { idx ->
+            st.players.getOrNull(idx) ?: PlayerState(id = idx, name = "Rival $idx", isHuman = false)
+        }.toMutableList()
+        extraPlayers[0] = extraPlayers[0].copy(isHuman = true, dev = listOf(DevCardType.KNIGHT))
+        var nextProtectedPid = 1
+        for (h in fishBoard.hexes) {
+            if (h.isVisibleLand && h.terrain.isRobberAllowed) {
+                val v = h.vertices.firstOrNull { it !in fishBlockedBuildings }
+                if (v != null && nextProtectedPid < extraPlayers.size) {
+                    fishBlockedBuildings[v] = Building(owner = nextProtectedPid, type = BuildingType.SETTLEMENT)
+                    nextProtectedPid++
+                }
+            }
+        }
+        // Inject playable main-phase state via reflection on _state so we verify enterRobberMoveOrSkip end-to-end
+        val stateField = GameViewModel::class.java.getDeclaredField("_state")
+        stateField.isAccessible = true
+        @Suppress("UNCHECKED_CAST")
+        val mutableFlow = stateField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+        mutableFlow.value = st.copy(
+            phase = GamePhase.PLAY,
+            currentPlayer = 0,
+            hasRolled = true,
+            uiMode = UiMode.IDLE,
+            players = extraPlayers,
+            buildings = fishBlockedBuildings
+        )
+
+        vm.playDevCard(0)
+        val afterKnight = vm.state.value
+        assertEquals("Should return to IDLE without soft-locking", UiMode.IDLE, afterKnight.uiMode)
+        assertTrue(
+            "Should log Friendly Robber skip message",
+            afterKnight.log.any { it.msg == "Friendly Robber: all opponents are protected — Robber stays put" }
+        )
     }
 }

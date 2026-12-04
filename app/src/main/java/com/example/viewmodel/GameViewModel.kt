@@ -1050,6 +1050,20 @@ class GameViewModel : ViewModel() {
         broadcastLanLobbyIfHosting()
     }
 
+    fun toggleFriendlyRobber() {
+        if (_state.value.isInGame) return
+        SoundSynthesizer.sfxStoneLayerSlide()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { s ->
+            val nextConfig = s.tradersConfig.copy(enableFriendlyRobber = !s.tradersConfig.enableFriendlyRobber)
+            s.copy(
+                tradersConfig = nextConfig,
+                previewBoard = s.previewBoard.copy(tradersConfig = nextConfig)
+            )
+        }
+        broadcastLanLobbyIfHosting()
+    }
+
     fun toggleRandomizeHexes() {
         SoundSynthesizer.sfxStoneLayerSlide()
         emitHaptic(TactilePulse.STONE_TAP)
@@ -2989,7 +3003,20 @@ class GameViewModel : ViewModel() {
             UiMode.MOVE_ROBBER, UiMode.MOVE_ROBBER_OR_PIRATE -> {
                 if (hex.isFog) return
                 if (hex.isVisibleWater && s.board.expansionMode.hasSeafarers && s.uiMode == UiMode.MOVE_ROBBER_OR_PIRATE) {
-                    if (hexId == s.pirateHex) return
+                    val validPirateHexes = TradersRulesEngine.getValidPirateHexes(
+                        moverId = pid,
+                        currentPirateHex = s.pirateHex,
+                        board = s.board,
+                        players = s.players,
+                        buildings = s.buildings,
+                        ships = s.ships,
+                        longestRoadOwner = s.longestRoadOwner,
+                        largestArmyOwner = s.largestArmyOwner,
+                        metropolises = s.metropolises,
+                        merchant = s.merchant,
+                        harbormasterOwner = s.harbormasterOwner
+                    )
+                    if (hexId !in validPirateHexes) return
                     recordUndoAction(s = s, actionLabel = "Move Pirate", restoreUiMode = s.uiMode)
                     activeTurnJob = viewModelScope.launch {
                         _state.update { it.copy(busy = true, uiMode = UiMode.IDLE) }
@@ -2997,7 +3024,19 @@ class GameViewModel : ViewModel() {
                         _state.update { it.copy(busy = false) }
                     }
                 } else if (hex.isVisibleLand && hex.terrain.isRobberAllowed) {
-                    if (hexId == s.robberHex) return
+                    val validRobberHexes = TradersRulesEngine.getValidRobberHexes(
+                        moverId = pid,
+                        currentRobberHex = s.robberHex,
+                        board = s.board,
+                        players = s.players,
+                        buildings = s.buildings,
+                        longestRoadOwner = s.longestRoadOwner,
+                        largestArmyOwner = s.largestArmyOwner,
+                        metropolises = s.metropolises,
+                        merchant = s.merchant,
+                        harbormasterOwner = s.harbormasterOwner
+                    )
+                    if (hexId !in validRobberHexes) return
                     recordUndoAction(s = s, actionLabel = "Move Robber", restoreUiMode = s.uiMode)
                     val isBishop = s.bishopMoveActive
                     activeTurnJob = viewModelScope.launch {
@@ -5032,19 +5071,22 @@ class GameViewModel : ViewModel() {
             )
             return
         }
-        val moveMode = if (sNow.board.expansionMode.hasSeafarers) UiMode.MOVE_ROBBER_OR_PIRATE else UiMode.MOVE_ROBBER
         val rollerIsHuman = sNow.players.getOrNull(rollerId)?.isHuman == true
         if (rollerIsHuman) {
-            _state.update { it.copy(uiMode = moveMode) }
             val who = actorLabel(rollerId, sNow)
             val prompt = if (sNow.board.expansionMode.hasSeafarers) {
                 "$who rolled a 7! Tap a land hex to move the Robber or a sea hex to move the Pirate."
             } else {
                 "$who rolled a 7! Tap any highlighted hex to move the Robber."
             }
-            addLog(prompt, AncientGlyph.ROBBER)
+            enterRobberMoveOrSkip(
+                moverId = rollerId,
+                allowPirate = sNow.board.expansionMode.hasSeafarers,
+                moveLogPrompt = prompt,
+                moveLogGlyph = AncientGlyph.ROBBER
+            )
         } else {
-            val (movePirate, targetHex) = ExpansionAiEngine.chooseRobberOrPirateTarget(
+            val target = ExpansionAiEngine.chooseRobberOrPirateTarget(
                 aiId = rollerId,
                 robberHex = sNow.robberHex,
                 pirateHex = sNow.pirateHex,
@@ -5060,12 +5102,69 @@ class GameViewModel : ViewModel() {
                 merchant = sNow.merchant,
                 harbormasterOwner = sNow.harbormasterOwner
             )
-            if (movePirate) {
-                executePirateArrival(rollerId, targetHex)
+            if (target == null) {
+                addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
             } else {
-                executeRobberArrival(rollerId, targetHex)
+                val (movePirate, targetHex) = target
+                if (movePirate) {
+                    executePirateArrival(rollerId, targetHex)
+                } else {
+                    executeRobberArrival(rollerId, targetHex)
+                }
             }
         }
+    }
+
+    private fun enterRobberMoveOrSkip(
+        moverId: Int,
+        allowPirate: Boolean,
+        isBishop: Boolean = false,
+        moveLogPrompt: String,
+        moveLogGlyph: AncientGlyph = AncientGlyph.ROBBER
+    ): Boolean {
+        val s = _state.value
+        val validRobber = TradersRulesEngine.getValidRobberHexes(
+            moverId = moverId,
+            currentRobberHex = s.robberHex,
+            board = s.board,
+            players = s.players,
+            buildings = s.buildings,
+            longestRoadOwner = s.longestRoadOwner,
+            largestArmyOwner = s.largestArmyOwner,
+            metropolises = s.metropolises,
+            merchant = s.merchant,
+            harbormasterOwner = s.harbormasterOwner
+        )
+        val validPirate = if (allowPirate && s.board.expansionMode.hasSeafarers) {
+            TradersRulesEngine.getValidPirateHexes(
+                moverId = moverId,
+                currentPirateHex = s.pirateHex,
+                board = s.board,
+                players = s.players,
+                buildings = s.buildings,
+                ships = s.ships,
+                longestRoadOwner = s.longestRoadOwner,
+                largestArmyOwner = s.largestArmyOwner,
+                metropolises = s.metropolises,
+                merchant = s.merchant,
+                harbormasterOwner = s.harbormasterOwner
+            )
+        } else emptyList()
+
+        if (validRobber.isEmpty() && validPirate.isEmpty()) {
+            _state.update { it.copy(uiMode = UiMode.IDLE, bishopMoveActive = false) }
+            addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+            return false
+        }
+
+        val nextMode = if (allowPirate && s.board.expansionMode.hasSeafarers && validPirate.isNotEmpty()) {
+            UiMode.MOVE_ROBBER_OR_PIRATE
+        } else {
+            UiMode.MOVE_ROBBER
+        }
+        _state.update { it.copy(uiMode = nextMode, bishopMoveActive = isBishop) }
+        addLog(moveLogPrompt, moveLogGlyph)
+        return true
     }
 
     fun confirmHumanDiscard(
@@ -5146,9 +5245,12 @@ class GameViewModel : ViewModel() {
                         runAITurn()
                     }
                 } else if (curr.players.getOrNull(curr.currentPlayer)?.isHuman == true) {
-                    val moveMode = if (curr.board.expansionMode.hasSeafarers) UiMode.MOVE_ROBBER_OR_PIRATE else UiMode.MOVE_ROBBER
-                    _state.update { it.copy(uiMode = moveMode) }
-                    addLog("${actorLabel(curr.currentPlayer)} rolled a 7! Tap a hex to move the Robber.")
+                    enterRobberMoveOrSkip(
+                        moverId = curr.currentPlayer,
+                        allowPirate = curr.board.expansionMode.hasSeafarers,
+                        moveLogPrompt = "${actorLabel(curr.currentPlayer)} rolled a 7! Tap a hex to move the Robber.",
+                        moveLogGlyph = AncientGlyph.ROBBER
+                    )
                 } else {
                     runAITurn()
                 }
@@ -5207,7 +5309,13 @@ class GameViewModel : ViewModel() {
             thiefId = thiefId,
             board = s.board,
             ships = s.ships,
-            players = s.players
+            players = s.players,
+            buildings = s.buildings,
+            longestRoadOwner = s.longestRoadOwner,
+            largestArmyOwner = s.largestArmyOwner,
+            metropolises = s.metropolises,
+            merchant = s.merchant,
+            harbormasterOwner = s.harbormasterOwner
         )
         if (targets.isEmpty()) {
             addLog("${s.players[thiefId].name} sailed the Pirate to open sea.", AncientGlyph.PIRATE)
@@ -5255,7 +5363,12 @@ class GameViewModel : ViewModel() {
             thiefId = thiefId,
             board = s.board,
             buildings = s.buildings,
-            players = s.players
+            players = s.players,
+            longestRoadOwner = s.longestRoadOwner,
+            largestArmyOwner = s.largestArmyOwner,
+            metropolises = s.metropolises,
+            merchant = s.merchant,
+            harbormasterOwner = s.harbormasterOwner
         )
         if (targets.isEmpty()) {
             addLog("${s.players[thiefId].name} moved the Robber (no cards to steal).")
@@ -6659,13 +6772,12 @@ class GameViewModel : ViewModel() {
         when (card) {
             DevCardType.KNIGHT -> {
                 updateAwardsAndCheckState()
-                val moveMode = if (_state.value.board.expansionMode.hasSeafarers) {
-                    UiMode.MOVE_ROBBER_OR_PIRATE
-                } else {
-                    UiMode.MOVE_ROBBER
-                }
-                addLog("$who played a Knight! Move the Robber.", AncientGlyph.SWORD)
-                _state.update { it.copy(uiMode = moveMode) }
+                enterRobberMoveOrSkip(
+                    moverId = pid,
+                    allowPirate = _state.value.board.expansionMode.hasSeafarers,
+                    moveLogPrompt = "$who played a Knight! Move the Robber.",
+                    moveLogGlyph = AncientGlyph.SWORD
+                )
                 checkVictory()
             }
             DevCardType.ROAD_BUILDING -> {
@@ -6958,17 +7070,20 @@ class GameViewModel : ViewModel() {
         ) return
         recordUndoAction(s = s, actionLabel = "Chase Robber", restoreUiMode = UiMode.IDLE)
         _state.update { st ->
-            val moveMode = if (st.board.expansionMode.hasSeafarers) UiMode.MOVE_ROBBER_OR_PIRATE else UiMode.MOVE_ROBBER
             st.copy(
                 knights = st.knights + (vertexId to knight.copy(isActive = false, actedTurn = st.turnNumber)),
                 activeModal = null,
-                highlightedKnightVertex = null,
-                uiMode = moveMode
+                highlightedKnightVertex = null
             )
         }
         SoundSynthesizer.sfxKnightAction()
         if (isLocalHudPlayer(pid, s)) emitHaptic(TactilePulse.BRONZE_CONFIRM)
-        addLog("${actorLabel(pid)}'s ${knight.tierName} Knight chased away the Robber! Tap a hex to relocate it.", AncientGlyph.SWORD)
+        enterRobberMoveOrSkip(
+            moverId = pid,
+            allowPirate = _state.value.board.expansionMode.hasSeafarers,
+            moveLogPrompt = "${actorLabel(pid)}'s ${knight.tierName} Knight chased away the Robber! Tap a hex to relocate it.",
+            moveLogGlyph = AncientGlyph.SWORD
+        )
     }
 
     fun upgradeCityImprovement(track: CityImprovementTrack) {
@@ -7183,8 +7298,13 @@ class GameViewModel : ViewModel() {
                 addLog("Warlord activated all of $who's Knights for free!", AncientGlyph.SHIELD)
             }
             ProgressCardType.BISHOP -> {
-                _state.update { it.copy(bishopMoveActive = true, uiMode = UiMode.MOVE_ROBBER) }
-                addLog("Bishop: move the Robber to steal 1 card from every adjacent rival!", AncientGlyph.ROBBER)
+                enterRobberMoveOrSkip(
+                    moverId = pid,
+                    allowPirate = false,
+                    isBishop = true,
+                    moveLogPrompt = "Bishop: move the Robber to steal 1 card from every adjacent rival!",
+                    moveLogGlyph = AncientGlyph.ROBBER
+                )
             }
             ProgressCardType.DIPLOMAT -> {
                 _state.update { it.copy(uiMode = UiMode.DIPLOMAT_REMOVE_ROAD) }
@@ -8019,9 +8139,9 @@ class GameViewModel : ViewModel() {
                             val beforeRes = localBefore?.res ?: emptyMap()
                             val beforeComm = localBefore?.commodities ?: emptyMap()
                             var movedPirate = false
-                            val chosenTargetHex: Int
+                            var chosenTargetHex: Int? = null
                             if (isSeafarers) {
-                                val (movePirate, targetHex) = ExpansionAiEngine.chooseRobberOrPirateTarget(
+                                val target = ExpansionAiEngine.chooseRobberOrPirateTarget(
                                     aiId = pid,
                                     robberHex = sAfterKnight.robberHex,
                                     pirateHex = sAfterKnight.pirateHex,
@@ -8037,12 +8157,17 @@ class GameViewModel : ViewModel() {
                                     merchant = sAfterKnight.merchant,
                                     harbormasterOwner = sAfterKnight.harbormasterOwner
                                 )
-                                movedPirate = movePirate
-                                chosenTargetHex = targetHex
-                                if (movePirate) executePirateArrival(pid, targetHex)
-                                else executeRobberArrival(pid, targetHex)
+                                if (target == null) {
+                                    addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+                                } else {
+                                    val (movePirate, targetHex) = target
+                                    movedPirate = movePirate
+                                    chosenTargetHex = targetHex
+                                    if (movePirate) executePirateArrival(pid, targetHex)
+                                    else executeRobberArrival(pid, targetHex)
+                                }
                             } else {
-                                val targetHex = AiStrategyEngine.chooseRobberHex(
+                                val targetHex = AiStrategyEngine.chooseRobberHexOrNull(
                                     aiId = pid,
                                     robberHex = sAfterKnight.robberHex,
                                     vpTarget = sAfterKnight.vpTarget,
@@ -8056,15 +8181,21 @@ class GameViewModel : ViewModel() {
                                     merchant = sAfterKnight.merchant,
                                     harbormasterOwner = sAfterKnight.harbormasterOwner
                                 )
-                                chosenTargetHex = targetHex
-                                executeRobberArrival(pid, targetHex)
+                                if (targetHex == null) {
+                                    addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+                                } else {
+                                    chosenTargetHex = targetHex
+                                    executeRobberArrival(pid, targetHex)
+                                }
                             }
                             val sPostKnight = _state.value
                             val localAfter = sPostKnight.players.getOrNull(localSeat)
                             val lostRes = diffLostResources(beforeRes, localAfter?.res ?: emptyMap())
                             val lostComm = diffLostCommodities(beforeComm, localAfter?.commodities ?: emptyMap())
-                            val hexTile = sPostKnight.board.hexes.getOrNull(chosenTargetHex)
-                            val touchedLocal = if (movedPirate) {
+                            val hexTile = chosenTargetHex?.let { sPostKnight.board.hexes.getOrNull(it) }
+                            val touchedLocal = if (chosenTargetHex == null) {
+                                false
+                            } else if (movedPirate) {
                                 hexTile != null && sPostKnight.board.edges.any { e ->
                                     chosenTargetHex in e.hexes && sPostKnight.ships[e.id]?.owner == localSeat
                                 }
@@ -8666,7 +8797,7 @@ class GameViewModel : ViewModel() {
                             addLog("$aiName's ${k.tierName} Knight chased away the Robber!", AncientGlyph.SWORD)
                             val sChaseNow = _state.value
                             if (isSeafarers) {
-                                val (movePirate, targetHex) = ExpansionAiEngine.chooseRobberOrPirateTarget(
+                                val target = ExpansionAiEngine.chooseRobberOrPirateTarget(
                                     aiId = pid,
                                     robberHex = sChaseNow.robberHex,
                                     pirateHex = sChaseNow.pirateHex,
@@ -8682,10 +8813,15 @@ class GameViewModel : ViewModel() {
                                     merchant = sChaseNow.merchant,
                                     harbormasterOwner = sChaseNow.harbormasterOwner
                                 )
-                                if (movePirate) executePirateArrival(pid, targetHex)
-                                else executeRobberArrival(pid, targetHex)
+                                if (target == null) {
+                                    addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+                                } else {
+                                    val (movePirate, targetHex) = target
+                                    if (movePirate) executePirateArrival(pid, targetHex)
+                                    else executeRobberArrival(pid, targetHex)
+                                }
                             } else {
-                                val targetHex = AiStrategyEngine.chooseRobberHex(
+                                val targetHex = AiStrategyEngine.chooseRobberHexOrNull(
                                     aiId = pid,
                                     robberHex = sChaseNow.robberHex,
                                     vpTarget = sChaseNow.vpTarget,
@@ -8699,7 +8835,11 @@ class GameViewModel : ViewModel() {
                                     merchant = sChaseNow.merchant,
                                     harbormasterOwner = sChaseNow.harbormasterOwner
                                 )
-                                executeRobberArrival(pid, targetHex)
+                                if (targetHex == null) {
+                                    addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+                                } else {
+                                    executeRobberArrival(pid, targetHex)
+                                }
                             }
                             if (checkVictory()) return@launch
                             delay(speedDelay(460))
@@ -9425,7 +9565,7 @@ class GameViewModel : ViewModel() {
                 val localSeat = cur.localSeatId
                 val beforeRes = cur.players.getOrNull(localSeat)?.res ?: emptyMap()
                 val beforeComm = cur.players.getOrNull(localSeat)?.commodities ?: emptyMap()
-                val targetHex = AiStrategyEngine.chooseRobberHex(
+                val targetHex = AiStrategyEngine.chooseRobberHexOrNull(
                     aiId = pid,
                     robberHex = cur.robberHex,
                     vpTarget = cur.vpTarget,
@@ -9439,6 +9579,10 @@ class GameViewModel : ViewModel() {
                     merchant = cur.merchant,
                     harbormasterOwner = cur.harbormasterOwner
                 )
+                if (targetHex == null) {
+                    addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+                    return
+                }
                 executeRobberArrival(pid, targetHex, stealFromAll = true)
                 val post = _state.value
                 val afterLocal = post.players.getOrNull(localSeat)

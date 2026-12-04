@@ -253,7 +253,8 @@ internal object SaveJsonCodec {
                 "tradersConfig" to linkedMapOf(
                     "enableHarbormaster" to summary.tradersConfig.enableHarbormaster,
                     "enableEventCards" to summary.tradersConfig.enableEventCards,
-                    "enableFishermen" to summary.tradersConfig.enableFishermen
+                    "enableFishermen" to summary.tradersConfig.enableFishermen,
+                    "enableFriendlyRobber" to summary.tradersConfig.enableFriendlyRobber
                 )
             ),
             "config" to linkedMapOf(
@@ -269,7 +270,8 @@ internal object SaveJsonCodec {
                 "tradersConfig" to linkedMapOf(
                     "enableHarbormaster" to state.tradersConfig.enableHarbormaster,
                     "enableEventCards" to state.tradersConfig.enableEventCards,
-                    "enableFishermen" to state.tradersConfig.enableFishermen
+                    "enableFishermen" to state.tradersConfig.enableFishermen,
+                    "enableFriendlyRobber" to state.tradersConfig.enableFriendlyRobber
                 ),
                 "randomizerConfig" to linkedMapOf(
                     "randomizeHexes" to state.randomizerConfig.randomizeHexes,
@@ -549,7 +551,8 @@ internal object SaveJsonCodec {
         val tradersConfig = TradersVariantConfig(
             enableHarbormaster = tradersObj.boolOr("enableHarbormaster", false),
             enableEventCards = tradersObj.boolOr("enableEventCards", false),
-            enableFishermen = tradersObj.boolOr("enableFishermen", false)
+            enableFishermen = tradersObj.boolOr("enableFishermen", false),
+            enableFriendlyRobber = tradersObj.boolOr("enableFriendlyRobber", false)
         )
 
         val terrains = (boardObj["hexTerrains"] as? List<Any?>)?.mapNotNull {

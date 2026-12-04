@@ -7,12 +7,15 @@ import com.example.model.BUILD_COST_ROAD
 import com.example.model.BUILD_COST_SETTLEMENT
 import com.example.model.Building
 import com.example.model.BuildingType
+import com.example.model.CityImprovementTrack
 import com.example.model.CommodityType
 import com.example.model.DevCardType
 import com.example.model.EdgeTerrain
 import com.example.model.GameBoard
 import com.example.model.HarborType
 import com.example.model.KnightPiece
+import com.example.model.MerchantPiece
+import com.example.model.MetropolisClaim
 import com.example.model.PIPS
 import com.example.model.PlayerState
 import com.example.model.ResourceType
@@ -255,13 +258,33 @@ object CatanRulesEngine {
         thiefId: Int,
         board: GameBoard,
         buildings: Map<Int, Building>,
-        players: List<PlayerState>
+        players: List<PlayerState>,
+        longestRoadOwner: Int? = null,
+        largestArmyOwner: Int? = null,
+        metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
+        merchant: MerchantPiece? = null,
+        harbormasterOwner: Int? = null
     ): List<Int> {
+        val hex = board.hexes.getOrNull(hexId) ?: return emptyList()
         val set = linkedSetOf<Int>()
-        board.hexes[hexId].vertices.forEach { vid ->
+        hex.vertices.forEach { vid ->
             val b = buildings[vid]
             if (b != null && b.owner != thiefId && players[b.owner].totalCards > 0) {
-                set.add(b.owner)
+                val protected = board.tradersConfig.enableFriendlyRobber &&
+                    TradersRulesEngine.isPlayerProtectedByFriendlyRobber(
+                        pid = b.owner,
+                        board = board,
+                        players = players,
+                        buildings = buildings,
+                        longestRoadOwner = longestRoadOwner,
+                        largestArmyOwner = largestArmyOwner,
+                        metropolises = metropolises,
+                        merchant = merchant,
+                        harbormasterOwner = harbormasterOwner
+                    )
+                if (!protected) {
+                    set.add(b.owner)
+                }
             }
         }
         return set.toList()
@@ -321,7 +344,16 @@ object CatanRulesEngine {
         longestRoadOwner: Int?,
         largestArmyOwner: Int?
     ): Int {
-        val landHexes = board.hexes.filter { it.isVisibleLand && it.terrain.isRobberAllowed && it.id != robberHex }
+        val validIds = TradersRulesEngine.getValidRobberHexes(
+            moverId = aiId,
+            currentRobberHex = robberHex,
+            board = board,
+            players = players,
+            buildings = buildings,
+            longestRoadOwner = longestRoadOwner,
+            largestArmyOwner = largestArmyOwner
+        )
+        val landHexes = validIds.mapNotNull { board.hexes.getOrNull(it) }
         if (landHexes.isEmpty()) return robberHex
         var bestId = landHexes.first().id
         var bestScore = -999f

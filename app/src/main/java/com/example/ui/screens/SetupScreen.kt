@@ -716,6 +716,18 @@ private fun SetupMatchOptionsContent(
                                     .fillMaxWidth()
                                     .testTag("toggle_fishermen")
                             )
+                            val friendlyThreshold = TradersRulesEngine.friendlyRobberThreshold(state.expansionMode)
+                            TradersVariantToggleCard(
+                                title = "Friendly Robber",
+                                subtitle = "Protects rivals at ≤$friendlyThreshold visible VP from Robber & Pirate · 7-discards unchanged",
+                                glyph = AncientGlyph.SHIELD,
+                                active = state.tradersConfig.enableFriendlyRobber,
+                                accentColor = Emerald400,
+                                onClick = { viewModel.toggleFriendlyRobber() },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("toggle_friendly_robber")
+                            )
                         }
 
                         // Row 1: Players & AI Speed

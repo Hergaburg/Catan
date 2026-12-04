@@ -504,8 +504,57 @@ object AiStrategyEngine {
         metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
         merchant: MerchantPiece? = null,
         harbormasterOwner: Int? = null
-    ): Int {
-        if (difficulty == AiDifficulty.MEDIUM && metropolises.isEmpty() && merchant == null && harbormasterOwner == null) {
+    ): Int = chooseRobberHexOrNull(
+        aiId = aiId,
+        robberHex = robberHex,
+        vpTarget = vpTarget,
+        difficulty = difficulty,
+        board = board,
+        buildings = buildings,
+        players = players,
+        longestRoadOwner = longestRoadOwner,
+        largestArmyOwner = largestArmyOwner,
+        rng = rng,
+        metropolises = metropolises,
+        merchant = merchant,
+        harbormasterOwner = harbormasterOwner
+    ) ?: robberHex
+
+    fun chooseRobberHexOrNull(
+        aiId: Int,
+        robberHex: Int,
+        vpTarget: Int,
+        difficulty: AiDifficulty,
+        board: GameBoard,
+        buildings: Map<Int, Building>,
+        players: List<PlayerState>,
+        longestRoadOwner: Int?,
+        largestArmyOwner: Int?,
+        rng: Random = Random.Default,
+        metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
+        merchant: MerchantPiece? = null,
+        harbormasterOwner: Int? = null
+    ): Int? {
+        val validHexIds = TradersRulesEngine.getValidRobberHexes(
+            moverId = aiId,
+            currentRobberHex = robberHex,
+            board = board,
+            players = players,
+            buildings = buildings,
+            longestRoadOwner = longestRoadOwner,
+            largestArmyOwner = largestArmyOwner,
+            metropolises = metropolises,
+            merchant = merchant,
+            harbormasterOwner = harbormasterOwner
+        )
+        if (validHexIds.isEmpty()) return null
+
+        if (difficulty == AiDifficulty.MEDIUM &&
+            metropolises.isEmpty() &&
+            merchant == null &&
+            harbormasterOwner == null &&
+            !board.tradersConfig.enableFriendlyRobber
+        ) {
             return CatanRulesEngine.chooseAIRobberHex(
                 aiId = aiId,
                 robberHex = robberHex,
@@ -537,8 +586,8 @@ object AiStrategyEngine {
         val topOpponentVp = opponentVps.values.maxOrNull() ?: 0
         val metroVertices = metropolises.values.associateBy { it.vertexId }
 
-        val scoredHexes = board.hexes
-            .filter { it.isVisibleLand && it.terrain.isRobberAllowed && it.id != robberHex }
+        val scoredHexes = validHexIds
+            .mapNotNull { board.hexes.getOrNull(it) }
             .map { h ->
                 val pips = (PIPS[h.number] ?: 0).toFloat()
                 val goldBoost = if (h.terrain == TerrainType.GOLD) 1.6f else 1.0f
@@ -614,6 +663,7 @@ object AiStrategyEngine {
             }
             .sortedByDescending { it.second }
 
+        if (scoredHexes.isEmpty()) return null
         return if (difficulty == AiDifficulty.EASY) {
             val pool = minOf(3, scoredHexes.size)
             scoredHexes[rng.nextInt(pool)].first
@@ -790,6 +840,22 @@ object AiStrategyEngine {
             largestArmyOwner != aiId &&
             (largestArmyOwner == null || (ai.knights + 1) > maxOtherKnights)
         val defendsArmy = largestArmyOwner == aiId && maxOtherKnights >= ai.knights
+
+        if (board.tradersConfig.enableFriendlyRobber && !wouldClaimArmy && !defendsArmy) {
+            val validRobberHexes = TradersRulesEngine.getValidRobberHexes(
+                moverId = aiId,
+                currentRobberHex = robberHex,
+                board = board,
+                players = players,
+                buildings = buildings,
+                longestRoadOwner = longestRoadOwner,
+                largestArmyOwner = largestArmyOwner,
+                metropolises = metropolises,
+                merchant = merchant,
+                harbormasterOwner = harbormasterOwner
+            )
+            if (validRobberHexes.isEmpty()) return false
+        }
 
         return when (difficulty) {
             AiDifficulty.EASY -> blockedMine && rng.nextFloat() < 0.55f

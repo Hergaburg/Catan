@@ -115,14 +115,34 @@ object ExpansionRulesEngine {
         thiefId: Int,
         board: GameBoard,
         ships: Map<Int, ShipPiece>,
-        players: List<PlayerState>
+        players: List<PlayerState>,
+        buildings: Map<Int, Building> = emptyMap(),
+        longestRoadOwner: Int? = null,
+        largestArmyOwner: Int? = null,
+        metropolises: Map<CityImprovementTrack, MetropolisClaim> = emptyMap(),
+        merchant: MerchantPiece? = null,
+        harbormasterOwner: Int? = null
     ): List<Int> {
         val hex = board.hexes.getOrNull(hexId) ?: return emptyList()
         val set = linkedSetOf<Int>()
         hex.edges.forEach { eid ->
             val owner = ships[eid]?.owner ?: return@forEach
             if (owner != thiefId && players[owner].totalCards > 0) {
-                set.add(owner)
+                val protected = board.tradersConfig.enableFriendlyRobber &&
+                    TradersRulesEngine.isPlayerProtectedByFriendlyRobber(
+                        pid = owner,
+                        board = board,
+                        players = players,
+                        buildings = buildings,
+                        longestRoadOwner = longestRoadOwner,
+                        largestArmyOwner = largestArmyOwner,
+                        metropolises = metropolises,
+                        merchant = merchant,
+                        harbormasterOwner = harbormasterOwner
+                    )
+                if (!protected) {
+                    set.add(owner)
+                }
             }
         }
         return set.toList()
