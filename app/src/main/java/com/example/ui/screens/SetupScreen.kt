@@ -321,142 +321,219 @@ private fun SetupCrestBanner(
         border = BorderStroke(1.5.dp, BronzeHairlineBright),
         shadowElevation = 6.dp
     ) {
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = if (compact) 68.dp else 92.dp)
+                .heightIn(min = if (compact) 78.dp else 98.dp)
         ) {
+            val isWideBanner = maxWidth >= 460.dp
+            val titleFontSize = when {
+                maxWidth < 300.dp -> 17.sp
+                compact -> 20.sp
+                else -> 24.sp
+            }
+            val titleTracking = when {
+                maxWidth < 300.dp -> 1.4.sp
+                compact -> 2.0.sp
+                else -> 2.6.sp
+            }
+            val controlHeight = if (compact) 38.dp else 40.dp
+
             Image(
                 painter = painterResource(id = R.drawable.img_menu_hero_banner),
                 contentDescription = "Gothic island citadel panorama",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize()
             )
-            // Pitch-obsidian scrim along the left so title and obsidian controls stay crisp
+            // Pitch-obsidian scrim so the full title and obsidian controls stay crisp
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(
-                                Color(0xCC09070D),
-                                Color(0x780B0810),
-                                Color(0x380B0810)
+                                Color(0xD409070D),
+                                Color(0x8A0B0810),
+                                Color(0x450B0810)
                             )
                         )
                     )
             )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.Center)
-                    .padding(
-                        horizontal = if (compact) 11.dp else 14.dp,
-                        vertical = if (compact) 8.dp else 12.dp
-                    ),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "HEXBOUND",
-                        fontFamily = CinzelFontFamily,
-                        fontWeight = FontWeight.Black,
-                        fontSize = if (compact) 18.sp else 24.sp,
-                        color = Color(0xFFF4ECE0),
-                        letterSpacing = if (compact) 2.0.sp else 2.6.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (!compact) {
-                        Text(
-                            text = "Trade • Build • Conquer the Realm",
-                            fontFamily = LoraFontFamily,
-                            color = Color(0xFFDCCFC0),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            val audioButton: @Composable () -> Unit = {
+                Box(
+                    modifier = Modifier
+                        .size(controlHeight)
+                        .clip(AncientShapes.Button)
+                        .background(ObsidianMatteRaised.copy(alpha = 0.94f))
+                        .border(1.dp, BronzeHairlineBright, AncientShapes.Button)
+                        .clickable { viewModel.toggleSound() }
+                        .testTag("setup_audio_button"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(if (compact) 40.dp else 44.dp)
-                            .clip(AncientShapes.Button)
-                            .background(ObsidianMatteRaised.copy(alpha = 0.94f))
-                            .border(1.dp, BronzeHairlineBright, AncientShapes.Button)
-                            .clickable { viewModel.toggleSound() }
-                            .testTag("setup_audio_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        AncientGlyphIcon(
-                            glyph = if (state.soundEnabled) AncientGlyph.SOUND_ON else AncientGlyph.SOUND_OFF,
-                            tint = if (state.soundEnabled) BronzeGoldTrim else Slate400,
-                            size = 16.dp,
-                            contentDescription = if (state.soundEnabled) "Mute sound" else "Enable sound"
-                        )
-                    }
+                    AncientGlyphIcon(
+                        glyph = if (state.soundEnabled) AncientGlyph.SOUND_ON else AncientGlyph.SOUND_OFF,
+                        tint = if (state.soundEnabled) BronzeGoldTrim else Slate400,
+                        size = 16.dp,
+                        contentDescription = if (state.soundEnabled) "Mute sound" else "Enable sound"
+                    )
+                }
+            }
 
-                    if (showSavesPill) {
-                        Row(
-                            modifier = Modifier
-                                .heightIn(min = if (compact) 40.dp else 44.dp)
-                                .clip(AncientShapes.Button)
-                                .background(ObsidianMatteRaised.copy(alpha = 0.94f))
-                                .border(1.dp, Emerald400.copy(alpha = 0.8f), AncientShapes.Button)
-                                .clickable { viewModel.openModal(ActiveModal.SaveLoad) }
-                                .testTag("setup_open_saves_button")
-                                .padding(horizontal = 9.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            AncientGlyphIcon(
-                                glyph = AncientGlyph.SCROLL,
-                                tint = Emerald400,
-                                size = 14.dp,
-                                contentDescription = "Local Saves"
-                            )
-                            Text(
-                                text = "Saves (${state.savedSlots.size})",
-                                color = Slate100,
-                                fontSize = if (compact) 10.sp else 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                maxLines = 1
-                            )
-                        }
-                    }
-
+            val secondaryPills: @Composable () -> Unit = {
+                if (showSavesPill) {
                     Row(
                         modifier = Modifier
-                            .heightIn(min = if (compact) 40.dp else 44.dp)
+                            .heightIn(min = controlHeight)
                             .clip(AncientShapes.Button)
                             .background(ObsidianMatteRaised.copy(alpha = 0.94f))
-                            .border(1.dp, BronzeHairlineBright, AncientShapes.Button)
-                            .clickable { viewModel.openModal(ActiveModal.Rules) }
-                            .testTag("setup_rules_button")
+                            .border(1.dp, Emerald400.copy(alpha = 0.8f), AncientShapes.Button)
+                            .clickable { viewModel.openModal(ActiveModal.SaveLoad) }
+                            .testTag("setup_open_saves_button")
                             .padding(horizontal = 9.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
                         AncientGlyphIcon(
-                            glyph = AncientGlyph.ALMANAC,
-                            tint = BronzeGoldTrim,
+                            glyph = AncientGlyph.SCROLL,
+                            tint = Emerald400,
                             size = 14.dp,
-                            contentDescription = "Almanac"
+                            contentDescription = "Local Saves"
                         )
                         Text(
-                            text = "Almanac",
-                            color = Amber200,
+                            text = "Saves (${state.savedSlots.size})",
+                            color = Slate100,
                             fontSize = if (compact) 10.sp else 11.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1
                         )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = controlHeight)
+                        .clip(AncientShapes.Button)
+                        .background(ObsidianMatteRaised.copy(alpha = 0.94f))
+                        .border(1.dp, BronzeHairlineBright, AncientShapes.Button)
+                        .clickable { viewModel.openModal(ActiveModal.Rules) }
+                        .testTag("setup_rules_button")
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.ALMANAC,
+                        tint = BronzeGoldTrim,
+                        size = 14.dp,
+                        contentDescription = "Almanac"
+                    )
+                    Text(
+                        text = "Almanac",
+                        color = Amber200,
+                        fontSize = if (compact) 10.sp else 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            if (isWideBanner) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.Center)
+                        .padding(
+                            horizontal = if (compact) 12.dp else 14.dp,
+                            vertical = if (compact) 9.dp else 12.dp
+                        ),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "HEXBOUND",
+                            fontFamily = CinzelFontFamily,
+                            fontWeight = FontWeight.Black,
+                            fontSize = titleFontSize,
+                            color = Color(0xFFF4ECE0),
+                            letterSpacing = titleTracking,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        if (!compact) {
+                            Text(
+                                text = "Trade • Build • Conquer the Realm",
+                                fontFamily = LoraFontFamily,
+                                color = Color(0xFFDCCFC0),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        audioButton()
+                        secondaryPills()
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.Center)
+                        .padding(
+                            horizontal = if (compact) 11.dp else 14.dp,
+                            vertical = if (compact) 8.dp else 10.dp
+                        ),
+                    verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        ) {
+                            Text(
+                                text = "HEXBOUND",
+                                fontFamily = CinzelFontFamily,
+                                fontWeight = FontWeight.Black,
+                                fontSize = titleFontSize,
+                                color = Color(0xFFF4ECE0),
+                                letterSpacing = titleTracking,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            if (!compact) {
+                                Text(
+                                    text = "Trade • Build • Conquer the Realm",
+                                    fontFamily = LoraFontFamily,
+                                    color = Color(0xFFDCCFC0),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        audioButton()
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        secondaryPills()
                     }
                 }
             }
