@@ -8,11 +8,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 import com.example.R
 
+/** Monumental carved serif for island titles, banners, card ribbons, and award plaques. */
 val CinzelFontFamily = FontFamily(
     Font(R.font.cinzel, FontWeight.Bold),
     Font(R.font.cinzel, FontWeight.Black)
 )
 
+/** Warm classic book serif for parchment flavor text, rules notes, and card descriptions. */
+val LoraFontFamily = FontFamily(
+    Font(R.font.lora, FontWeight.Normal),
+    Font(R.font.lora, FontWeight.Medium),
+    Font(R.font.lora, FontWeight.SemiBold),
+    Font(R.font.lora, FontWeight.Bold)
+)
+
+/** Clean humanist sans for razor-sharp small numeric HUD badges, ratios, and timers. */
 val InterFontFamily = FontFamily(
     Font(R.font.inter, FontWeight.Normal),
     Font(R.font.inter, FontWeight.SemiBold),
@@ -41,13 +51,13 @@ val Typography = Typography(
         lineHeight = 24.sp
     ),
     titleMedium = TextStyle(
-        fontFamily = InterFontFamily,
-        fontWeight = FontWeight.ExtraBold,
-        fontSize = 14.sp,
-        lineHeight = 18.sp
+        fontFamily = LoraFontFamily,
+        fontWeight = FontWeight.Bold,
+        fontSize = 14.5.sp,
+        lineHeight = 19.sp
     ),
     bodyLarge = TextStyle(
-        fontFamily = InterFontFamily,
+        fontFamily = LoraFontFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 20.sp

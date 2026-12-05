@@ -68,6 +68,7 @@ import com.example.ui.components.AncientGlyphIcon
 import com.example.ui.components.BoardViewportTransform
 import com.example.ui.components.CityImprovementTrackDockStrip
 import com.example.ui.components.LanInGameStatusBar
+import com.example.ui.components.MultiplayerTurnTimerStrip
 import com.example.ui.components.ResourceHandCard
 import com.example.ui.theme.Amber200
 import com.example.ui.theme.Amber300
@@ -149,6 +150,9 @@ internal fun LandscapeGameLayout(
         ) {
             if (state.playMode.isLan) {
                 LanInGameStatusBar(state = state, viewModel = viewModel)
+            }
+            if (state.turnTimer.active) {
+                MultiplayerTurnTimerStrip(state = state)
             }
             GameBoardStage(
                 state = state,
@@ -569,7 +573,7 @@ private fun LandscapeRightCommandRail(
                     }
                     if (isSeafarers) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                            AncientGlyphIcon(AncientGlyph.SHIP, tint = Color(0xFF38BDF8), size = layoutProfile.handCounterGlyphSize)
+                            AncientGlyphIcon(AncientGlyph.SHIP, tint = Color(0xFF7CB4CE), size = layoutProfile.handCounterGlyphSize)
                             Text("${p.shipsLeft}", color = Slate300, fontSize = layoutProfile.handChipFontSize, fontWeight = FontWeight.Bold)
                         }
                     }
@@ -829,7 +833,7 @@ private fun LandscapeRightCommandRail(
                             label = "Ship",
                             enabled = canShip,
                             highlighted = state.uiMode == UiMode.BUILD_SHIP,
-                            glyphTint = Color(0xFF38BDF8),
+                            glyphTint = Color(0xFF7CB4CE),
                             onClick = { viewModel.toggleBuildMode(UiMode.BUILD_SHIP) },
                             tag = "act_ship_button",
                             height = layoutProfile.actionButtonHeight,
@@ -843,7 +847,7 @@ private fun LandscapeRightCommandRail(
                             label = "Sail",
                             enabled = canSailShip,
                             highlighted = state.uiMode == UiMode.MOVE_SHIP_SELECT || state.uiMode == UiMode.MOVE_SHIP_DEST,
-                            glyphTint = Color(0xFF38BDF8),
+                            glyphTint = Color(0xFF7CB4CE),
                             onClick = { viewModel.toggleBuildMode(UiMode.MOVE_SHIP_SELECT) },
                             tag = "act_sail_ship_button",
                             height = layoutProfile.actionButtonHeight,

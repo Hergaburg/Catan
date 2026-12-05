@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -42,10 +43,13 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.audio.SoundSynthesizer
 import com.example.data.LocalSaveStore
 import com.example.domain.CatanRulesEngine
@@ -60,6 +64,7 @@ import com.example.model.DevCardType
 import com.example.model.GamePhase
 import com.example.model.HarborType
 import com.example.model.HumanTradeOffer
+import com.example.model.PlayMode
 import com.example.model.PlayerState
 import com.example.model.RIVAL_PERSONAS
 import com.example.model.ResourceType
@@ -84,6 +89,7 @@ import com.example.ui.theme.BronzeHairlineDim
 import com.example.ui.theme.CinzelFontFamily
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.Emerald500
+import com.example.ui.theme.LoraFontFamily
 import com.example.ui.theme.ObsidianMatteDeep
 import com.example.ui.theme.ObsidianMattePanel
 import com.example.ui.theme.ObsidianMatteRaised
@@ -184,7 +190,7 @@ fun GameModalHost(
         is ActiveModal.StealPicker -> "Steal a Resource"
         is ActiveModal.Details -> "Settler Almanac & Building Costs"
         is ActiveModal.VictoryPoints -> "Victory Points Summary"
-        is ActiveModal.Rules -> "How to Play Catan"
+        is ActiveModal.Rules -> "How to Play Hexbound"
         is ActiveModal.Log -> "Activity Log"
         is ActiveModal.Menu -> "Game Menu"
         is ActiveModal.SaveLoad -> "Local Saves & Auto-Save"
@@ -274,32 +280,62 @@ fun GameModalHost(
                             color = BronzeGoldTrim
                         )
                     }
-                    if (canDismiss) {
-                        Box(
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(AncientShapes.Small)
-                                .background(ObsidianMatteRaised)
-                                .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
-                                .clickable { viewModel.closeModal() }
-                                .testTag("modal_close_button"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AncientGlyphIcon(
-                                glyph = AncientGlyph.CLOSE,
-                                tint = Slate200,
-                                size = 14.dp,
-                                contentDescription = "Close dialog"
-                            )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (state.turnTimer.active && state.playMode != PlayMode.SOLO) {
+                            ModalHeaderTimerPill(timer = state.turnTimer)
+                        }
+                        if (canDismiss) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(AncientShapes.Small)
+                                    .background(ObsidianMatteRaised)
+                                    .border(1.dp, BronzeHairlineDim, AncientShapes.Small)
+                                    .clickable { viewModel.closeModal() }
+                                    .testTag("modal_close_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AncientGlyphIcon(
+                                    glyph = AncientGlyph.CLOSE,
+                                    tint = Slate200,
+                                    size = 14.dp,
+                                    contentDescription = "Close dialog"
+                                )
+                            }
                         }
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(BronzeHairlineDim)
-                )
+                if (state.turnTimer.active && state.playMode != PlayMode.SOLO) {
+                    val barColor = when {
+                        state.turnTimer.paused -> Slate400
+                        state.turnTimer.isUrgent -> Rose400
+                        state.turnTimer.isWarning -> Amber400
+                        else -> BronzeGoldTrim
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(2.dp)
+                            .background(ObsidianMatteRaised)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth(state.turnTimer.progress)
+                                .height(2.dp)
+                                .background(barColor)
+                        )
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(1.dp)
+                            .background(BronzeHairlineDim)
+                    )
+                }
 
                 // Body
                 Column(
@@ -2549,6 +2585,14 @@ private fun DevCardsModalContent(
         )
     }
 
+    fun devCardArtRes(card: DevCardType): Int = when (card) {
+        DevCardType.KNIGHT -> R.drawable.img_dev_card_knight
+        DevCardType.VP -> R.drawable.img_dev_card_victory
+        DevCardType.ROAD_BUILDING,
+        DevCardType.YEAR_OF_PLENTY,
+        DevCardType.MONOPOLY -> R.drawable.img_dev_card_progress
+    }
+
     p.dev.forEachIndexed { idx, card ->
         val playable = state.isLocalPlayersTurn && card != DevCardType.VP && !state.devPlayedThisTurn
         Row(
@@ -2557,22 +2601,36 @@ private fun DevCardsModalContent(
                 .clip(AncientShapes.Button)
                 .background(ObsidianMatteRaised)
                 .border(1.dp, BronzeHairlineDim, AncientShapes.Button)
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(9.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box(
+                modifier = Modifier
+                    .size(width = 48.dp, height = 62.dp)
+                    .clip(AncientShapes.Small)
+                    .border(1.2.dp, BronzeHairlineBright, AncientShapes.Small)
+            ) {
+                Image(
+                    painter = painterResource(id = devCardArtRes(card)),
+                    contentDescription = "${card.displayName} illustration",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     AncientGlyphIcon(
                         glyph = card.glyph,
                         tint = BronzeGoldTrim,
-                        size = 14.dp
+                        size = 13.dp
                     )
                     Text(
                         text = card.displayName,
+                        fontFamily = CinzelFontFamily,
                         color = Slate100,
                         fontSize = 12.5.sp,
                         fontWeight = FontWeight.Black
@@ -2580,18 +2638,19 @@ private fun DevCardsModalContent(
                 }
                 Text(
                     text = card.description,
+                    fontFamily = LoraFontFamily,
                     color = Slate400,
-                    fontSize = 11.sp
+                    fontSize = 11.sp,
+                    lineHeight = 14.5.sp
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
             if (card == DevCardType.VP) {
                 Box(
                     modifier = Modifier
                         .clip(AncientShapes.Small)
                         .background(ObsidianMatteSelected)
                         .border(1.dp, BronzeHairline, AncientShapes.Small)
-                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .padding(horizontal = 8.dp, vertical = 5.dp)
                 ) {
                     Text(
                         text = "Auto +1 VP",
@@ -2623,25 +2682,40 @@ private fun DevCardsModalContent(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .alpha(0.72f)
+                .alpha(0.76f)
                 .clip(AncientShapes.Button)
                 .background(ObsidianMatteDeep)
                 .border(1.dp, BronzeHairlineDim, AncientShapes.Button)
-                .padding(10.dp),
+                .padding(9.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 42.dp, height = 54.dp)
+                    .clip(AncientShapes.Small)
+                    .border(1.dp, BronzeHairline, AncientShapes.Small)
+            ) {
+                Image(
+                    painter = painterResource(id = devCardArtRes(card)),
+                    contentDescription = "${card.displayName} illustration",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     AncientGlyphIcon(
                         glyph = card.glyph,
                         tint = Slate400,
-                        size = 14.dp
+                        size = 13.dp
                     )
                     Text(
                         text = card.displayName,
+                        fontFamily = CinzelFontFamily,
                         color = Slate200,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Black
@@ -2649,6 +2723,7 @@ private fun DevCardsModalContent(
                 }
                 Text(
                     text = if (card == DevCardType.VP) "Auto +1 VP" else "Bought this turn — playable next turn",
+                    fontFamily = LoraFontFamily,
                     color = Slate400,
                     fontSize = 10.5.sp
                 )
@@ -2672,24 +2747,49 @@ private fun YearOfPlentyModalContent(
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         ResourceType.entries.forEach { r ->
-            Column(
+            Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 76.dp)
                     .clip(AncientShapes.Button)
-                    .background(Brush.verticalGradient(listOf(r.gradMid, r.gradBottom)))
-                    .border(1.dp, r.borderColor, AncientShapes.Button)
-                    .clickable { viewModel.pickYearOfPlentyResource(r) }
-                    .padding(vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .background(ObsidianMatteRaised)
+                    .border(1.1.dp, r.borderColor.copy(alpha = 0.85f), AncientShapes.Button)
+                    .clickable { viewModel.pickYearOfPlentyResource(r) },
+                contentAlignment = Alignment.Center
             ) {
-                ResourceEmblem(resource = r, size = 26.dp)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = r.displayName,
-                    color = Color.White,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Black
+                Image(
+                    painter = painterResource(id = gothicResourceArtDrawable(r)),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
                 )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color(0xFF0A080C).copy(alpha = 0.56f),
+                                    Color(0xFF0A080C).copy(alpha = 0.80f)
+                                )
+                            )
+                        )
+                )
+                Column(
+                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    ResourceEmblem(resource = r, size = 26.dp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = r.displayName,
+                        fontFamily = CinzelFontFamily,
+                        color = Amber200,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -2709,24 +2809,49 @@ private fun MonopolyModalContent(
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         ResourceType.entries.forEach { r ->
-            Column(
+            Box(
                 modifier = Modifier
                     .weight(1f)
+                    .heightIn(min = 76.dp)
                     .clip(AncientShapes.Button)
-                    .background(Brush.verticalGradient(listOf(r.gradMid, r.gradBottom)))
-                    .border(1.dp, r.borderColor, AncientShapes.Button)
-                    .clickable { viewModel.pickMonopolyResource(r) }
-                    .padding(vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+                    .background(ObsidianMatteRaised)
+                    .border(1.1.dp, r.borderColor.copy(alpha = 0.85f), AncientShapes.Button)
+                    .clickable { viewModel.pickMonopolyResource(r) },
+                contentAlignment = Alignment.Center
             ) {
-                ResourceEmblem(resource = r, size = 26.dp)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = r.displayName,
-                    color = Color.White,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Black
+                Image(
+                    painter = painterResource(id = gothicResourceArtDrawable(r)),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
                 )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color(0xFF0A080C).copy(alpha = 0.56f),
+                                    Color(0xFF0A080C).copy(alpha = 0.80f)
+                                )
+                            )
+                        )
+                )
+                Column(
+                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    ResourceEmblem(resource = r, size = 26.dp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = r.displayName,
+                        fontFamily = CinzelFontFamily,
+                        color = Amber200,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -3169,8 +3294,8 @@ private fun RulesModalContent() {
         "Barbarian Raid: Every Barbarian Ship on the Event Die advances the fleet. At step 7, compare Total Active Knight Strength vs Total Cities on the board — defenders win +1 VP; otherwise the weakest defender loses a City.",
         "Traders & Barbarians — Harbormaster: +1 VP target. Count 1 Harbor Point per Settlement and 2 per City on ports. First to 3+ earns +2 VP; strictly more (>) Harbor Points steals it (recalculated after builds, upgrades, and Barbarian pillages).",
         "Traders & Barbarians — Event Cards: 36-card 2d6 deck with New Year above the untouched bottom 5 cards. Resolve the Event first, then Production. Earthquake damages 1 road per player (repair for 1 Lumber + 1 Brick before building new roads).",
-        "Traders & Barbarians — Fishermen of Catan: Lake (2, 3, 11, 12) replaces Desert + 6 coastal Fishing Grounds (4–6, 8–10). Discrete 1–3 Fish tokens (max 7; no change) buy actions (2–7 fish). Old Boot raises only its holder's VP goal by +1 and can be passed to any player with >= visible VP.",
-        "Traders & Barbarians — Friendly Robber: The Robber and Pirate cannot be placed next to an opponent with ≤ 2 visible VP (≤ 3 visible VP in Cities & Knights). Hidden VP dev cards don't remove protection, and 7-roll hand-limit discards still apply normally.",
+        "Traders & Barbarians — Fishermen of the Coast: Lake (2, 3, 11, 12) replaces Desert + 6 coastal Fishing Grounds (4–6, 8–10). Discrete 1–3 Fish tokens (max 7; no change) buy actions (2–7 fish). Old Boot raises only its holder's VP goal by +1 and can be passed to any player with >= visible VP.",
+        "Traders & Barbarians — Friendly Robber: The Robber and Pirate cannot be placed next to an opponent with ≤ 2 visible VP (≤ 3 visible VP in Cities & Knights). If no legal hex is available, the Robber stays where it was and no one is robbed. Hidden VP dev cards don't remove protection, and 7-roll hand-limit discards still apply normally.",
         "Navigation: Pinch with two fingers (or tap + / -) to zoom in, and drag to pan smoothly around the archipelago."
     )
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3464,7 +3589,7 @@ private fun SaveSlotCard(
             .background(ObsidianMatteDeep)
             .border(
                 width = 1.dp,
-                color = if (occupied && summary?.isAutoSave == true) Emerald400.copy(alpha = 0.8f) else BronzeHairline,
+                color = if (summary?.isAutoSave == true) Emerald400.copy(alpha = 0.8f) else BronzeHairline,
                 shape = AncientShapes.Panel
             )
             .padding(10.dp),
@@ -3592,16 +3717,59 @@ private fun VictoryModalContent(
     val winnerGoal = com.example.domain.TradersRulesEngine.effectiveVpTarget(
         state.vpTarget, winner.id, state.oldBootHolderId
     )
-    Text(
-        text = if (winner.id == state.localSeatId) {
-            "Congratulations! ${winner.name} settled and ruled the Island of Catan!"
-        } else {
-            "${winner.name} reached $winnerGoal Victory Points."
-        },
-        color = Amber200,
-        fontSize = 13.5.sp,
-        fontWeight = FontWeight.Bold
-    )
+    // Illustrated Gothic Island Citadel Victory Banner
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(112.dp)
+            .clip(AncientShapes.Panel)
+            .border(1.5.dp, BronzeHairlineBright, AncientShapes.Panel)
+    ) {
+        Image(
+            painter = painterResource(id = R.drawable.img_dev_card_victory),
+            contentDescription = "Gothic island citadel victory banner",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color(0x2809070D),
+                            Color(0xCC09070D)
+                        )
+                    )
+                )
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(horizontal = 12.dp, vertical = 9.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = if (winner.id == state.localSeatId) "VICTORY!" else "${winner.name.uppercase()} WINS!",
+                fontFamily = CinzelFontFamily,
+                color = Color(0xFFF4ECE0),
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.Black,
+                letterSpacing = 1.1.sp
+            )
+            Text(
+                text = if (winner.id == state.localSeatId) {
+                    "Congratulations! ${winner.name} conquered and ruled the Realm of Hexbound!"
+                } else {
+                    "${winner.name} reached $winnerGoal Victory Points."
+                },
+                fontFamily = LoraFontFamily,
+                color = Color(0xFFDCCFC0),
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+    }
 
     VictoryPointsModalContent(state = state, showHeaderSubtitle = false)
 
@@ -3615,14 +3783,14 @@ private fun VictoryModalContent(
         border = BorderStroke(1.dp, Emerald400),
         colors = ButtonDefaults.buttonColors(
             containerColor = Emerald500,
-            contentColor = Slate950
+            contentColor = Color.White
         )
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            AncientGlyphIcon(AncientGlyph.RESTART, tint = Slate950, size = 15.dp)
+            AncientGlyphIcon(AncientGlyph.RESTART, tint = Color.White, size = 15.dp)
             Text("Play Again", fontWeight = FontWeight.Black, fontSize = 14.sp)
         }
     }

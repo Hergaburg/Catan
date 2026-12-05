@@ -14,7 +14,7 @@ enum class ExpansionMode(
     BASE(
         title = "Base Game",
         shortLabel = "Base",
-        subtitle = "Classic 19-hex Catan island",
+        subtitle = "Classic 19-hex island",
         defaultVp = 10,
         hasSeafarers = false,
         hasCitiesAndKnights = false,

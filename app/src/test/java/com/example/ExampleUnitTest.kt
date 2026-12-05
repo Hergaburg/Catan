@@ -1379,19 +1379,22 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun tokenColors_allTenAvailable_oneTapSwapPreventsDuplicates_andPersistsInSaveStore() {
-        assertEquals(10, TokenColor.entries.size)
-        val expectedNames = setOf(
-            "Red", "Blue", "Orange", "White", "Green", "Brown",
-            "Purple", "Pink", "Black", "Teal"
-        )
+    fun tokenColors_classicSixAvailable_oneTapSwapPreventsDuplicates_andPersistsInSaveStore() {
+        assertEquals(6, TokenColor.entries.size)
+        val expectedNames = setOf("Red", "Blue", "Orange", "White", "Green", "Brown")
         assertEquals(expectedNames, TokenColor.entries.map { it.label }.toSet())
-        // Verify zero emojis / non-ASCII symbols in display labels
+        // Verify zero emojis / non-ASCII symbols in display labels and distinct outline contrast
         TokenColor.entries.forEach { color ->
             assertTrue(color.label.all { it.code in 32..126 })
             val pal = color.toPalette()
             assertTrue(pal.color != pal.outline)
         }
+
+        // Legacy saved color names migrate gracefully onto classic 6 options
+        assertEquals(TokenColor.BLUE, TokenColor.fromNameOrDefault("PURPLE", 0))
+        assertEquals(TokenColor.RED, TokenColor.fromNameOrDefault("PINK", 1))
+        assertEquals(TokenColor.BROWN, TokenColor.fromNameOrDefault("BLACK", 2))
+        assertEquals(TokenColor.GREEN, TokenColor.fromNameOrDefault("TEAL", 3))
 
         val tempDir = java.nio.file.Files.createTempDirectory("catan_token_color_test").toFile()
         try {
@@ -1412,23 +1415,23 @@ class ExampleUnitTest {
             assertEquals(seat0Initial, afterSwap[1].tokenColor)
             assertEquals(4, afterSwap.map { it.tokenColor }.distinct().size)
 
-            // Pick newly added expansion colors (PURPLE, TEAL, BLACK, PINK)
-            vm1.selectSeatColor(0, TokenColor.PURPLE)
-            vm1.selectSeatColor(1, TokenColor.TEAL)
-            vm1.selectSeatColor(2, TokenColor.BLACK)
-            vm1.selectSeatColor(3, TokenColor.PINK)
+            // Pick custom classic colors including GREEN & BROWN
+            vm1.selectSeatColor(0, TokenColor.GREEN)
+            vm1.selectSeatColor(1, TokenColor.BROWN)
+            vm1.selectSeatColor(2, TokenColor.WHITE)
+            vm1.selectSeatColor(3, TokenColor.ORANGE)
             val customSeats = vm1.state.value.seatConfigs
             assertEquals(
-                listOf(TokenColor.PURPLE, TokenColor.TEAL, TokenColor.BLACK, TokenColor.PINK),
+                listOf(TokenColor.GREEN, TokenColor.BROWN, TokenColor.WHITE, TokenColor.ORANGE),
                 customSeats.map { it.tokenColor }
             )
 
             // Start match and persist via LocalSaveStore
             vm1.startNewMatch(usePreviewBoard = true, turnOrderOverride = listOf(0, 1, 2, 3))
-            assertEquals(TokenColor.PURPLE, vm1.state.value.players[0].tokenColor)
-            assertEquals(TokenColor.TEAL, vm1.state.value.players[1].tokenColor)
-            assertEquals(TokenColor.BLACK, vm1.state.value.players[2].tokenColor)
-            assertEquals(TokenColor.PINK, vm1.state.value.players[3].tokenColor)
+            assertEquals(TokenColor.GREEN, vm1.state.value.players[0].tokenColor)
+            assertEquals(TokenColor.BROWN, vm1.state.value.players[1].tokenColor)
+            assertEquals(TokenColor.WHITE, vm1.state.value.players[2].tokenColor)
+            assertEquals(TokenColor.ORANGE, vm1.state.value.players[3].tokenColor)
             assertTrue(vm1.autoSaveNow())
 
             // Cold restart restores all 4 custom colors accurately
@@ -1436,7 +1439,7 @@ class ExampleUnitTest {
             vm2.attachSaveStore(tempDir)
             assertTrue(vm2.resumeAutoSave())
             assertEquals(
-                listOf(TokenColor.PURPLE, TokenColor.TEAL, TokenColor.BLACK, TokenColor.PINK),
+                listOf(TokenColor.GREEN, TokenColor.BROWN, TokenColor.WHITE, TokenColor.ORANGE),
                 vm2.state.value.players.map { it.tokenColor }
             )
         } finally {
@@ -1451,8 +1454,8 @@ class ExampleUnitTest {
         vm.setPlayMode(PlayMode.PASS_AND_PLAY)
         vm.updateSeatName(0, "Alice")
         vm.updateSeatName(1, "Bob")
-        vm.selectSeatColor(0, TokenColor.TEAL)
-        vm.selectSeatColor(1, TokenColor.PURPLE)
+        vm.selectSeatColor(0, TokenColor.GREEN)
+        vm.selectSeatColor(1, TokenColor.BROWN)
         // Seat 0 & 1 human, Seat 2 AI
         if (!vm.state.value.seatConfigs[1].isHuman) vm.toggleSeatHuman(1)
         if (vm.state.value.seatConfigs[2].isHuman) vm.toggleSeatHuman(2)
@@ -1563,7 +1566,7 @@ class ExampleUnitTest {
             assertTrue("Host TCP server should bind to an ephemeral port > 0", port > 0)
 
             clientVm.setPlayMode(PlayMode.LAN_CLIENT)
-            clientVm.updateLocalLanIdentity("ClientBob", TokenColor.TEAL)
+            clientVm.updateLocalLanIdentity("ClientBob", TokenColor.GREEN)
             clientVm.joinLanLobby("127.0.0.1", port)
 
             // Wait up to 3 seconds for TCP handshake & WELCOME
@@ -1576,18 +1579,18 @@ class ExampleUnitTest {
             assertEquals(LanStatus.CONNECTED, clientVm.state.value.lanState.status)
             assertEquals(1, clientVm.state.value.lanState.localSeatId)
 
-            // Client changes color to PINK and marks Ready
-            clientVm.selectSeatColor(1, TokenColor.PINK)
+            // Client changes color to BROWN and marks Ready
+            clientVm.selectSeatColor(1, TokenColor.BROWN)
             clientVm.toggleLanClientReady()
 
             val deadlineReady = System.currentTimeMillis() + 2_000L
             while (System.currentTimeMillis() < deadlineReady &&
-                (hostVm.state.value.seatConfigs[1].tokenColor != TokenColor.PINK ||
+                (hostVm.state.value.seatConfigs[1].tokenColor != TokenColor.BROWN ||
                     !hostVm.state.value.seatConfigs[1].isReady)
             ) {
                 Thread.sleep(40)
             }
-            assertEquals(TokenColor.PINK, hostVm.state.value.seatConfigs[1].tokenColor)
+            assertEquals(TokenColor.BROWN, hostVm.state.value.seatConfigs[1].tokenColor)
             assertTrue(hostVm.state.value.seatConfigs[1].isReady)
 
             // Verify per-seat privacy masking hides Host's secret VP/Dev cards & draw deck from Client
@@ -1606,7 +1609,7 @@ class ExampleUnitTest {
                         id = 1,
                         name = "ClientBob",
                         isHuman = true,
-                        tokenColor = TokenColor.PINK,
+                        tokenColor = TokenColor.BROWN,
                         dev = listOf(DevCardType.VP)
                     )
                 ),
@@ -1638,7 +1641,7 @@ class ExampleUnitTest {
             assertTrue("Client should transition into live match", clientVm.state.value.isInGame)
             assertEquals(1, clientVm.state.value.localSeatId)
             assertEquals(1, clientVm.state.value.currentPlayer)
-            assertEquals(TokenColor.PINK, clientVm.state.value.players[1].tokenColor)
+            assertEquals(TokenColor.BROWN, clientVm.state.value.players[1].tokenColor)
 
             // Rogue TCP socket attempting to send an ACTION with a forged token must be ignored by Host
             val validVertexForClient = CatanRulesEngine.getValidSettlementVertices(

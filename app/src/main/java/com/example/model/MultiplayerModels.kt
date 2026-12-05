@@ -3,7 +3,8 @@ package com.example.model
 import androidx.compose.ui.graphics.Color
 
 /**
- * 10 handcrafted painted-wood player token colors (Classic 6 + Purple, Pink, Black, Teal).
+ * 6 classic Catan player token colors retuned into Gothic Dark Fantasy jewel & mineral enamels
+ * so pieces stand out clearly on the dark oil-painted board without neon clash.
  */
 enum class TokenColor(
     val label: String,
@@ -15,83 +16,51 @@ enum class TokenColor(
 ) {
     RED(
         label = "Red",
-        color = Color(0xFFFF2A3C),
-        dark = Color(0xFF8C0D1A),
-        light = Color(0xFFFFB3BC),
-        roof = Color(0xFFC81426),
-        outline = Color(0xFF231412)
+        color = Color(0xFFC82838),   // Blood Crimson Enamel
+        dark = Color(0xFF6B121D),
+        light = Color(0xFFE89AA3),
+        roof = Color(0xFF981A28),
+        outline = Color(0xFF1C0B0E)
     ),
     BLUE(
         label = "Blue",
-        color = Color(0xFF1D8CF8),
-        dark = Color(0xFF0A3A8A),
-        light = Color(0xFFBAE0FF),
-        roof = Color(0xFF115EC4),
-        outline = Color(0xFF101B2D)
+        color = Color(0xFF3273B8),   // Sapphire Heraldic Steel
+        dark = Color(0xFF173A66),
+        light = Color(0xFFA8CBEB),
+        roof = Color(0xFF23558C),
+        outline = Color(0xFF0D1826)
     ),
     ORANGE(
         label = "Orange",
-        color = Color(0xFFFF7A00),
-        dark = Color(0xFF8A3400),
-        light = Color(0xFFFFD5A8),
-        roof = Color(0xFFD65600),
-        outline = Color(0xFF26150A)
+        color = Color(0xFFD97224),   // Burnished Copper-Amber
+        dark = Color(0xFF75340C),
+        light = Color(0xFFF2C69B),
+        roof = Color(0xFFAA4E14),
+        outline = Color(0xFF221208)
     ),
     WHITE(
         label = "White",
-        color = Color(0xFFF8FAFC),
-        dark = Color(0xFF64748B),
-        light = Color(0xFFFFFFFF),
-        roof = Color(0xFFCBD5E1),
-        outline = Color(0xFF1E293B)
+        color = Color(0xFFE5DAC4),   // Aged Bone Ivory
+        dark = Color(0xFF706556),
+        light = Color(0xFFF5EFE1),
+        roof = Color(0xFFC7B89E),
+        outline = Color(0xFF1C1714)
     ),
     GREEN(
         label = "Green",
-        color = Color(0xFF16A34A),
-        dark = Color(0xFF0E5A2B),
-        light = Color(0xFFA7F3C0),
-        roof = Color(0xFF15803D),
-        outline = Color(0xFF0E2416)
+        color = Color(0xFF2E8A57),   // Cathedral Emerald
+        dark = Color(0xFF14472B),
+        light = Color(0xFF9BD4B4),
+        roof = Color(0xFF20663F),
+        outline = Color(0xFF0B1E14)
     ),
     BROWN(
         label = "Brown",
-        color = Color(0xFF9A5B2C),
-        dark = Color(0xFF4E2A12),
-        light = Color(0xFFE6C2A3),
-        roof = Color(0xFF73421E),
-        outline = Color(0xFF1F120A)
-    ),
-    PURPLE(
-        label = "Purple",
-        color = Color(0xFF9333EA),
-        dark = Color(0xFF4C1D95),
-        light = Color(0xFFE4C4FF),
-        roof = Color(0xFF7E22CE),
-        outline = Color(0xFF1E0F33)
-    ),
-    PINK(
-        label = "Pink",
-        color = Color(0xFFEC4899),
-        dark = Color(0xFF831843),
-        light = Color(0xFFFBCFE8),
-        roof = Color(0xFFDB2777),
-        outline = Color(0xFF2A0E1C)
-    ),
-    BLACK(
-        label = "Black",
-        color = Color(0xFF27272A),
-        dark = Color(0xFF09090B),
-        light = Color(0xFFD4D4D8),
-        roof = Color(0xFF3F3F46),
-        outline = Color(0xFFD4D4D8)
-    ),
-    TEAL(
-        label = "Teal",
-        color = Color(0xFF14B8A6),
-        dark = Color(0xFF115E59),
-        light = Color(0xFF99F6E4),
-        roof = Color(0xFF0D9488),
-        outline = Color(0xFF0A2624)
+        color = Color(0xFF9E6A42),   // Antiqued Burnished Bronze
+        dark = Color(0xFF4D2F19),
+        light = Color(0xFFDEC0A2),
+        roof = Color(0xFF754B2B),
+        outline = Color(0xFF1A100A)
     );
 
     fun toPalette(playerName: String = label): PlayerPalette = PlayerPalette(
@@ -109,11 +78,29 @@ enum class TokenColor(
             1 -> BLUE
             2 -> ORANGE
             3 -> WHITE
+            4 -> GREEN
+            5 -> BROWN
             else -> entries[seatIndex.mod(entries.size)]
         }
 
+        /**
+         * Parses a stored color name, gracefully migrating removed legacy color names
+         * (PURPLE, PINK, BLACK, TEAL) onto classic gothic equivalents.
+         */
+        fun fromNameOrNull(name: String?): TokenColor? {
+            if (name.isNullOrBlank()) return null
+            val normalized = name.trim().uppercase()
+            return runCatching { valueOf(normalized) }.getOrNull() ?: when (normalized) {
+                "PURPLE" -> BLUE
+                "PINK" -> RED
+                "BLACK" -> BROWN
+                "TEAL" -> GREEN
+                else -> null
+            }
+        }
+
         fun fromNameOrDefault(name: String?, fallbackSeat: Int): TokenColor =
-            name?.let { runCatching { valueOf(it) }.getOrNull() } ?: defaultForSeat(fallbackSeat)
+            fromNameOrNull(name) ?: defaultForSeat(fallbackSeat)
     }
 }
 
@@ -197,7 +184,7 @@ data class DiscoveredLanGame(
     val hostName: String,
     val hostAddress: String,
     val port: Int,
-    val expansionLabel: String = "Base Catan",
+    val expansionLabel: String = "Base Game",
     val humanCount: Int = 1,
     val maxPlayers: Int = 4
 )
@@ -224,8 +211,118 @@ data class LanSessionUiState(
     val manualPortInput: String = "38421",
     val errorMessage: String? = null,
     val disconnectedSeatIds: Set<Int> = emptySet(),
-    val statusNote: String = ""
-)
+    val statusNote: String = "",
+    val reconnectHostIp: String = "",
+    val reconnectHostPort: Int = 0,
+    val reconnectToken: String? = null
+) {
+    val canRejoinSavedSession: Boolean
+        get() = reconnectHostIp.isNotBlank() && reconnectHostPort in 1..65535 && !reconnectToken.isNullOrBlank()
+}
+
+enum class TurnTimerPreset(
+    val label: String,
+    val shortLabel: String,
+    val subtitle: String,
+    val baseTurnSec: Int,
+    val ckBonusTurnSec: Int,
+    val setupPlacementSec: Int,
+    val tradeResponseSec: Int,
+    val quickDecisionSec: Int,
+    val actionBonusSec: Int
+) {
+    OFF(
+        label = "Off",
+        shortLabel = "Off",
+        subtitle = "No turn or decision clocks",
+        baseTurnSec = 0,
+        ckBonusTurnSec = 0,
+        setupPlacementSec = 0,
+        tradeResponseSec = 0,
+        quickDecisionSec = 0,
+        actionBonusSec = 0
+    ),
+    FAST(
+        label = "Fast",
+        shortLabel = "Fast",
+        subtitle = "45s turn · 15s trade · 20s prompts (+8s/action)",
+        baseTurnSec = 45,
+        ckBonusTurnSec = 15,
+        setupPlacementSec = 35,
+        tradeResponseSec = 15,
+        quickDecisionSec = 20,
+        actionBonusSec = 8
+    ),
+    NORMAL(
+        label = "Normal",
+        shortLabel = "Normal",
+        subtitle = "75s turn · 20s trade · 25s prompts (+10s/action)",
+        baseTurnSec = 75,
+        ckBonusTurnSec = 20,
+        setupPlacementSec = 50,
+        tradeResponseSec = 20,
+        quickDecisionSec = 25,
+        actionBonusSec = 10
+    ),
+    RELAXED(
+        label = "Relaxed",
+        shortLabel = "Relaxed",
+        subtitle = "110s turn · 30s trade · 40s prompts (+15s/action)",
+        baseTurnSec = 110,
+        ckBonusTurnSec = 30,
+        setupPlacementSec = 75,
+        tradeResponseSec = 30,
+        quickDecisionSec = 40,
+        actionBonusSec = 15
+    );
+
+    val isEnabled: Boolean get() = this != OFF
+
+    companion object {
+        fun defaultForPlayMode(playMode: PlayMode): TurnTimerPreset = when (playMode) {
+            PlayMode.LAN_HOST, PlayMode.LAN_CLIENT -> NORMAL
+            PlayMode.PASS_AND_PLAY, PlayMode.SOLO -> OFF
+        }
+
+        fun fromNameOrDefault(name: String?, fallback: TurnTimerPreset = OFF): TurnTimerPreset =
+            name?.let { runCatching { valueOf(it) }.getOrNull() } ?: fallback
+    }
+}
+
+enum class TimerKind(val label: String) {
+    SETUP("Setup"),
+    TURN("Turn"),
+    TRADE("Trade"),
+    DECISION("Prompt")
+}
+
+data class TurnTimerState(
+    val active: Boolean = false,
+    val kind: TimerKind = TimerKind.TURN,
+    val targetPlayerIds: Set<Int> = emptySet(),
+    val remainingSec: Int = 0,
+    val totalSec: Int = 0,
+    val paused: Boolean = false,
+    val contextLabel: String = "",
+    val lastBonusEventId: Long = 0L,
+    val lastBonusSec: Int = 0
+) {
+    val progress: Float
+        get() = if (totalSec > 0) (remainingSec.toFloat() / totalSec.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val isUrgent: Boolean
+        get() = active && !paused && remainingSec in 1..10
+
+    val isWarning: Boolean
+        get() = active && !paused && remainingSec in 11..20
+
+    fun formattedClock(): String {
+        val clamped = remainingSec.coerceAtLeast(0)
+        val mins = clamped / 60
+        val secs = clamped % 60
+        return if (mins > 0) "$mins:${secs.toString().padStart(2, '0')}" else "${secs}s"
+    }
+}
 
 val DEFAULT_AI_NAMES = listOf("You", "Freya", "Orin", "Lyra")
 

@@ -21,12 +21,14 @@ internal object AcousticDsp {
 
     const val SAMPLE_RATE = 44100
 
-    // Warm rosewood & mellow wood-horn musical pitches (used sparingly for milestones & victory)
+    // Deep rosewood & hollow wood-horn pitches (used sparingly for milestones & victory)
     const val NOTE_D3 = 146.83
+    const val NOTE_F3 = 174.61
     const val NOTE_G3 = 196.00
     const val NOTE_A3 = 220.00
     const val NOTE_D4 = 293.66
     const val NOTE_E4 = 329.63
+    const val NOTE_F4 = 349.23
     const val NOTE_FS4 = 369.99
     const val NOTE_G4 = 392.00
     const val NOTE_A4 = 440.00
@@ -394,8 +396,8 @@ internal object AcousticDsp {
 
         val shelf = if (highShelfDb != 0.0) BiquadHighShelf(2100.0, highShelfDb) else null
         val out = ShortArray(buffer.size)
-        val fadeIn = (0.0008 * SAMPLE_RATE).toInt().coerceAtLeast(1)
-        val fadeOut = (0.012 * SAMPLE_RATE).toInt().coerceAtMost(buffer.size / 4).coerceAtLeast(1)
+        val fadeIn = (0.0015 * SAMPLE_RATE).toInt().coerceIn(1, (buffer.size / 8).coerceAtLeast(1))
+        val fadeOut = (0.018 * SAMPLE_RATE).toInt().coerceIn(1, (buffer.size / 3).coerceAtLeast(1))
         var lpState = 0.0
 
         for (i in buffer.indices) {
@@ -408,14 +410,24 @@ internal object AcousticDsp {
                 sample = lpState
             }
             var env = 1.0
-            if (i < fadeIn) env *= i.toDouble() / fadeIn
+            if (i < fadeIn) {
+                val u = i.toDouble() / fadeIn
+                env *= 0.5 * (1.0 - cos(PI * u))
+            }
             val rem = buffer.size - 1 - i
-            if (rem < fadeOut) env *= rem.toDouble() / fadeOut
+            if (rem < fadeOut) {
+                val u = rem.toDouble() / fadeOut
+                env *= 0.5 * (1.0 - cos(PI * u))
+            }
 
             val shaped = tanh(sample * masterGain) * env
             out[i] = (shaped * Short.MAX_VALUE).toInt()
                 .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
                 .toShort()
+        }
+        if (out.isNotEmpty()) {
+            out[0] = 0
+            out[out.lastIndex] = 0
         }
         return out
     }

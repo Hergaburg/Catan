@@ -52,9 +52,9 @@ class LanNsdDiscovery(
         val mgr = nsdManager ?: return
         acquireMulticastLock()
 
-        val safeHost = hostName.filter { it.isLetterOrDigit() || it == ' ' }.trim().take(12).ifEmpty { "Catan" }
+        val safeHost = hostName.filter { it.isLetterOrDigit() || it == ' ' }.trim().take(12).ifEmpty { "Hexbound" }
         val info = NsdServiceInfo().apply {
-            serviceName = "Catan-$safeHost"
+            serviceName = "Hexbound-$safeHost"
             serviceType = LanProtocol.SERVICE_TYPE
             setPort(port)
             setAttribute("host", safeHost)
@@ -194,8 +194,8 @@ class LanNsdDiscovery(
         if (info.port <= 0) return
         val attrs = info.attributes
         val hostName = attrs["host"]?.toString(Charsets.UTF_8)
-            ?: info.serviceName.removePrefix("Catan-")
-        val expLabel = attrs["exp"]?.toString(Charsets.UTF_8) ?: "Catan"
+            ?: info.serviceName.removePrefix("Hexbound-").removePrefix("Catan-")
+        val expLabel = attrs["exp"]?.toString(Charsets.UTF_8) ?: "Hexbound"
         val hc = attrs["hc"]?.toString(Charsets.UTF_8)?.toIntOrNull() ?: 1
         val maxP = attrs["max"]?.toString(Charsets.UTF_8)?.toIntOrNull() ?: 4
 

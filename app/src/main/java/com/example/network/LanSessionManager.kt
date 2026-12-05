@@ -11,6 +11,7 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.InputStreamReader
@@ -50,10 +51,19 @@ interface LanSessionCallbacks {
 /**
  * Pure-JVM & Android TCP Host/Client coordinator using newline-delimited JSON frames.
  * Host runs a ServerSocket and verifies a per-seat random token on every client message.
+ * Includes client heartbeat keepalives, half-open socket detection, and resilient auto-reconnect
+ * so players temporarily backgrounding the app can always reclaim their seat.
  */
 class LanSessionManager(
     private val callbacks: LanSessionCallbacks
 ) {
+    companion object {
+        private const val CLIENT_CONNECT_TIMEOUT_MS = 5_000
+        private const val CLIENT_SOCKET_READ_TIMEOUT_MS = 14_000
+        private const val CLIENT_HEARTBEAT_INTERVAL_MS = 4_000L
+        private const val MAX_AUTO_RECONNECT_ATTEMPTS = 60
+    }
+
     private data class ConnectedPeer(
         val peerId: String,
         val seatId: Int,
@@ -73,18 +83,30 @@ class LanSessionManager(
     private val tokenToSeat = ConcurrentHashMap<String, Int>()
 
     // Client state
+    @Volatile
     private var clientSocket: Socket? = null
+    @Volatile
     private var clientWriter: BufferedWriter? = null
+    @Volatile
     private var clientOutbox: Channel<String>? = null
     private var clientWriterJob: Job? = null
+    private var clientHeartbeatJob: Job? = null
     private var clientReadJob: Job? = null
+    private var clientRetryWakeChannel: Channel<Unit>? = null
+    @Volatile
     private var clientTargetHost: String = ""
+    @Volatile
     private var clientTargetPort: Int = 0
+    @Volatile
     private var clientName: String = "Player"
+    @Volatile
     private var clientColor: TokenColor = TokenColor.BLUE
+    @Volatile
     private var clientToken: String? = null
     @Volatile
     private var clientVoluntaryClose: Boolean = false
+    @Volatile
+    private var clientHostClosed: Boolean = false
 
     val activeHostPort: Int
         get() = serverSocket?.localPort ?: 0
@@ -96,6 +118,25 @@ class LanSessionManager(
     fun startHost(preferredPort: Int = LanProtocol.DEFAULT_PORT): Result<Int> {
         stopAll()
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        return bindHostServerSocket(preferredPort)
+    }
+
+    /**
+     * Ensures the host ServerSocket is still open after Android background/foreground cycles.
+     * Re-binds on [preferredPort] without clearing existing seat tokens so returning clients can reconnect.
+     */
+    fun ensureHostServerAlive(preferredPort: Int): Result<Int> {
+        val current = serverSocket
+        if (current != null && !current.isClosed && acceptJob?.isActive == true) {
+            return Result.success(current.localPort)
+        }
+        if (!scope.isActive) {
+            scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        }
+        return bindHostServerSocket(preferredPort.takeIf { it in 1..65535 } ?: LanProtocol.DEFAULT_PORT)
+    }
+
+    private fun bindHostServerSocket(preferredPort: Int): Result<Int> {
         return runCatching {
             val srv = try {
                 ServerSocket(preferredPort).apply { reuseAddress = true }
@@ -103,6 +144,7 @@ class LanSessionManager(
                 ServerSocket(0).apply { reuseAddress = true }
             }
             serverSocket = srv
+            acceptJob?.cancel()
             acceptJob = scope.launch {
                 while (isActive && !srv.isClosed) {
                     val sock = try {
@@ -111,6 +153,7 @@ class LanSessionManager(
                         break
                     }
                     sock.tcpNoDelay = true
+                    sock.keepAlive = true
                     launch { handleIncomingPeerSocket(sock) }
                 }
             }
@@ -137,7 +180,7 @@ class LanSessionManager(
                         if (existing != null) {
                             existing.outbox.trySend { LanProtocol.encodePong() }
                         } else {
-                            sendLineLocked(writer, LanProtocol.encodePong())
+                            if (!sendLineLocked(writer, LanProtocol.encodePong())) break
                         }
                     }
                     "JOIN" -> {
@@ -158,11 +201,17 @@ class LanSessionManager(
                             old.writerJob.cancel()
                             runCatching { old.socket.close() }
                         }
+                        // Remove any stale token mapping pointing to this same seat if a fresh token was issued
+                        tokenToSeat.entries.removeIf { (tok, sId) -> sId == seatId && tok != token }
+
                         val outbox = Channel<() -> String>(Channel.UNLIMITED)
                         val writerJob = scope.launch {
                             for (encodeFrame in outbox) {
                                 val frame = runCatching { encodeFrame() }.getOrNull() ?: continue
-                                sendLineLocked(writer, frame)
+                                if (!sendLineLocked(writer, frame)) {
+                                    runCatching { socket.close() }
+                                    break
+                                }
                             }
                         }
                         val peer = ConnectedPeer(peerId, seatId, token, socket, writer, outbox, writerJob)
@@ -173,10 +222,12 @@ class LanSessionManager(
                         val lobbySnap = callbacks.getHostLobbySnapshot()
                         peer.outbox.trySend { LanProtocol.encodeWelcome(seatId, token, lobbySnap) }
 
-                        // Broadcast updated lobby to all peers; if match is already running, send snapshot
-                        broadcastLobby(lobbySnap)
-                        callbacks.getHostMatchStateIfActive()?.let { activeState ->
-                            sendMatchStateToSeat(seatId, activeState, activeState.lanState.disconnectedSeatIds)
+                        val activeState = callbacks.getHostMatchStateIfActive()
+                        if (activeState != null) {
+                            // Sync full match state to the reconnected seat AND update disconnectedSeatIds for all peers
+                            broadcastMatchState(activeState, activeState.lanState.disconnectedSeatIds)
+                        } else {
+                            broadcastLobby(lobbySnap)
                         }
                     }
                     "LOBBY_UPDATE" -> {
@@ -212,7 +263,7 @@ class LanSessionManager(
             val seat = assignedSeat
             if (seat != null && peersBySeat[seat]?.peerId == peerId) {
                 peersBySeat.remove(seat)
-                if (voluntaryLeave && assignedToken != null) {
+                if (voluntaryLeave && assignedToken != null && callbacks.getHostMatchStateIfActive() == null) {
                     tokenToSeat.remove(assignedToken)
                 }
                 callbacks.onHostPeerDisconnected(seat, voluntaryLeave)
@@ -257,6 +308,18 @@ class LanSessionManager(
         }
     }
 
+    /**
+     * Closes any stale TCP socket for [seatId] while preserving its reconnect token so the
+     * original human player can still reclaim their seat even after temporary AI takeover.
+     */
+    fun disconnectSeatSocketOnly(seatId: Int) {
+        peersBySeat.remove(seatId)?.let { old ->
+            old.outbox.close()
+            old.writerJob.cancel()
+            runCatching { old.socket.close() }
+        }
+    }
+
     // =========================================================================
     // CLIENT LIFECYCLE
     // =========================================================================
@@ -268,18 +331,23 @@ class LanSessionManager(
         preferredColor: TokenColor,
         reconnectToken: String? = null
     ) {
-        stopAll()
+        // Close any previous sockets WITHOUT sending LEAVE when reconnecting with a token
+        stopAllInternal(sendLeave = reconnectToken == null)
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         clientVoluntaryClose = false
+        clientHostClosed = false
         clientTargetHost = hostIp.trim()
         clientTargetPort = port
         clientName = LanProtocol.sanitizeName(playerName, "Player")
         clientColor = preferredColor
         clientToken = reconnectToken
 
+        val wakeChannel = Channel<Unit>(Channel.CONFLATED)
+        clientRetryWakeChannel = wakeChannel
+
         clientReadJob = scope.launch {
             var attempt = 0
-            var hasConnectedOnce = false
+            var hasConnectedOnce = !reconnectToken.isNullOrBlank()
             while (isActive && !clientVoluntaryClose) {
                 val connected = runClientLoopOnce()
                 if (connected) {
@@ -287,13 +355,25 @@ class LanSessionManager(
                     attempt = 0
                 }
                 if (clientVoluntaryClose) break
-                if (hasConnectedOnce && clientToken != null && attempt < 4) {
+
+                val canAutoRetry = (hasConnectedOnce || clientToken != null) && attempt < MAX_AUTO_RECONNECT_ATTEMPTS
+                if (canAutoRetry) {
                     attempt++
+                    val backoffMs = when {
+                        attempt == 1 -> 800L
+                        attempt == 2 -> 1_500L
+                        attempt == 3 -> 2_500L
+                        attempt <= 6 -> 3_500L
+                        else -> 5_000L
+                    }
                     callbacks.onClientConnectionLost(
                         reconnecting = true,
-                        reason = "Reconnecting to host (attempt $attempt/4)..."
+                        reason = "Reconnecting to host (attempt $attempt/$MAX_AUTO_RECONNECT_ATTEMPTS)..."
                     )
-                    delay(1_200L * attempt)
+                    // Wait for backoff duration OR wake immediately when app resumes / user taps Reconnect
+                    withTimeoutOrNull(backoffMs) {
+                        wakeChannel.receive()
+                    }
                 } else {
                     if (!hasConnectedOnce && attempt == 0) {
                         callbacks.onClientConnectionLost(
@@ -303,7 +383,7 @@ class LanSessionManager(
                     } else {
                         callbacks.onClientConnectionLost(
                             reconnecting = false,
-                            reason = "Disconnected from host table."
+                            reason = "Connection lost. Tap Reconnect to reclaim your seat."
                         )
                     }
                     break
@@ -312,12 +392,47 @@ class LanSessionManager(
         }
     }
 
+    /**
+     * Called when the app returns to foreground or the user taps Reconnect Now:
+     * - If connected, immediately probes the socket with a PING to detect half-open dead sockets.
+     * - If waiting between reconnect attempts, skips backoff and retries immediately.
+     * - If the retry loop had stopped after timing out, restarts it cleanly with the saved reconnect token.
+     */
+    fun triggerImmediateReconnectOrPing(): Boolean {
+        if (clientVoluntaryClose || clientHostClosed) return false
+        val activeOutbox = clientOutbox
+        val activeSock = clientSocket
+        if (activeOutbox != null && activeSock != null && !activeSock.isClosed) {
+            activeOutbox.trySend(LanProtocol.encodePing())
+            return true
+        }
+        if (clientReadJob?.isActive == true) {
+            clientRetryWakeChannel?.trySend(Unit)
+            return true
+        }
+        val host = clientTargetHost
+        val port = clientTargetPort
+        if (host.isNotBlank() && port in 1..65535) {
+            connectToHost(
+                hostIp = host,
+                port = port,
+                playerName = clientName,
+                preferredColor = clientColor,
+                reconnectToken = clientToken
+            )
+            return true
+        }
+        return false
+    }
+
     private fun runClientLoopOnce(): Boolean {
         var reachedHost = false
         val sock = Socket()
         try {
-            sock.connect(InetSocketAddress(clientTargetHost, clientTargetPort), 5_000)
+            sock.connect(InetSocketAddress(clientTargetHost, clientTargetPort), CLIENT_CONNECT_TIMEOUT_MS)
             sock.tcpNoDelay = true
+            sock.keepAlive = true
+            sock.soTimeout = CLIENT_SOCKET_READ_TIMEOUT_MS
             reachedHost = true
             clientSocket = sock
             val reader = BufferedReader(InputStreamReader(sock.getInputStream(), Charsets.UTF_8))
@@ -327,7 +442,16 @@ class LanSessionManager(
             clientOutbox = outbox
             clientWriterJob = scope.launch {
                 for (msg in outbox) {
-                    sendLineLocked(writer, msg)
+                    if (!sendLineLocked(writer, msg)) {
+                        runCatching { sock.close() }
+                        break
+                    }
+                }
+            }
+            clientHeartbeatJob = scope.launch {
+                while (isActive && !sock.isClosed && !clientVoluntaryClose) {
+                    delay(CLIENT_HEARTBEAT_INTERVAL_MS)
+                    if (outbox.trySend(LanProtocol.encodePing()).isFailure) break
                 }
             }
 
@@ -352,6 +476,7 @@ class LanSessionManager(
                     }
                     "HOST_CLOSED" -> {
                         clientVoluntaryClose = true
+                        clientHostClosed = true
                         callbacks.onClientConnectionLost(
                             reconnecting = false,
                             reason = msg["reason"] as? String ?: "Host closed the table."
@@ -375,10 +500,12 @@ class LanSessionManager(
                 }
             }
         } catch (_: Exception) {
-            // Connection failed or dropped
+            // Connection failed, timed out, or dropped
         } finally {
             runCatching { sock.close() }
             if (clientSocket === sock) {
+                clientHeartbeatJob?.cancel()
+                clientHeartbeatJob = null
                 clientOutbox?.close()
                 clientWriterJob?.cancel()
                 clientOutbox = null
@@ -407,6 +534,10 @@ class LanSessionManager(
     }
 
     fun stopAll() {
+        stopAllInternal(sendLeave = true)
+    }
+
+    private fun stopAllInternal(sendLeave: Boolean) {
         clientVoluntaryClose = true
         // Snapshot sockets/writers so HOST_CLOSED and LEAVE writes execute off the Main thread
         val hostPeers = peersBySeat.values.toList()
@@ -424,6 +555,8 @@ class LanSessionManager(
         val tok = clientToken
         val cw = clientWriter
         val cs = clientSocket
+        clientHeartbeatJob?.cancel()
+        clientHeartbeatJob = null
         clientOutbox?.close()
         clientOutbox = null
         clientWriterJob?.cancel()
@@ -431,13 +564,15 @@ class LanSessionManager(
         clientSocket = null
         clientWriter = null
         clientToken = null
+        clientRetryWakeChannel?.close()
+        clientRetryWakeChannel = null
         clientReadJob?.cancel()
         clientReadJob = null
 
         val oldScope = scope
         runCatching { oldScope.cancel() }
 
-        if (hostPeers.isNotEmpty() || cs != null || (tok != null && cw != null)) {
+        if (hostPeers.isNotEmpty() || cs != null || (sendLeave && tok != null && cw != null)) {
             CoroutineScope(Dispatchers.IO).launch {
                 val closedFrame = LanProtocol.encodeHostClosed("Host left the lobby.")
                 hostPeers.forEach { peer ->
@@ -446,7 +581,7 @@ class LanSessionManager(
                         peer.socket.close()
                     }
                 }
-                if (tok != null && cw != null) {
+                if (sendLeave && tok != null && cw != null) {
                     runCatching { sendLineLocked(cw, LanProtocol.encodeLeave(tok)) }
                 }
                 runCatching { cs?.close() }
@@ -454,13 +589,14 @@ class LanSessionManager(
         }
     }
 
-    private fun sendLineLocked(writer: BufferedWriter, line: String) {
-        runCatching {
+    private fun sendLineLocked(writer: BufferedWriter, line: String): Boolean {
+        return runCatching {
             synchronized(writer) {
                 writer.write(line)
                 writer.newLine()
                 writer.flush()
             }
-        }
+            true
+        }.getOrDefault(false)
     }
 }

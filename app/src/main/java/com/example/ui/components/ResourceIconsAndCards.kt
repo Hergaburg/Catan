@@ -10,6 +10,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -53,10 +54,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -90,9 +93,11 @@ import com.example.ui.theme.BronzeHairlineBright
 import com.example.ui.theme.BronzeHairlineDim
 import com.example.ui.theme.CinzelFontFamily
 import com.example.ui.theme.Emerald500
+import com.example.ui.theme.InkEspresso
 import com.example.ui.theme.ObsidianMatteDeep
 import com.example.ui.theme.ObsidianMattePanel
 import com.example.ui.theme.ObsidianMatteSelected
+import com.example.ui.theme.ParchmentCream
 import com.example.ui.theme.Rose400
 import com.example.ui.theme.Rose500
 import com.example.ui.theme.Rose600
@@ -107,7 +112,8 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Miniature landscape emblem for each of the 5 resources.
+ * Circular forged-iron seal bearing a crisp gothic-engraved classic Catan resource silhouette
+ * (Pine Tree, Stacked Bricks, Highland Sheep, Wheat Sheaf, Craggy Ore Peaks) for instant recognition.
  */
 @Composable
 fun ResourceEmblem(
@@ -115,188 +121,61 @@ fun ResourceEmblem(
     size: Dp = 28.dp,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.size(size)) {
-        val sx = this.size.width / 36f
-        val sy = this.size.height / 36f
-
-        when (resource) {
-            ResourceType.BRICK -> {
-                drawRoundRect(
-                    color = Color(0xFFEA580C),
-                    topLeft = Offset(3f * sx, 21f * sy),
-                    size = Size(14f * sx, 8f * sy),
-                    cornerRadius = CornerRadius(2f * sx, 2f * sy)
+    val accent = gothicResourceAccent(resource)
+    val rimStrokeWidth = if (size >= 24.dp) 1.35.dp else 1.05.dp
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.22f),
+                        Color(0xFF1A1522),
+                        ObsidianMatteDeep
+                    )
                 )
-                drawRoundRect(
-                    color = Color(0xFFFED7AA),
-                    topLeft = Offset(3f * sx, 21f * sy),
-                    size = Size(14f * sx, 8f * sy),
-                    cornerRadius = CornerRadius(2f * sx, 2f * sy),
-                    style = Stroke(width = 1.1f * sx)
-                )
-                drawRoundRect(
-                    color = Color(0xFFC2410C),
-                    topLeft = Offset(19f * sx, 21f * sy),
-                    size = Size(14f * sx, 8f * sy),
-                    cornerRadius = CornerRadius(2f * sx, 2f * sy)
-                )
-                drawRoundRect(
-                    color = Color(0xFFFED7AA),
-                    topLeft = Offset(19f * sx, 21f * sy),
-                    size = Size(14f * sx, 8f * sy),
-                    cornerRadius = CornerRadius(2f * sx, 2f * sy),
-                    style = Stroke(width = 1.1f * sx)
-                )
-                drawRoundRect(
-                    color = Color(0xFFF97316),
-                    topLeft = Offset(10f * sx, 11f * sy),
-                    size = Size(16f * sx, 8f * sy),
-                    cornerRadius = CornerRadius(2f * sx, 2f * sy)
-                )
-                drawRoundRect(
-                    color = Color(0xFFFFEDD5),
-                    topLeft = Offset(10f * sx, 11f * sy),
-                    size = Size(16f * sx, 8f * sy),
-                    cornerRadius = CornerRadius(2f * sx, 2f * sy),
-                    style = Stroke(width = 1.1f * sx)
-                )
-                drawLine(
-                    color = Color(0xFFFDBA74),
-                    start = Offset(12f * sx, 13.5f * sy),
-                    end = Offset(24f * sx, 13.5f * sy),
-                    strokeWidth = 1.3f * sx,
-                    cap = StrokeCap.Round
-                )
-            }
-
-            ResourceType.LUMBER -> {
-                drawRoundRect(
-                    color = Color(0xFF78350F),
-                    topLeft = Offset(16f * sx, 24f * sy),
-                    size = Size(4f * sx, 8f * sy),
-                    cornerRadius = CornerRadius(1f * sx, 1f * sy)
-                )
-                val lowerTree = Path().apply {
-                    moveTo(18f * sx, 10f * sy)
-                    lineTo(6f * sx, 25f * sy)
-                    lineTo(30f * sx, 25f * sy)
-                    close()
-                }
-                drawPath(lowerTree, color = Color(0xFF16A34A))
-                drawPath(lowerTree, color = Color(0xFFDCFCE7), style = Stroke(width = 1f * sx))
-
-                val upperTree = Path().apply {
-                    moveTo(18f * sx, 4f * sy)
-                    lineTo(7f * sx, 19f * sy)
-                    lineTo(29f * sx, 19f * sy)
-                    close()
-                }
-                drawPath(upperTree, color = Color(0xFF15803D))
-                drawPath(upperTree, color = Color(0xFFBBF7D0), style = Stroke(width = 1f * sx))
-            }
-
-            ResourceType.WOOL -> {
-                drawOval(
-                    color = Color(0xFF3F6212),
-                    topLeft = Offset(5f * sx, 23f * sy),
-                    size = Size(26f * sx, 8f * sy)
-                )
-                drawLine(
-                    color = Color(0xFF334155),
-                    start = Offset(13f * sx, 23f * sy),
-                    end = Offset(13f * sx, 29f * sy),
-                    strokeWidth = 2f * sx,
-                    cap = StrokeCap.Round
-                )
-                drawLine(
-                    color = Color(0xFF334155),
-                    start = Offset(23f * sx, 23f * sy),
-                    end = Offset(23f * sx, 29f * sy),
-                    strokeWidth = 2f * sx,
-                    cap = StrokeCap.Round
-                )
-                drawCircle(Color(0xFFF8FAFC), radius = 6f * sx, center = Offset(13f * sx, 18f * sy))
-                drawCircle(Color.White, radius = 6.5f * sx, center = Offset(20f * sx, 16f * sy))
-                drawCircle(Color(0xFFF1F5F9), radius = 5f * sx, center = Offset(25f * sx, 19f * sy))
-                drawOval(
-                    color = Color(0xFF334155),
-                    topLeft = Offset(6f * sx, 14.7f * sy),
-                    size = Size(7f * sx, 5.6f * sy)
-                )
-            }
-
-            ResourceType.GRAIN -> {
-                drawLine(
-                    color = Color(0xFFFEF08A),
-                    start = Offset(18f * sx, 31f * sy),
-                    end = Offset(18f * sx, 7f * sy),
-                    strokeWidth = 2f * sx,
-                    cap = StrokeCap.Round
-                )
-                val kernels = listOf(
-                    Triple(13.5f, 12f, -28f),
-                    Triple(22.5f, 12f, 28f),
-                    Triple(13f, 20f, -30f),
-                    Triple(23f, 20f, 30f)
-                )
-                kernels.forEachIndexed { idx, (kx, ky, deg) ->
-                    rotate(degrees = deg, pivot = Offset(kx * sx, ky * sy)) {
-                        drawOval(
-                            color = if (idx % 2 == 0) Color(0xFFFACC15) else Color(0xFFEAB308),
-                            topLeft = Offset((kx - 3.3f) * sx, (ky - 5f) * sy),
-                            size = Size(6.6f * sx, 10f * sy)
-                        )
-                        drawOval(
-                            color = Color(0xFFFEF9C3),
-                            topLeft = Offset((kx - 3.3f) * sx, (ky - 5f) * sy),
-                            size = Size(6.6f * sx, 10f * sy),
-                            style = Stroke(width = 0.8f * sx)
-                        )
-                    }
-                }
-            }
-
-            ResourceType.ORE -> {
-                val leftPeak = Path().apply {
-                    moveTo(4f * sx, 29f * sy)
-                    lineTo(14f * sx, 9f * sy)
-                    lineTo(24f * sx, 29f * sy)
-                    close()
-                }
-                drawPath(leftPeak, color = Color(0xFF64748B))
-                drawPath(leftPeak, color = Color(0xFFE2E8F0), style = Stroke(width = 1.1f * sx))
-
-                val rightPeak = Path().apply {
-                    moveTo(15f * sx, 29f * sy)
-                    lineTo(24f * sx, 13f * sy)
-                    lineTo(33f * sx, 29f * sy)
-                    close()
-                }
-                drawPath(rightPeak, color = Color(0xFF475569))
-                drawPath(rightPeak, color = Color(0xFFCBD5E1), style = Stroke(width = 1.1f * sx))
-
-                val leftCap = Path().apply {
-                    moveTo(14f * sx, 9f * sy)
-                    lineTo(10f * sx, 17f * sy)
-                    lineTo(18f * sx, 17f * sy)
-                    close()
-                }
-                drawPath(leftCap, color = Color(0xFFF8FAFC))
-
-                val rightCap = Path().apply {
-                    moveTo(24f * sx, 13f * sy)
-                    lineTo(21f * sx, 19f * sy)
-                    lineTo(27f * sx, 19f * sy)
-                    close()
-                }
-                drawPath(rightCap, color = Color(0xFFE2E8F0))
-            }
+            )
+            .border(
+                width = rimStrokeWidth,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.96f),
+                        BronzeHairlineBright.copy(alpha = 0.80f),
+                        Color(0xFF2B2531)
+                    )
+                ),
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val r = this.size.minDimension / 2f
+            val cx = this.size.width / 2f
+            val cy = this.size.height / 2f
+            drawGothicResourceSilhouette(
+                resource = resource,
+                cx = cx,
+                cy = cy,
+                radius = r * 0.72f,
+                accentColor = accent
+            )
+            drawArc(
+                color = Color(0x40F5ECDF),
+                startAngle = 205f,
+                sweepAngle = 70f,
+                useCenter = false,
+                topLeft = Offset(cx - r * 0.86f, cy - r * 0.86f),
+                size = Size(r * 1.72f, r * 1.72f),
+                style = Stroke(width = (r * 0.09f).coerceIn(0.6f, 1.3f), cap = StrokeCap.Round)
+            )
         }
     }
 }
 
 /**
- * Miniature jewel emblem for Cities & Knights commodities (Cloth, Coin, Paper).
+ * Circular forged-iron seal bearing a crisp gothic-engraved Cities & Knights commodity silhouette
+ * (Velvet Cloth Bolt, Sovereign Coins, Wax-Sealed Parchment Scroll).
  */
 @Composable
 fun CommodityEmblem(
@@ -304,19 +183,55 @@ fun CommodityEmblem(
     size: Dp = 20.dp,
     modifier: Modifier = Modifier
 ) {
+    val accent = gothicCommodityAccent(commodity)
+    val rimStrokeWidth = if (size >= 22.dp) 1.3.dp else 1.0.dp
     Box(
         modifier = modifier
             .size(size)
-            .clip(AncientShapes.Micro)
-            .background(commodity.bgColor)
-            .border(1.dp, commodity.accentColor, AncientShapes.Micro),
+            .clip(CircleShape)
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.22f),
+                        Color(0xFF1A1522),
+                        ObsidianMatteDeep
+                    )
+                )
+            )
+            .border(
+                width = rimStrokeWidth,
+                brush = Brush.linearGradient(
+                    colors = listOf(
+                        accent.copy(alpha = 0.95f),
+                        BronzeHairlineBright.copy(alpha = 0.78f),
+                        Color(0xFF2B2531)
+                    )
+                ),
+                shape = CircleShape
+            ),
         contentAlignment = Alignment.Center
     ) {
-        AncientGlyphIcon(
-            glyph = commodity.glyph,
-            tint = commodity.accentColor,
-            size = size * 0.68f
-        )
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val r = this.size.minDimension / 2f
+            val cx = this.size.width / 2f
+            val cy = this.size.height / 2f
+            drawGothicCommoditySilhouette(
+                commodity = commodity,
+                cx = cx,
+                cy = cy,
+                radius = r * 0.72f,
+                accentColor = accent
+            )
+            drawArc(
+                color = Color(0x40F5ECDF),
+                startAngle = 205f,
+                sweepAngle = 70f,
+                useCenter = false,
+                topLeft = Offset(cx - r * 0.86f, cy - r * 0.86f),
+                size = Size(r * 1.72f, r * 1.72f),
+                style = Stroke(width = (r * 0.09f).coerceIn(0.6f, 1.3f), cap = StrokeCap.Round)
+            )
+        }
     }
 }
 
@@ -331,17 +246,21 @@ fun EventDieCanvas(
 ) {
     val dieShape = CutCornerShape(size * 0.14f)
     val bgColor = when (face) {
-        EventDieFace.BARBARIAN_SHIP -> Color(0xFF1F1614)
-        EventDieFace.TRADE_GATE -> Color(0xFF3A280A)
-        EventDieFace.POLITICS_GATE -> Color(0xFF102A43)
-        EventDieFace.SCIENCE_GATE -> Color(0xFF0E3323)
+        EventDieFace.BARBARIAN_SHIP -> Color(0xFF171316)
+        EventDieFace.TRADE_GATE -> Color(0xFF2B200E)
+        EventDieFace.POLITICS_GATE -> Color(0xFF132030)
+        EventDieFace.SCIENCE_GATE -> Color(0xFF11261C)
     }
     Box(
         modifier = modifier
             .size(size)
             .clip(dieShape)
-            .background(bgColor)
-            .border(1.2.dp, face.accentColor, dieShape),
+            .background(
+                Brush.linearGradient(
+                    listOf(bgColor.copy(alpha = 0.96f), ObsidianMatteDeep)
+                )
+            )
+            .border(1.2.dp, face.accentColor.copy(alpha = 0.85f), dieShape),
         contentAlignment = Alignment.Center
     ) {
         AncientGlyphIcon(
@@ -395,9 +314,6 @@ fun ResourceHandCard(
     val isGlowing = harvestGlowCount > 0
     val scaleAnim = remember { Animatable(1f) }
     val glowPulse = if (isGlowing) rememberResourceHarvestGlowPulse() else 1f
-    val idleBrush = remember(resource) {
-        Brush.verticalGradient(colors = listOf(resource.gradMid, resource.gradBottom))
-    }
     val lastReportedCenter = remember { floatArrayOf(Float.NaN, Float.NaN) }
 
     LaunchedEffect(deltaPops.size) {
@@ -432,100 +348,150 @@ fun ResourceHandCard(
     ) {
         val borderColor = when {
             hasRobbedPop -> Rose400
-            isGlowing -> BronzeGoldTrim.copy(alpha = glowPulse)
-            count >= 2 -> BronzeHairlineBright
-            else -> resource.borderColor.copy(alpha = 0.72f)
-        }
-        val bgBrush = if (isGlowing) {
-            Brush.verticalGradient(
-                colors = listOf(
-                    Amber400.copy(alpha = 0.24f * glowPulse + 0.10f),
-                    resource.gradMid,
-                    resource.gradBottom
-                )
-            )
-        } else {
-            idleBrush
+            isGlowing -> Amber400.copy(alpha = glowPulse)
+            count >= 2 -> resource.gradTop.copy(alpha = 0.88f)
+            else -> BronzeHairline
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = minHeight)
-                .alpha(if (count == 0 && !isGlowing) 0.45f else 1f)
+                .alpha(if (count == 0 && !isGlowing) 0.52f else 1f)
                 .clip(AncientShapes.Button)
-                .background(bgBrush)
+                .background(ObsidianMattePanel)
                 .border(
-                    width = if (hasRobbedPop || isGlowing) 1.8.dp else if (count >= 2) 1.4.dp else 1.dp,
+                    width = if (hasRobbedPop || isGlowing) 2.dp else if (count >= 2) 1.4.dp else 1.dp,
                     color = borderColor,
                     shape = AncientShapes.Button
                 )
                 .clickable(onClick = onClick)
-                .testTag("res_card_${resource.name.lowercase()}")
-                .padding(
-                    vertical = verticalPad,
-                    horizontal = if (compact) 2.5.dp else 3.5.dp
-                ),
+                .testTag("res_card_${resource.name.lowercase()}"),
             contentAlignment = Alignment.Center
         ) {
-            if (tradeRate < 4) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .clip(AncientShapes.Micro)
-                        .background(ObsidianMatteDeep)
-                        .border(0.8.dp, BronzeHairlineBright, AncientShapes.Micro)
-                        .padding(horizontal = if (compact) 2.dp else 3.dp, vertical = 0.5.dp)
-                ) {
-                    Text(
-                        text = "$tradeRate:1",
-                        color = Amber300,
-                        fontSize = badgeFontSize,
-                        fontWeight = FontWeight.Black,
-                        lineHeight = badgeFontSize * 1.15f
+            // Full-bleed gothic dark oil-painted biome artwork
+            Image(
+                painter = painterResource(id = gothicResourceArtDrawable(resource)),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            // Smoked-obsidian vertical vignette scrim preserving painted richness while keeping text crisp
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x5209070D),
+                                Color(0x8809070D),
+                                Color(0xD809070D)
+                            )
+                        )
                     )
-                }
-            }
-
+            )
+            // Subtle resource-toned gothic glaze
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                resource.fillColor.copy(alpha = if (isGlowing) 0.24f else 0.11f),
+                                Color.Transparent,
+                                resource.gradBottom.copy(alpha = 0.22f)
+                            )
+                        )
+                    )
+            )
             if (isGlowing) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .clip(AncientShapes.Micro)
-                        .background(Emerald500)
-                        .border(0.8.dp, BronzeGoldTrim, AncientShapes.Micro)
-                        .padding(horizontal = if (compact) 2.dp else 3.dp, vertical = 0.5.dp)
-                ) {
-                    Text(
-                        text = "+$harvestGlowCount",
-                        color = Slate950,
-                        fontSize = badgeFontSize,
-                        fontWeight = FontWeight.Black,
-                        lineHeight = badgeFontSize * 1.15f
-                    )
-                }
+                        .matchParentSize()
+                        .background(Amber400.copy(alpha = 0.22f * glowPulse))
+                )
             }
 
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (minHeight >= 66.dp) 2.dp else 0.5.dp, Alignment.CenterVertically)
+            // Inner content padding
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        vertical = verticalPad,
+                        horizontal = if (compact) 2.5.dp else 3.5.dp
+                    ),
+                contentAlignment = Alignment.Center
             ) {
-                ResourceEmblem(resource = resource, size = emblemSize)
-                Text(
-                    text = if (useShortLabel) resource.shortCode else resource.displayName.uppercase(),
-                    color = Amber200,
-                    fontSize = labelFontSize,
-                    fontWeight = FontWeight.ExtraBold,
-                    letterSpacing = if (useShortLabel) 0.1.sp else 0.35.sp,
-                    lineHeight = labelFontSize * 1.2f,
-                    maxLines = 1
-                )
-                Text(
-                    text = count.toString(),
-                    color = Color.White,
-                    fontSize = countFontSize,
-                    fontWeight = FontWeight.Black,
-                    lineHeight = countFontSize * 1.1f
-                )
+                if (tradeRate < 4) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .clip(AncientShapes.Micro)
+                            .background(ObsidianMatteDeep.copy(alpha = 0.94f))
+                            .border(0.9.dp, BronzeHairlineBright, AncientShapes.Micro)
+                            .padding(horizontal = if (compact) 2.dp else 3.dp, vertical = 0.5.dp)
+                    ) {
+                        Text(
+                            text = "$tradeRate:1",
+                            color = Amber200,
+                            fontSize = badgeFontSize,
+                            fontWeight = FontWeight.Black,
+                            lineHeight = badgeFontSize * 1.15f
+                        )
+                    }
+                }
+
+                if (isGlowing) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .clip(AncientShapes.Micro)
+                            .background(Emerald500)
+                            .border(0.8.dp, Color(0xFFE6DDD0), AncientShapes.Micro)
+                            .padding(horizontal = if (compact) 2.dp else 3.dp, vertical = 0.5.dp)
+                    ) {
+                        Text(
+                            text = "+$harvestGlowCount",
+                            color = Color.White,
+                            fontSize = badgeFontSize,
+                            fontWeight = FontWeight.Black,
+                            lineHeight = badgeFontSize * 1.15f
+                        )
+                    }
+                }
+
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (minHeight >= 66.dp) 2.dp else 0.5.dp, Alignment.CenterVertically)
+                ) {
+                    // Forged-iron outer halo framing the circular gothic painted medallion
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(ObsidianMatteDeep.copy(alpha = 0.88f))
+                            .border(0.9.dp, BronzeHairline.copy(alpha = 0.85f), CircleShape)
+                            .padding(if (compact) 1.5.dp else 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        ResourceEmblem(resource = resource, size = emblemSize)
+                    }
+                    Text(
+                        text = if (useShortLabel) resource.shortCode else resource.displayName.uppercase(),
+                        fontFamily = CinzelFontFamily,
+                        color = Amber200,
+                        fontSize = labelFontSize,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = if (useShortLabel) 0.1.sp else 0.35.sp,
+                        lineHeight = labelFontSize * 1.2f,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = count.toString(),
+                        color = InkEspresso,
+                        fontSize = countFontSize,
+                        fontWeight = FontWeight.Black,
+                        lineHeight = countFontSize * 1.1f
+                    )
+                }
             }
         }
 
@@ -590,23 +556,23 @@ fun DieFaceCanvas(
     val dieShape = RoundedCornerShape(size * 0.16f)
     val bgBrush = if (isRed) {
         Brush.linearGradient(
-            colors = listOf(Color(0xFFB3243B), Color(0xFF8C142B), Color(0xFF6B0E20))
+            colors = listOf(Color(0xFF9C1B30), Color(0xFF731020), Color(0xFF4B0914))
         )
     } else {
         Brush.linearGradient(
-            colors = listOf(Color(0xFFF6EEDF), Color(0xFFE9DCC2), Color(0xFFD5C4A1))
+            colors = listOf(Color(0xFFE7DEC9), Color(0xFFD2C5AB), Color(0xFFB7A689))
         )
     }
-    val borderColor = if (isRed) Color(0xFFDF7C8B) else Color(0xFFB8A27A)
-    val pipColor = if (isRed) Color(0xFFFFF8E7) else Color(0xFF231B15)
-    val pipRimColor = if (isRed) Color(0xFF560A18) else Color(0xFFFDF8EC)
+    val borderColor = if (isRed) Color(0xFFC06875) else Color(0xFF6B5F51)
+    val pipColor = if (isRed) Color(0xFFF2E8D5) else Color(0xFF191412)
+    val pipRimColor = if (isRed) Color(0xFF3B060F) else Color(0xFFF3EBDC)
 
     Box(
         modifier = modifier
             .size(size)
             .clip(dieShape)
             .background(bgBrush)
-            .border(1.dp, borderColor, dieShape)
+            .border(1.2.dp, borderColor, dieShape)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             // Subtle inner wood bevel highlight along top-left
@@ -705,19 +671,19 @@ fun WalnutDiceTrayOverlay(
         val isCompactHeight = maxHeight < 420.dp
         Surface(
             modifier = Modifier.widthIn(max = if (isCompactHeight) 326.dp else 306.dp),
-            shape = RoundedCornerShape(14.dp),
-            color = Color(0xFF3A2316),
-            border = BorderStroke(1.8.dp, Color(0xFF7B5436)),
-            shadowElevation = 22.dp
+            shape = AncientShapes.Modal,
+            color = ObsidianMattePanel,
+            border = BorderStroke(1.6.dp, BronzeHairlineBright),
+            shadowElevation = 24.dp
         ) {
             Column(
                 modifier = Modifier
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0xFF4A2E1D),
-                                Color(0xFF331F13),
-                                Color(0xFF26160D)
+                                Color(0xFF221F26),
+                                Color(0xFF141218),
+                                Color(0xFF0C0A0F)
                             )
                         )
                     )
@@ -737,7 +703,7 @@ fun WalnutDiceTrayOverlay(
                 )
                 Spacer(modifier = Modifier.height(if (isCompactHeight) 6.dp else 10.dp))
 
-                // Recessed Forest-Green Felt Dice Tray Basin
+                // Recessed Smoked Crimson-Obsidian Velvet Dice Tray Basin
                 val hasEventDie = overlay.eventDie != null
                 val dieSz = when {
                     isCompactHeight && hasEventDie -> 44.dp
@@ -754,17 +720,17 @@ fun WalnutDiceTrayOverlay(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(AncientShapes.Panel)
                         .background(
                             Brush.radialGradient(
                                 colors = listOf(
-                                    Color(0xFF1F4733),
-                                    Color(0xFF143123),
-                                    Color(0xFF0D2117)
+                                    Color(0xFF2D1018),
+                                    Color(0xFF19090E),
+                                    Color(0xFF0C0508)
                                 )
                             )
                         )
-                        .border(1.5.dp, Color(0xFF5D3D26), RoundedCornerShape(10.dp))
+                        .border(1.4.dp, BronzeHairline, AncientShapes.Panel)
                 ) {
                     Row(
                         modifier = Modifier
@@ -929,14 +895,14 @@ fun WalnutDiceTrayOverlay(
 
                 Spacer(modifier = Modifier.height(10.dp))
                 val slabBg = when {
-                    overlay.isSeven -> Color(0xFF42151C)
-                    overlay.isHot -> Color(0xFF2E2216)
-                    else -> Color(0xFF1F1610)
+                    overlay.isSeven -> Color(0xFF3A1018)
+                    overlay.isHot -> Color(0xFF231D1A)
+                    else -> ObsidianMatteDeep
                 }
                 val slabBorder = when {
-                    overlay.isSeven -> Color(0xFFD96B78)
+                    overlay.isSeven -> Color(0xFFC95A69)
                     overlay.isHot -> BronzeHairlineBright
-                    else -> Color(0xFF6B4C33)
+                    else -> BronzeHairlineDim
                 }
                 val slabTextCol = if (overlay.isSeven) Color(0xFFFECDD3) else Amber200
 
@@ -1520,10 +1486,10 @@ fun AwardEmblemCanvas(
                     quadraticTo(8f * sx, 28f * sy, 24f * sx, 41f * sy)
                     close()
                 }
-                drawPath(roadOuter, color = Color(0xFF451A03))
+                drawPath(roadOuter, color = Color(0xFF2B1C12))
                 drawPath(
                     path = roadOuter,
-                    color = Color(0xFFFEF08A),
+                    color = Color(0xFFD8B05E),
                     style = Stroke(width = 1.6f * sx)
                 )
 
@@ -1534,7 +1500,7 @@ fun AwardEmblemCanvas(
                 }
                 drawPath(
                     path = centerLine,
-                    color = Color(0xFFFDE047),
+                    color = Color(0xFFE6BE67),
                     style = Stroke(width = 2.4f * sx, cap = StrokeCap.Round)
                 )
 
@@ -1548,16 +1514,16 @@ fun AwardEmblemCanvas(
                     lineTo(33f * sx, 12f * sy)
                     close()
                 }
-                drawPath(crown, color = Color(0xFFFACC15))
-                drawPath(crown, color = Color(0xFFFFFBEB), style = Stroke(width = 1.1f * sx))
+                drawPath(crown, color = Color(0xFFC99A3E))
+                drawPath(crown, color = Color(0xFFF0DFB8), style = Stroke(width = 1.1f * sx))
 
                 drawCircle(
-                    color = Color(0xFFFEF9C3),
+                    color = Color(0xFFE8D5A8),
                     radius = 2.6f * sx,
                     center = Offset(11f * sx, 33f * sy)
                 )
                 drawCircle(
-                    color = Color(0xFFFEF9C3),
+                    color = Color(0xFFE8D5A8),
                     radius = 2.3f * sx,
                     center = Offset(34f * sx, 23f * sy)
                 )
@@ -1565,14 +1531,14 @@ fun AwardEmblemCanvas(
 
             AwardType.LARGEST_ARMY -> {
                 drawLine(
-                    color = Color(0xFFE2E8F0),
+                    color = Color(0xFFC8CED6),
                     start = Offset(9f * sx, 39f * sy),
                     end = Offset(39f * sx, 9f * sy),
                     strokeWidth = 3.2f * sx,
                     cap = StrokeCap.Round
                 )
                 drawLine(
-                    color = Color(0xFFFACC15),
+                    color = Color(0xFFC99A3E),
                     start = Offset(11f * sx, 31f * sy),
                     end = Offset(17f * sx, 37f * sy),
                     strokeWidth = 2.6f * sx,
@@ -1580,14 +1546,14 @@ fun AwardEmblemCanvas(
                 )
 
                 drawLine(
-                    color = Color(0xFFE2E8F0),
+                    color = Color(0xFFC8CED6),
                     start = Offset(39f * sx, 39f * sy),
                     end = Offset(9f * sx, 9f * sy),
                     strokeWidth = 3.2f * sx,
                     cap = StrokeCap.Round
                 )
                 drawLine(
-                    color = Color(0xFFFACC15),
+                    color = Color(0xFFC99A3E),
                     start = Offset(31f * sx, 37f * sy),
                     end = Offset(37f * sx, 31f * sy),
                     strokeWidth = 2.6f * sx,
@@ -1605,24 +1571,24 @@ fun AwardEmblemCanvas(
                 drawPath(
                     path = shield,
                     brush = Brush.verticalGradient(
-                        listOf(Color(0xFFE11D48), Color(0xFF9F1239))
+                        listOf(Color(0xFFA8182C), Color(0xFF660C18))
                     )
                 )
                 drawPath(
                     path = shield,
-                    color = Color(0xFFFDE047),
+                    color = Color(0xFFD8B05E),
                     style = Stroke(width = 2.2f * sx)
                 )
 
                 drawLine(
-                    color = Color(0xFFFEF08A),
+                    color = Color(0xFFE8D09A),
                     start = Offset(24f * sx, 16f * sy),
                     end = Offset(24f * sx, 35f * sy),
                     strokeWidth = 2.4f * sx,
                     cap = StrokeCap.Round
                 )
                 drawLine(
-                    color = Color(0xFFFEF08A),
+                    color = Color(0xFFE8D09A),
                     start = Offset(18f * sx, 23f * sy),
                     end = Offset(30f * sx, 23f * sy),
                     strokeWidth = 2.4f * sx,
@@ -1643,8 +1609,11 @@ fun AwardEmblemCanvas(
                     lineTo(39f * sx, 40f * sy)
                     close()
                 }
-                drawPath(spire, color = Color(0xFFF59E0B))
-                drawPath(spire, color = Color(0xFFFFFBEB), style = Stroke(width = 1.8f * sx))
+                drawPath(
+                    path = spire,
+                    brush = Brush.verticalGradient(listOf(Color(0xFFD9A648), Color(0xFF916724)))
+                )
+                drawPath(spire, color = Color(0xFFF0DFB8), style = Stroke(width = 1.6f * sx))
             }
 
             AwardType.DEFENDER_OF_CATAN -> {
@@ -1656,9 +1625,12 @@ fun AwardEmblemCanvas(
                     quadraticTo(12f * sx, 36f * sy, 12f * sx, 25f * sy)
                     close()
                 }
-                drawPath(shield, color = Color(0xFF0EA5E9))
-                drawPath(shield, color = Color(0xFFFEF08A), style = Stroke(width = 2.2f * sx))
-                drawCircle(Color(0xFFFEF08A), radius = 5.5f * sx, center = Offset(24f * sx, 23f * sy))
+                drawPath(
+                    path = shield,
+                    brush = Brush.verticalGradient(listOf(Color(0xFF477894), Color(0xFF233F52)))
+                )
+                drawPath(shield, color = Color(0xFFD8B05E), style = Stroke(width = 2.2f * sx))
+                drawCircle(Color(0xFFE8D09A), radius = 5.5f * sx, center = Offset(24f * sx, 23f * sy))
             }
 
             AwardType.FOREIGN_ISLAND -> {
@@ -1669,34 +1641,34 @@ fun AwardEmblemCanvas(
                     lineTo(14f * sx, 39f * sy)
                     close()
                 }
-                drawPath(hull, color = Color(0xFF92400E))
-                drawPath(hull, color = Color(0xFFFEF08A), style = Stroke(width = 1.6f * sx))
+                drawPath(hull, color = Color(0xFF3E291D))
+                drawPath(hull, color = Color(0xFFD8B05E), style = Stroke(width = 1.6f * sx))
                 val sail = Path().apply {
                     moveTo(23f * sx, 9f * sy)
                     lineTo(36f * sx, 28f * sy)
                     lineTo(23f * sx, 28f * sy)
                     close()
                 }
-                drawPath(sail, color = Color(0xFFFFFBEB))
-                drawPath(sail, color = Color(0xFFF59E0B), style = Stroke(width = 1.4f * sx))
+                drawPath(sail, color = Color(0xFFDCD1BC))
+                drawPath(sail, color = Color(0xFFB3863B), style = Stroke(width = 1.4f * sx))
             }
 
             AwardType.HARBORMASTER -> {
-                // Carved nautical anchor in sea-glass teal and brass
+                // Forged nautical anchor in moonlit sea-steel and tarnished brass
                 drawCircle(
-                    color = Color(0xFF2FA4B8),
+                    color = Color(0xFF5FA2B3),
                     radius = 5f * sx,
                     center = Offset(24f * sx, 12f * sy),
                     style = Stroke(width = 2.6f * sx)
                 )
                 drawLine(
-                    color = Color(0xFFFEF08A),
+                    color = Color(0xFFD8B05E),
                     start = Offset(24f * sx, 17f * sy),
                     end = Offset(24f * sx, 38f * sy),
                     strokeWidth = 3f * sx
                 )
                 drawLine(
-                    color = Color(0xFFFEF08A),
+                    color = Color(0xFFD8B05E),
                     start = Offset(15f * sx, 22f * sy),
                     end = Offset(33f * sx, 22f * sy),
                     strokeWidth = 2.6f * sx
@@ -1706,7 +1678,7 @@ fun AwardEmblemCanvas(
                     quadraticTo(14f * sx, 40f * sy, 24f * sx, 40f * sy)
                     quadraticTo(34f * sx, 40f * sy, 36f * sx, 30f * sy)
                 }
-                drawPath(flukes, color = Color(0xFF2FA4B8), style = Stroke(width = 3f * sx))
+                drawPath(flukes, color = Color(0xFF5FA2B3), style = Stroke(width = 3f * sx))
             }
         }
     }
@@ -1799,9 +1771,7 @@ private fun FlyingResourceCardItem(
     val res = anim.resource
 
     if (comm != null) {
-        val cardBrush = remember(comm) {
-            Brush.verticalGradient(listOf(comm.bgColor, ObsidianMatteDeep))
-        }
+        val commAccent = gothicCommodityAccent(comm)
         Box(
             modifier = Modifier
                 .size(width = 58.dp, height = 72.dp)
@@ -1821,34 +1791,53 @@ private fun FlyingResourceCardItem(
                     shadowElevation = 10f
                 }
                 .clip(AncientShapes.Button)
-                .background(cardBrush)
-                .border(1.8.dp, comm.accentColor, AncientShapes.Button),
+                .background(ObsidianMatteDeep)
+                .border(1.6.dp, commAccent.copy(alpha = 0.90f), AncientShapes.Button),
             contentAlignment = Alignment.Center
         ) {
+            Image(
+                painter = painterResource(id = gothicCommodityArtDrawable(comm)),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x5809070D),
+                                Color(0xA409070D),
+                                Color(0xDA09070D)
+                            )
+                        )
+                    )
+            )
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = "COMMODITY",
+                    fontFamily = CinzelFontFamily,
                     color = BronzeGoldTrim,
-                    fontSize = 6.2.sp,
+                    fontSize = 5.8.sp,
                     fontWeight = FontWeight.Black,
-                    letterSpacing = 0.4.sp
+                    letterSpacing = 0.35.sp
                 )
-                CommodityEmblem(commodity = comm, size = 26.dp)
+                CommodityEmblem(commodity = comm, size = 27.dp)
                 Text(
                     text = comm.displayName.uppercase(),
-                    color = comm.accentColor,
-                    fontSize = 8.5.sp,
-                    fontWeight = FontWeight.Black
+                    fontFamily = CinzelFontFamily,
+                    color = Amber200,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.25.sp
                 )
             }
         }
     } else if (res != null) {
-        val cardBrush = remember(res) {
-            Brush.verticalGradient(listOf(res.gradMid, res.gradBottom))
-        }
         Box(
             modifier = Modifier
                 .size(width = 56.dp, height = 70.dp)
@@ -1868,17 +1857,41 @@ private fun FlyingResourceCardItem(
                     shadowElevation = 8f
                 }
                 .clip(AncientShapes.Button)
-                .background(cardBrush)
-                .border(1.5.dp, res.borderColor, AncientShapes.Button),
+                .background(ObsidianMatteDeep)
+                .border(1.5.dp, res.gradTop.copy(alpha = 0.85f), AncientShapes.Button),
             contentAlignment = Alignment.Center
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                ResourceEmblem(resource = res, size = 27.dp)
+            Image(
+                painter = painterResource(id = gothicResourceArtDrawable(res)),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x5509070D),
+                                Color(0x9E09070D),
+                                Color(0xD209070D)
+                            )
+                        )
+                    )
+            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                ResourceEmblem(resource = res, size = 28.dp)
                 Text(
                     text = res.displayName.uppercase(),
+                    fontFamily = CinzelFontFamily,
                     color = Amber200,
-                    fontSize = 8.sp,
-                    fontWeight = FontWeight.Black
+                    fontSize = 7.8.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.25.sp
                 )
             }
         }
@@ -1907,12 +1920,6 @@ private fun FlyingStealCardItem(
             anim.showFace && (anim.victimId == localSeatId || progress.value > 0.35f)
         }
     }
-    val frontBrush = remember(anim.resource) {
-        Brush.verticalGradient(listOf(anim.resource.gradMid, anim.resource.gradBottom))
-    }
-    val backBrush = remember {
-        Brush.verticalGradient(listOf(ObsidianMattePanel, ObsidianMatteDeep))
-    }
 
     Box(
         modifier = Modifier
@@ -1930,26 +1937,66 @@ private fun FlyingStealCardItem(
                 scaleY = sc
             }
             .clip(AncientShapes.Button)
-            .background(if (showResourceFront) frontBrush else backBrush)
+            .background(ObsidianMatteDeep)
             .border(
-                width = 1.4.dp,
-                color = if (showResourceFront) anim.resource.borderColor else BronzeHairlineBright,
+                width = 1.5.dp,
+                color = if (showResourceFront) anim.resource.gradTop.copy(alpha = 0.88f) else Rose600.copy(alpha = 0.85f),
                 shape = AncientShapes.Button
             ),
         contentAlignment = Alignment.Center
     ) {
         if (showResourceFront) {
+            Image(
+                painter = painterResource(id = gothicResourceArtDrawable(anim.resource)),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x5209070D),
+                                Color(0x9C09070D),
+                                Color(0xD609070D)
+                            )
+                        )
+                    )
+            )
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 ResourceEmblem(resource = anim.resource, size = 32.dp)
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
                     text = anim.resource.displayName.uppercase(),
+                    fontFamily = CinzelFontFamily,
                     color = Amber200,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Black
+                    fontSize = 8.6.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.3.sp
                 )
             }
         } else {
+            Image(
+                painter = painterResource(id = R.drawable.img_parchment_card_texture),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0xB809070D),
+                                Color(0xCC180A10),
+                                Color(0xDC09070D)
+                            )
+                        )
+                    )
+            )
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1961,6 +2008,7 @@ private fun FlyingStealCardItem(
                 )
                 Text(
                     text = "STOLEN",
+                    fontFamily = CinzelFontFamily,
                     color = Amber300,
                     fontSize = 8.sp,
                     fontWeight = FontWeight.Black,
@@ -2000,9 +2048,6 @@ private fun DiscardCardFanItem(
     cards.forEachIndexed { idx, res ->
         val centered = idx - (count - 1) / 2f
         val delayFrac = (idx * 0.06f).coerceAtMost(0.24f)
-        val cardBrush = remember(res) {
-            Brush.verticalGradient(listOf(res.gradMid, res.gradBottom))
-        }
 
         Box(
             modifier = Modifier
@@ -2026,19 +2071,40 @@ private fun DiscardCardFanItem(
                     alpha = alphaVal
                     shadowElevation = 8f
                 }
-                .clip(RoundedCornerShape(7.dp))
-                .background(cardBrush)
-                .border(1.2.dp, res.borderColor, RoundedCornerShape(7.dp)),
+                .clip(AncientShapes.Button)
+                .background(ObsidianMatteDeep)
+                .border(1.3.dp, res.gradTop.copy(alpha = 0.82f), AncientShapes.Button),
             contentAlignment = Alignment.Center
         ) {
+            Image(
+                painter = painterResource(id = gothicResourceArtDrawable(res)),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color(0x5A09070D),
+                                Color(0xA409070D),
+                                Color(0xD809070D)
+                            )
+                        )
+                    )
+            )
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 ResourceEmblem(resource = res, size = 24.dp)
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = res.displayName.uppercase(),
+                    fontFamily = CinzelFontFamily,
                     color = Amber200,
-                    fontSize = 7.5.sp,
+                    fontSize = 7.3.sp,
                     fontWeight = FontWeight.Black,
+                    letterSpacing = 0.2.sp,
                     maxLines = 1
                 )
             }

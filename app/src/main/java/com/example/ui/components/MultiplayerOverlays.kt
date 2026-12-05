@@ -1,6 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -10,9 +13,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -33,6 +38,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -61,8 +67,11 @@ import androidx.compose.ui.unit.sp
 import com.example.model.AncientGlyph
 import com.example.model.LanStatus
 import com.example.model.PlayMode
+import com.example.model.TimerKind
 import com.example.model.TokenColor
+import com.example.model.TurnTimerState
 import com.example.model.paletteFor
+import kotlinx.coroutines.delay
 import com.example.network.LanProtocol
 import com.example.ui.theme.Amber200
 import com.example.ui.theme.Amber300
@@ -90,7 +99,7 @@ import com.example.viewmodel.AppUiState
 import com.example.viewmodel.GameViewModel
 
 /**
- * 2-row x 5-column tactile painted-wood medallion color picker covering all 10 TokenColors.
+ * 2-row x 3-column forged gothic enamel medallion color picker covering the 6 classic TokenColors.
  * Selecting a color held by another seat swaps cleanly without creating duplicates.
  */
 @Composable
@@ -101,7 +110,7 @@ fun TokenColorSwatchGrid(
     modifier: Modifier = Modifier,
     testTagPrefix: String = "color_swatch"
 ) {
-    val rows = remember { TokenColor.entries.chunked(5) }
+    val rows = remember { TokenColor.entries.chunked(3) }
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -109,18 +118,18 @@ fun TokenColorSwatchGrid(
         rows.forEach { rowColors ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 rowColors.forEach { tc ->
                     val isSelected = tc == selectedColor
                     val isTakenByOther = tc in takenColors && !isSelected
-                    val checkColor = if (tc == TokenColor.WHITE) Color(0xFF1E293B) else Color.White
+                    val checkColor = if (tc == TokenColor.WHITE) Color(0xFF1C1714) else Color(0xFFF5EFE1)
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 48.dp)
+                            .heightIn(min = 50.dp)
                             .clip(AncientShapes.Small)
                             .background(if (isSelected) ObsidianMatteSelected else Color.Transparent)
                             .border(
@@ -138,33 +147,33 @@ fun TokenColorSwatchGrid(
                                     }
                             }
                             .testTag("${testTagPrefix}_${tc.name.lowercase()}")
-                            .padding(vertical = 4.dp, horizontal = 2.dp)
+                            .padding(vertical = 5.dp, horizontal = 4.dp)
                     ) {
                         Box(
-                            modifier = Modifier.size(30.dp),
+                            modifier = Modifier.size(32.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val r = size.minDimension / 2f
                                 val center = Offset(size.width / 2f, size.height / 2f)
-                                // Outer contrast rim
+                                // Outer dark iron / antique-gold rim
                                 drawCircle(
                                     color = if (isSelected) BronzeGoldTrim else tc.outline,
                                     radius = r,
                                     center = center
                                 )
-                                // Painted wood medallion body
+                                // Forged gothic enamel medallion body
                                 drawCircle(
                                     color = tc.color,
                                     radius = r - 2.4.dp.toPx(),
                                     center = center
                                 )
-                                // Subtle inner bevel arc
+                                // Subtle metallic bevel arc
                                 drawCircle(
-                                    color = Color.White.copy(alpha = if (tc == TokenColor.BLACK) 0.16f else 0.24f),
+                                    color = tc.light.copy(alpha = 0.45f),
                                     radius = r - 4.dp.toPx(),
                                     center = center,
-                                    style = Stroke(width = 1.dp.toPx())
+                                    style = Stroke(width = 1.1.dp.toPx())
                                 )
                                 if (isSelected) {
                                     val checkPath = Path().apply {
@@ -298,6 +307,14 @@ fun PassAndPlaySeatRosterSection(
                             .padding(horizontal = 10.dp, vertical = 8.dp),
                         contentAlignment = Alignment.CenterStart
                     ) {
+                        if (seat.name.isEmpty()) {
+                            Text(
+                                text = if (seat.isHuman) "Player ${seat.seatIndex + 1}" else "Rival ${seat.seatIndex + 1}",
+                                color = Slate400.copy(alpha = 0.55f),
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
                         BasicTextField(
                             value = seat.name,
                             onValueChange = { raw ->
@@ -607,6 +624,79 @@ fun LanLobbySection(
             }
         }
 
+        // Quick Rejoin Card for a previously active Wi-Fi LAN seat (survives app background kill or menu exit)
+        if (!isHosting && !isConnectedClient && lan.canRejoinSavedSession) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(AncientShapes.Button)
+                    .background(ObsidianMatteDeep)
+                    .border(1.2.dp, Emerald400.copy(alpha = 0.8f), AncientShapes.Button)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "REJOIN PREVIOUS SEAT",
+                            color = Emerald400,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 0.8.sp
+                        )
+                        Text(
+                            text = "${lan.reconnectHostIp}:${lan.reconnectHostPort} • ${lan.localPlayerName}",
+                            color = Slate100,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Text(
+                        text = "Dismiss",
+                        color = Slate400,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clip(AncientShapes.Small)
+                            .clickable { viewModel.dismissSavedLanSession() }
+                            .testTag("lan_dismiss_saved_session_button")
+                            .padding(horizontal = 10.dp, vertical = 14.dp)
+                    )
+                }
+                Button(
+                    onClick = { viewModel.reconnectLanSeat() },
+                    enabled = lan.status != LanStatus.CONNECTING,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("lan_rejoin_session_button"),
+                    shape = AncientShapes.Button,
+                    border = BorderStroke(1.dp, Emerald400),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Emerald500,
+                        contentColor = Slate950,
+                        disabledContainerColor = ObsidianMatteRaised,
+                        disabledContentColor = Slate400
+                    )
+                ) {
+                    Text(
+                        text = if (lan.status == LanStatus.RECONNECTING || lan.status == LanStatus.CONNECTING) {
+                            "Reconnecting to Seat..."
+                        } else {
+                            "Rejoin Seat Now"
+                        },
+                        fontWeight = FontWeight.Black,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+
         // Local Player Identity & Token Color
         Column(
             modifier = Modifier
@@ -660,15 +750,18 @@ fun LanLobbySection(
                         .padding(horizontal = 10.dp, vertical = 9.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
+                    if (lan.localPlayerName.isEmpty()) {
+                        Text(
+                            text = if (isConnectedClient) "Player ${lan.localSeatId + 1}" else "Player 1",
+                            color = Slate400.copy(alpha = 0.55f),
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
                     BasicTextField(
                         value = lan.localPlayerName,
                         onValueChange = { raw ->
                             viewModel.updateLocalLanIdentity(raw, activeColor)
-                            if (isHosting) {
-                                viewModel.updateSeatName(0, raw)
-                            } else if (isConnectedClient) {
-                                viewModel.updateSeatName(lan.localSeatId, raw)
-                            }
                         },
                         singleLine = true,
                         textStyle = TextStyle(
@@ -834,8 +927,13 @@ fun LanLobbySection(
                                 fontWeight = FontWeight.Black,
                                 letterSpacing = 0.8.sp
                             )
+                            val timerSuffix = if (state.turnTimerPreset.isEnabled) {
+                                " • ${state.turnTimerPreset.shortLabel} Clock"
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = "${state.expansionMode.shortLabel} • ${state.playerCount}P • ${state.vpTarget} VP",
+                                text = "${state.expansionMode.shortLabel} • ${state.playerCount}P • ${state.vpTarget} VP$timerSuffix",
                                 color = Amber200,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.ExtraBold
@@ -936,7 +1034,7 @@ fun LanLobbySection(
                         if (lan.discoveredGames.isEmpty()) {
                             Text(
                                 text = if (lan.status == LanStatus.SCANNING) {
-                                    "Scanning local Wi-Fi for Catan lobbies..."
+                                    "Scanning local Wi-Fi for Hexbound lobbies..."
                                 } else {
                                     "No lobbies found yet. Tap Scan Wi-Fi or enter Host IP below."
                                 },
@@ -1201,11 +1299,59 @@ fun LanInGameStatusBar(
             .background(ObsidianMattePanel)
             .border(1.dp, Rose400.copy(alpha = 0.65f))
             .padding(horizontal = 10.dp, vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        if (lan.status == LanStatus.RECONNECTING || lan.errorMessage != null) {
+        val showClientReconnect = !isHost && (
+            lan.status == LanStatus.RECONNECTING ||
+                lan.status == LanStatus.ERROR ||
+                lan.errorMessage != null
+            )
+        if (showClientReconnect) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = lan.errorMessage
+                            ?: lan.statusNote.ifBlank { "Reconnecting to Wi-Fi host..." },
+                        color = if (lan.status == LanStatus.ERROR) Rose400 else Amber200,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Your seat is reserved while reconnecting.",
+                        color = Slate400,
+                        fontSize = 9.5.sp
+                    )
+                }
+                Button(
+                    onClick = { viewModel.reconnectLanSeat() },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("lan_reconnect_now_button"),
+                    shape = AncientShapes.Small,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (lan.status == LanStatus.ERROR) Emerald400 else BronzeGoldTrim
+                    ),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (lan.status == LanStatus.ERROR) Emerald500 else Amber400,
+                        contentColor = Slate950
+                    )
+                ) {
+                    Text(
+                        text = if (lan.status == LanStatus.ERROR) "Reconnect Seat" else "Retry Now",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+        } else if (isHost && (lan.status == LanStatus.RECONNECTING || lan.errorMessage != null)) {
             Text(
-                text = lan.errorMessage ?: lan.statusNote.ifBlank { "Reconnecting to Wi-Fi host..." },
+                text = lan.errorMessage ?: lan.statusNote.ifBlank { "Wi-Fi host notice" },
                 color = Amber200,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.Bold
@@ -1216,29 +1362,224 @@ fun LanInGameStatusBar(
                 val seatName = state.players.getOrNull(seatId)?.name ?: "Player ${seatId + 1}"
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "$seatName disconnected",
-                        color = Rose400,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    Text(
-                        text = "AI Takeover",
-                        color = Slate950,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.Black,
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "$seatName disconnected",
+                            color = Rose400,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = "They can still reclaim their seat if they return.",
+                            color = Slate400,
+                            fontSize = 9.5.sp
+                        )
+                    }
+                    Button(
+                        onClick = { viewModel.takeOverDisconnectedSeatWithAi(seatId) },
                         modifier = Modifier
-                            .clip(AncientShapes.Micro)
-                            .background(Amber400)
-                            .clickable { viewModel.takeOverDisconnectedSeatWithAi(seatId) }
-                            .testTag("lan_ai_takeover_$seatId")
-                            .padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
+                            .heightIn(min = 48.dp)
+                            .testTag("lan_ai_takeover_$seatId"),
+                        shape = AncientShapes.Small,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Amber400,
+                            contentColor = Slate950
+                        )
+                    ) {
+                        Text(
+                            text = "AI Takeover",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
                 }
             }
         }
     }
 }
+
+/**
+ * Compact live multiplayer countdown strip shown under the top HUD during active human turns,
+ * trade offers, and decision prompts. Includes animated depletion progress and +Xs bonus flash.
+ */
+@Composable
+fun MultiplayerTurnTimerStrip(
+    state: AppUiState,
+    modifier: Modifier = Modifier
+) {
+    val timer = state.turnTimer
+    if (!timer.active || state.playMode == PlayMode.SOLO) return
+
+    var showBonusBadge by remember { mutableStateOf(false) }
+    LaunchedEffect(timer.lastBonusEventId) {
+        if (timer.lastBonusEventId > 0L && timer.lastBonusSec > 0) {
+            showBonusBadge = true
+            delay(1400L)
+            showBonusBadge = false
+        }
+    }
+
+    val isLocalOnClock = state.localSeatId in timer.targetPlayerIds
+    val accentColor = when {
+        timer.paused -> Slate400
+        timer.isUrgent -> Rose400
+        timer.isWarning -> Amber400
+        timer.kind == TimerKind.TRADE -> Emerald400
+        else -> BronzeGoldTrim
+    }
+    val animatedProgress by animateFloatAsState(
+        targetValue = timer.progress,
+        animationSpec = tween(durationMillis = 320, easing = LinearEasing),
+        label = "turn_timer_progress"
+    )
+
+    val whoLabel = remember(timer.targetPlayerIds, timer.kind, timer.contextLabel, state.localSeatId, state.players) {
+        val targets = timer.targetPlayerIds.toList().sorted()
+        when {
+            timer.kind == TimerKind.TRADE && isLocalOnClock -> "YOUR TRADE REPLY"
+            timer.kind == TimerKind.TRADE -> {
+                val names = targets.mapNotNull { state.players.getOrNull(it)?.name }
+                if (names.size == 1) "WAITING ON ${names.first().uppercase()} (TRADE)"
+                else "TRADE OFFER (${names.size} PENDING)"
+            }
+            timer.kind == TimerKind.DECISION && isLocalOnClock -> "YOUR ${timer.contextLabel.uppercase()}"
+            timer.kind == TimerKind.DECISION -> {
+                val names = targets.mapNotNull { state.players.getOrNull(it)?.name }
+                if (names.size == 1) "${names.first().uppercase()} · ${timer.contextLabel.uppercase()}"
+                else "${timer.contextLabel.uppercase()} (${names.size} PLAYERS)"
+            }
+            isLocalOnClock -> "YOUR ${timer.contextLabel.uppercase()}"
+            else -> {
+                val targetName = targets.firstOrNull()?.let { state.players.getOrNull(it)?.name } ?: "PLAYER"
+                "${targetName.uppercase()} · ${timer.contextLabel.uppercase()}"
+            }
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(if (timer.isUrgent) Rose950.copy(alpha = 0.92f) else ObsidianMatteDeep.copy(alpha = 0.96f))
+            .testTag("multiplayer_turn_timer_strip")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(accentColor)
+                )
+                Text(
+                    text = whoLabel,
+                    color = if (isLocalOnClock) Slate100 else Slate300,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.7.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AnimatedVisibility(visible = showBonusBadge && timer.lastBonusSec > 0) {
+                    Text(
+                        text = "+${timer.lastBonusSec}s",
+                        color = Slate950,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Black,
+                        modifier = Modifier
+                            .clip(AncientShapes.Micro)
+                            .background(Emerald400)
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                            .testTag("multiplayer_timer_bonus_badge")
+                    )
+                }
+                Text(
+                    text = if (timer.paused) "PAUSED · ${timer.formattedClock()}" else timer.formattedClock(),
+                    color = accentColor,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Black,
+                    letterSpacing = 0.5.sp,
+                    modifier = Modifier.testTag("multiplayer_timer_clock_text")
+                )
+            }
+        }
+
+        // Sleek depletion bar along bottom edge
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.5.dp)
+                .background(ObsidianMatteRaised)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedProgress)
+                    .fillMaxHeight()
+                    .background(accentColor)
+            )
+        }
+    }
+}
+
+/**
+ * Compact pill rendered inside modal headers (Trade, Discard, Gold Pick, Steal, etc.)
+ * so players always see the live decision clock while interacting with a modal.
+ */
+@Composable
+fun ModalHeaderTimerPill(
+    timer: TurnTimerState,
+    modifier: Modifier = Modifier
+) {
+    if (!timer.active) return
+    val accentColor = when {
+        timer.paused -> Slate400
+        timer.isUrgent -> Rose400
+        timer.isWarning -> Amber400
+        timer.kind == TimerKind.TRADE -> Emerald400
+        else -> BronzeGoldTrim
+    }
+    Row(
+        modifier = modifier
+            .clip(AncientShapes.Small)
+            .background(if (timer.isUrgent) Rose950 else ObsidianMatteRaised)
+            .border(1.dp, accentColor.copy(alpha = 0.8f), AncientShapes.Small)
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .testTag("modal_header_timer_pill"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(accentColor)
+        )
+        Text(
+            text = if (timer.paused) "PAUSED" else timer.formattedClock(),
+            color = accentColor,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Black,
+            letterSpacing = 0.4.sp
+        )
+    }
+}
+

@@ -698,9 +698,8 @@ object TradersRulesEngine {
      * Enforces visible land, [TerrainType.isRobberAllowed], `hexId != currentRobberHex`,
      * and Friendly Robber protection (cannot border a protected opponent).
      *
-     * Fallback: if every non-current legal land hex borders a protected opponent,
-     * allows placing the Robber on a non-current Desert hex (if present); otherwise
-     * returns an empty list so callers skip the move without soft-locking.
+     * If no legal non-current land hex exists without bordering a protected opponent,
+     * returns an empty list so the Robber stays where it was and no one is robbed.
      */
     fun getValidRobberHexes(
         moverId: Int,
@@ -738,16 +737,12 @@ object TradersRulesEngine {
 
         if (protectedOpponents.isEmpty()) return baseLegal
 
-        val friendlyLegal = baseLegal.filter { hid ->
+        return baseLegal.filter { hid ->
             board.hexes[hid].vertices.none { vid ->
                 val b = buildings[vid]
                 b != null && b.owner in protectedOpponents
             }
         }
-        if (friendlyLegal.isNotEmpty()) return friendlyLegal
-
-        // Fallback: allow parking on a non-current Desert hex if one exists
-        return baseLegal.filter { hid -> board.hexes[hid].terrain == TerrainType.DESERT }
     }
 
     /**

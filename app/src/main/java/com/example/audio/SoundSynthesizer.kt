@@ -13,13 +13,13 @@ import kotlin.math.tanh
 import kotlin.random.Random
 
 /**
- * Thermal-friendly muted wooden tabletop audio engine for Catan.
+ * Thermal-friendly muted tabletop SFX-only audio engine for Catan.
  *
  * Features:
  * 1. **Zero Idle CPU & Immediate Audio Sleep**: Event-driven `AudioTrack.MODE_STREAM` mixer that
- *    blocks at 0% CPU when silent and immediately pauses/flushes the audio hardware after each
- *    sound finishes (with a short zero-padded tail to prevent speaker pops).
- * 2. **Ultra-Subtle Wooden Tabletop Foley**: Pre-bakes warm wooden, cardstock, felt-dice, and
+ *    blocks at 0% CPU when silent (`pendingVoices.take()`) and pauses/flushes the audio hardware
+ *    after a Bluetooth-safe silent drain tail.
+ * 2. **Dark Tabletop Foley**: Pre-bakes muted hardwood, stone, iron, cardstock, felt-dice, and
  *    expansion foley on a background thread so playback triggers with zero DSP stutter.
  * 3. **Calm Pacing Controls**: Per-cue cooldown gates prevent rapid chatter/stacking, and
  *    per-voice gain scaling lets routine AI moves play at a hushed background volume (0.40x)
@@ -32,8 +32,17 @@ object SoundSynthesizer {
     /** ~11.6 ms mix slice (512 samples) balancing crisp responsiveness with low JNI overhead. */
     private const val MIX_FRAME_SAMPLES = 512
     private const val MAX_ACTIVE_VOICES = 12
-    /** Brief ~35 ms silent drain tail after the last voice ends so hardware DAC never clicks. */
-    private const val SILENT_DRAIN_FRAMES = 3
+    /** ~23 ms of leading silence when waking AudioTrack so Bluetooth A2DP/DAC opens click-free. */
+    private const val WAKE_SILENCE_FRAMES = 2
+    /**
+     * ~2.0 s silent idle hold after the last voice completes before pausing AudioTrack.
+     * Prevents premature stop()+flush() truncation and repeated Bluetooth A2DP suspend/resume
+     * crackles between tabletop SFX while still sleeping at 0% CPU during quiet turns.
+     */
+    private const val IDLE_HOLD_FRAMES = 172
+    /** Short ~46 ms silent drain after an intentional mute/background fade-out. */
+    private const val STOP_FADE_DRAIN_FRAMES = 4
+    private const val LIMITER_KNEE = 22000.0
     internal const val HUSHED_AI_GAIN = 0.40f
 
     @Volatile
@@ -67,7 +76,9 @@ object SoundSynthesizer {
 
     fun onAppForegrounded() {
         appBackgrounded = false
-        stopRequested.set(false)
+        if (_soundEnabled) {
+            stopRequested.set(false)
+        }
     }
 
     private class ActiveVoice(
@@ -237,7 +248,7 @@ object SoundSynthesizer {
     }
 
     // =========================================================================
-    // COOLDOWN & CONTINUOUS LOW-LATENCY STREAMING MIXER
+    // COOLDOWN & EVENT-DRIVEN LOW-LATENCY STREAMING MIXER (0% IDLE CPU)
     // =========================================================================
 
     internal fun shouldAllowTrigger(
@@ -283,6 +294,25 @@ object SoundSynthesizer {
         thread.start()
     }
 
+    /**
+     * Continuous (C1-smooth) soft-knee limiter: linear up to [LIMITER_KNEE], then asymptotically
+     * compressed via shifted `tanh` with matching value and unit slope at the knee so louder or
+     * stacked sounds never suffer step discontinuities or hard-clipping crackle.
+     */
+    internal fun softLimitSample(sample: Float): Short {
+        val absVal = abs(sample.toDouble())
+        val limited = if (absVal <= LIMITER_KNEE) {
+            sample.toDouble()
+        } else {
+            val headroom = Short.MAX_VALUE.toDouble() - LIMITER_KNEE
+            val sign = if (sample >= 0f) 1.0 else -1.0
+            sign * (LIMITER_KNEE + headroom * tanh((absVal - LIMITER_KNEE) / headroom))
+        }
+        return limited.roundToInt()
+            .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+            .toShort()
+    }
+
     private fun runOnDemandMixerLoop() {
         var track: AudioTrack? = null
         try {
@@ -297,7 +327,8 @@ object SoundSynthesizer {
                     return
                 }
 
-                val targetBufBytes = maxOf(minBufBytes, MIX_FRAME_SAMPLES * 2 * 3)
+                // Generous ~93 ms+ ring buffer prevents Bluetooth A2DP jitter underruns.
+                val targetBufBytes = maxOf(minBufBytes * 2, MIX_FRAME_SAMPLES * 2 * 8)
                 AudioTrack.Builder()
                     .setAudioAttributes(
                         AudioAttributes.Builder()
@@ -329,20 +360,58 @@ object SoundSynthesizer {
             val silentFrame = ShortArray(MIX_FRAME_SAMPLES)
 
             outerLoop@ while (!Thread.currentThread().isInterrupted) {
-                // True blocking wait at 0% CPU until an actual sound cue arrives
+                // True blocking wait at 0% CPU until an SFX is triggered
                 val firstVoice = pendingVoices.take()
+
                 if (!_soundEnabled || appBackgrounded || stopRequested.get()) {
                     pendingVoices.clear()
                     continue
                 }
 
                 activeVoices.clear()
-                activeVoices.add(firstVoice)
+                if (firstVoice.buffer.isNotEmpty()) {
+                    activeVoices.add(firstVoice)
+                } else {
+                    continue
+                }
+
                 built.play()
 
-                var silentTailLeft = 0
+                // Write brief leading silence so Bluetooth A2DP / DAC wakes cleanly on zero
+                for (w in 0 until WAKE_SILENCE_FRAMES) {
+                    val wakeWritten = built.write(silentFrame, 0, MIX_FRAME_SAMPLES, AudioTrack.WRITE_BLOCKING)
+                    if (wakeWritten < 0) break@outerLoop
+                }
+
+                var currentPolyScale = 1.0f
+                var silentTailLeft = IDLE_HOLD_FRAMES
+
                 while (!Thread.currentThread().isInterrupted) {
                     if (!_soundEnabled || appBackgrounded || stopRequested.get()) {
+                        // De-click mute/background mid-stream with a smooth 1-frame fade-out ramp to 0
+                        if (activeVoices.isNotEmpty()) {
+                            for (i in 0 until MIX_FRAME_SAMPLES) {
+                                var sfxSum = 0f
+                                var vIdx = activeVoices.size - 1
+                                while (vIdx >= 0) {
+                                    val v = activeVoices[vIdx]
+                                    val c = v.cursor
+                                    if (c < v.buffer.size) {
+                                        sfxSum += v.buffer[c].toFloat() * v.gain
+                                        v.cursor = c + 1
+                                    } else {
+                                        activeVoices.removeAt(vIdx)
+                                    }
+                                    vIdx--
+                                }
+                                val fade = 1.0f - (i.toFloat() / MIX_FRAME_SAMPLES)
+                                mixFrame[i] = softLimitSample(sfxSum * currentPolyScale * fade)
+                            }
+                            built.write(mixFrame, 0, MIX_FRAME_SAMPLES, AudioTrack.WRITE_BLOCKING)
+                            for (d in 0 until STOP_FADE_DRAIN_FRAMES) {
+                                built.write(silentFrame, 0, MIX_FRAME_SAMPLES, AudioTrack.WRITE_BLOCKING)
+                            }
+                        }
                         activeVoices.clear()
                         pendingVoices.clear()
                         break
@@ -350,56 +419,55 @@ object SoundSynthesizer {
 
                     while (activeVoices.size < MAX_ACTIVE_VOICES) {
                         val next = pendingVoices.poll() ?: break
-                        activeVoices.add(next)
+                        if (next.buffer.isNotEmpty()) {
+                            activeVoices.add(next)
+                        }
                     }
 
                     if (activeVoices.isEmpty()) {
                         if (silentTailLeft <= 0) break
-                        val tailWritten = built.write(silentFrame, 0, MIX_FRAME_SAMPLES)
+                        val tailWritten = built.write(silentFrame, 0, MIX_FRAME_SAMPLES, AudioTrack.WRITE_BLOCKING)
                         if (tailWritten < 0) break@outerLoop
                         silentTailLeft--
                         continue
                     }
 
-                    silentTailLeft = SILENT_DRAIN_FRAMES
-                    val polyScale = when {
+                    silentTailLeft = IDLE_HOLD_FRAMES
+
+                    val targetPolyScale = when {
                         activeVoices.size <= 2 -> 1.0f
                         activeVoices.size <= 4 -> 0.84f
                         else -> 0.72f
                     }
+
                     for (i in 0 until MIX_FRAME_SAMPLES) {
-                        var sum = 0f
+                        currentPolyScale += (targetPolyScale - currentPolyScale) * 0.008f
+
+                        var sfxSum = 0f
                         var vIdx = activeVoices.size - 1
                         while (vIdx >= 0) {
                             val v = activeVoices[vIdx]
                             val c = v.cursor
                             if (c < v.buffer.size) {
-                                sum += v.buffer[c].toFloat() * v.gain
+                                sfxSum += v.buffer[c].toFloat() * v.gain
                                 v.cursor = c + 1
                             } else {
                                 activeVoices.removeAt(vIdx)
                             }
                             vIdx--
                         }
-                        val scaled = (sum * polyScale).roundToInt()
-                        val outSample = if (abs(scaled) <= 24000) {
-                            scaled
-                        } else {
-                            (tanh(scaled / 32767.0) * 32767.0).toInt()
-                        }
-                        mixFrame[i] = outSample.coerceIn(
-                            Short.MIN_VALUE.toInt(),
-                            Short.MAX_VALUE.toInt()
-                        ).toShort()
+
+                        mixFrame[i] = softLimitSample(sfxSum * currentPolyScale)
                     }
 
-                    val written = built.write(mixFrame, 0, MIX_FRAME_SAMPLES)
+                    val written = built.write(mixFrame, 0, MIX_FRAME_SAMPLES, AudioTrack.WRITE_BLOCKING)
                     if (written < 0) break@outerLoop
                 }
 
-                // Immediately stop & flush AudioTrack so AudioFlinger releases audio hardware/DSP right away
+                // Pause & flush only AFTER the full silent drain (or mute fade-out) so the
+                // hardware ring buffer and Bluetooth A2DP pipeline are completely silent first.
                 try {
-                    built.stop()
+                    built.pause()
                     built.flush()
                 } catch (_: Throwable) {
                 }
@@ -412,7 +480,8 @@ object SoundSynthesizer {
             // Safe no-op in headless JVM / Robolectric unit test environments
         } finally {
             try {
-                track?.stop()
+                track?.pause()
+                track?.flush()
                 track?.release()
             } catch (_: Throwable) {
             }

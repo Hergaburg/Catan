@@ -5,20 +5,21 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-private val AncientObsidianColorScheme = darkColorScheme(
+private val GothicDarkFantasyColorScheme = darkColorScheme(
     primary = Amber400,
-    onPrimary = ObsidianVoid,
-    secondary = Emerald500,
-    onSecondary = ObsidianVoid,
+    onPrimary = Slate950,
+    secondary = Rose600,
+    onSecondary = Slate100,
     tertiary = TerracottaBronze,
+    onTertiary = Slate100,
     background = ObsidianVoid,
     onBackground = Slate100,
-    surface = Slate900,
+    surface = ObsidianMattePanel,
     onSurface = Slate100,
-    surfaceVariant = Slate800,
+    surfaceVariant = ObsidianMatteRaised,
     onSurfaceVariant = Slate300,
-    outline = Slate700,
-    error = Rose600,
+    outline = BronzeHairline,
+    error = Rose500,
     onError = Color.White
 )
 
@@ -27,7 +28,7 @@ fun HexIslandFrontierTheme(
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = AncientObsidianColorScheme,
+        colorScheme = GothicDarkFantasyColorScheme,
         typography = Typography,
         content = content
     )

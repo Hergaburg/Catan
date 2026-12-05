@@ -8,6 +8,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,9 +55,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -355,19 +358,40 @@ fun ProgressCardRevealOverlay(
     ) {
         val isLandscape = maxWidth > maxHeight && maxWidth >= 580.dp
         val cardFaceContent: @Composable (Modifier) -> Unit = { faceMod ->
-            Column(
+            Box(
                 modifier = faceMod
                     .clip(AncientShapes.Button)
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(cardTopColor, deck.bgColor, ObsidianMatteDeep)
-                        )
-                    )
+                    .background(ObsidianMatteDeep)
                     .border(1.6.dp, BronzeGoldTrim, AncientShapes.Button)
-                    .padding(horizontal = 14.dp, vertical = if (isLandscape) 10.dp else 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 8.dp)
             ) {
+                Image(
+                    painter = painterResource(id = gothicCommodityArtDrawable(track.commodity)),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .alpha(0.56f)
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    cardTopColor.copy(alpha = 0.54f),
+                                    Color(0xBB0A0810),
+                                    Color(0xEC09070D)
+                                )
+                            )
+                        )
+                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = if (isLandscape) 10.dp else 14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 8.dp)
+                ) {
                 Box(
                     modifier = Modifier
                         .clip(AncientShapes.Micro)
@@ -460,6 +484,7 @@ fun ProgressCardRevealOverlay(
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
+                }
                 }
             }
         }
@@ -1019,13 +1044,15 @@ private fun CommodityHandCard(
             },
         contentAlignment = Alignment.TopCenter
     ) {
+        val commArtId = gothicCommodityArtDrawable(commodity)
+        val commAccent = gothicCommodityAccent(commodity)
         if (compact) {
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = cardMinHeight)
                     .clip(AncientShapes.Button)
-                    .background(cardBgBrush)
+                    .background(ObsidianMatteDeep)
                     .border(
                         width = borderWidth,
                         color = borderColor,
@@ -1034,9 +1061,54 @@ private fun CommodityHandCard(
                     .semantics { contentDescription = a11yDescription }
                     .clickable(onClick = onClick)
                     .testTag("comm_chip_${commodity.name.lowercase()}")
-                    .padding(horizontal = 4.5.dp, vertical = 3.5.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
             ) {
+                Image(
+                    painter = painterResource(id = commArtId),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .alpha(if (count == 0 && !isGlowing) 0.48f else 0.90f)
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0x6C09070D),
+                                    Color(0x9E09070D),
+                                    Color(0xDD09070D)
+                                )
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    commAccent.copy(alpha = if (isGlowing) 0.24f else 0.11f),
+                                    Color.Transparent,
+                                    gradBottom.copy(alpha = 0.24f)
+                                )
+                            )
+                        )
+                )
+                if (isGlowing) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(Amber400.copy(alpha = 0.20f * pulseAlpha))
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.5.dp, vertical = 3.5.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
+                ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1150,67 +1222,114 @@ private fun CommodityHandCard(
                         }
                     }
                 }
+                }
             }
         } else {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = cardMinHeight)
-                .clip(AncientShapes.Button)
-                .background(cardBgBrush)
-                .border(
-                    width = borderWidth,
-                    color = borderColor,
-                    shape = AncientShapes.Button
-                )
-                .semantics { contentDescription = a11yDescription }
-                .clickable(onClick = onClick)
-                .testTag("comm_chip_${commodity.name.lowercase()}")
-                .padding(horizontal = 6.dp, vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            // Left: Commodity Emblem
             Box(
-                modifier = Modifier.alpha(if (count == 0 && !isGlowing) 0.50f else 1f),
-                contentAlignment = Alignment.Center
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = cardMinHeight)
+                    .clip(AncientShapes.Button)
+                    .background(ObsidianMatteDeep)
+                    .border(
+                        width = borderWidth,
+                        color = borderColor,
+                        shape = AncientShapes.Button
+                    )
+                    .semantics { contentDescription = a11yDescription }
+                    .clickable(onClick = onClick)
+                    .testTag("comm_chip_${commodity.name.lowercase()}")
             ) {
-                CommodityEmblem(commodity = commodity, size = emblemSize)
-            }
-
-            // Right: Two-line Horizontal Readout (Top: Name + Count + Status Badge; Bottom: Track Level + 5 Pips)
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
+                Image(
+                    painter = painterResource(id = commArtId),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .alpha(if (count == 0 && !isGlowing) 0.48f else 0.92f)
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    Color(0x6409070D),
+                                    Color(0x9C09070D),
+                                    Color(0xDC09070D)
+                                )
+                            )
+                        )
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(
+                                    commAccent.copy(alpha = if (isGlowing) 0.24f else 0.12f),
+                                    Color.Transparent,
+                                    gradBottom.copy(alpha = 0.26f)
+                                )
+                            )
+                        )
+                )
+                if (isGlowing) {
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(Amber400.copy(alpha = 0.20f * pulseAlpha))
+                    )
+                }
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.alpha(if (count == 0 && !isGlowing) 0.55f else 1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    // Left: Forged-iron gothic Commodity Seal
+                    Box(
+                        modifier = Modifier.alpha(if (count == 0 && !isGlowing) 0.56f else 1f),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = count.toString(),
-                            color = Color.White,
-                            fontSize = countFontSize,
-                            fontWeight = FontWeight.Black,
-                            lineHeight = countFontSize * 1.05f
-                        )
-                        Text(
-                            text = commodity.displayName.uppercase(),
-                            color = if (count > 0 || isGlowing) Amber200 else commodity.accentColor,
-                            fontSize = 8.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 0.3.sp,
-                            lineHeight = 10.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        CommodityEmblem(commodity = commodity, size = emblemSize)
                     }
+
+                    // Right: Two-line Horizontal Readout (Top: Name + Count + Status Badge; Bottom: Track Level + 5 Pips)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.alpha(if (count == 0 && !isGlowing) 0.62f else 1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = count.toString(),
+                                    color = Color(0xFFF3ECE2),
+                                    fontSize = countFontSize,
+                                    fontWeight = FontWeight.Black,
+                                    lineHeight = countFontSize * 1.05f
+                                )
+                                Text(
+                                    text = commodity.displayName.uppercase(),
+                                    fontFamily = CinzelFontFamily,
+                                    color = if (count > 0 || isGlowing) Amber200 else commAccent,
+                                    fontSize = 7.8.sp,
+                                    fontWeight = FontWeight.Black,
+                                    letterSpacing = 0.35.sp,
+                                    lineHeight = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
 
                     // Priority status badge: Harvest +N > Upgrade UP > Metropolis Crown > Port Rate
                     when {
@@ -1330,6 +1449,7 @@ private fun CommodityHandCard(
                         }
                     }
                 }
+            }
             }
         }
         }
@@ -1529,7 +1649,7 @@ fun CityImprovementFlipchartModalContent(
                 craneDiscountActive = state.craneDiscountActive,
                 metropolises = state.metropolises
             )
-            Column(
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 56.dp)
@@ -1545,43 +1665,67 @@ fun CityImprovementFlipchartModalContent(
                         haptics.perform(TactilePulse.STONE_TAP)
                         selectedTrack = track
                     }
-                    .testTag("flipchart_tab_${track.name.lowercase()}")
-                    .padding(horizontal = 6.dp, vertical = 7.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp)
+                    .testTag("flipchart_tab_${track.name.lowercase()}"),
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    AncientGlyphIcon(glyph = track.glyph, tint = track.accentColor, size = 14.dp)
-                    Text(
-                        text = track.displayName,
-                        color = if (isSelected) Slate100 else Slate300,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Black,
-                        maxLines = 1
-                    )
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Text(
-                        text = "Lv $lv/5",
-                        color = if (lv > 0) track.accentColor else Slate400,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                    if (metroOwnerId == localPid) {
-                        AncientGlyphIcon(glyph = AncientGlyph.CROWN, tint = Amber300, size = 10.dp)
-                    } else if (canUpgradeTrack) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(Emerald400)
+                Image(
+                    painter = painterResource(id = gothicCommodityArtDrawable(track.commodity)),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .alpha(if (isSelected) 0.34f else 0.18f)
+                )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    ObsidianMatteDeep.copy(alpha = if (isSelected) 0.54f else 0.74f),
+                                    ObsidianMatteDeep.copy(alpha = if (isSelected) 0.78f else 0.90f)
+                                )
+                            )
                         )
+                )
+                Column(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        AncientGlyphIcon(glyph = track.glyph, tint = track.accentColor, size = 14.dp)
+                        Text(
+                            text = track.displayName,
+                            color = if (isSelected) Slate100 else Slate300,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black,
+                            maxLines = 1
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Lv $lv/5",
+                            color = if (lv > 0) track.accentColor else Slate400,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        if (metroOwnerId == localPid) {
+                            AncientGlyphIcon(glyph = AncientGlyph.CROWN, tint = Amber300, size = 10.dp)
+                        } else if (canUpgradeTrack) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(Emerald400)
+                            )
+                        }
                     }
                 }
             }

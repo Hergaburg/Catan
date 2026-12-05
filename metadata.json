@@ -1,6 +1,6 @@
 {
-  "name": "Catan",
-  "description": "Authentic Catan board game with custom randomizer modes, animated dice tray, flying resource cards, Robber raids, and Longest Road & Largest Army awards.",
+  "name": "Hexbound",
+  "description": "Gothic Dark Fantasy hex-island strategy board game featuring custom board randomizers, animated dice tray, flying resource cards, Robber raids, Seafarers, Cities & Knights, Traders & Barbarians variants, and Wi-Fi LAN multiplayer.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

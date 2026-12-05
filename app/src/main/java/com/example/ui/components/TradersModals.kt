@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,13 +30,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionRulesEngine
 import com.example.domain.TradersRulesEngine
@@ -90,40 +96,65 @@ fun FishMarketModalContent(
     var selectedIndices by remember(player.fishTokens) { mutableStateOf(emptySet<Int>()) }
     val selectedSum = selectedIndices.sumOf { idx -> player.fishTokens.getOrNull(idx) ?: 0 }
 
-    // Discrete Fish Token Hand Section
-    Column(
+    // Discrete Fish Token Hand Section with Moonlit Gothic Lake Backdrop
+    Box(
         modifier = Modifier
             .fillMaxWidth()
             .clip(AncientShapes.Panel)
             .background(ObsidianMatteDeep)
             .border(1.dp, SeaTeal800, AncientShapes.Panel)
-            .padding(11.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Image(
+            painter = painterResource(id = gothicLakeArtDrawable()),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .matchParentSize()
+                .alpha(0.32f)
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            ObsidianMatteDeep.copy(alpha = 0.62f),
+                            ObsidianMatteDeep.copy(alpha = 0.90f)
+                        )
+                    )
+                )
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(11.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                AncientGlyphIcon(AncientGlyph.FISH, tint = SeaTeal400, size = 16.dp)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AncientGlyphIcon(AncientGlyph.FISH, tint = SeaTeal400, size = 16.dp)
+                    Text(
+                        text = "Your Fish Tokens (${player.fishTokens.size} / ${TradersRulesEngine.MAX_FISH_TOKENS_PER_PLAYER})",
+                        fontFamily = CinzelFontFamily,
+                        color = SeaTeal200,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
                 Text(
-                    text = "Your Fish Tokens (${player.fishTokens.size} / ${TradersRulesEngine.MAX_FISH_TOKENS_PER_PLAYER})",
-                    color = SeaTeal200,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Black
+                    text = "Pool: ${state.fishPool.size}",
+                    color = Slate400,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
                 )
             }
-            Text(
-                text = "Pool: ${state.fishPool.size}",
-                color = Slate400,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold
-            )
-        }
 
         if (player.fishTokens.isEmpty()) {
             Text(
@@ -209,6 +240,7 @@ fun FishMarketModalContent(
                     )
                 }
             }
+        }
         }
     }
 
@@ -639,14 +671,19 @@ fun EventCardRevealOverlay(
     val num = overlay.card.number
     val isHot = num == 6 || num == 8
     val isSeven = num == 7
-    val badgeBg = when {
-        isSeven -> Color(0xFF881337)
-        isHot -> Color(0xFF991B1B)
-        else -> SeaTeal900
+    val coinBg = when {
+        isSeven -> Brush.radialGradient(listOf(Color(0xFF6B1020), Color(0xFF3E0812)))
+        isHot -> Brush.radialGradient(listOf(Color(0xFFE7DEC9), Color(0xFFCBBBA0)))
+        else -> Brush.radialGradient(listOf(Color(0xFFE5DCC6), Color(0xFFC4B69C)))
+    }
+    val coinText = when {
+        isSeven -> Color(0xFFFDE68A)
+        isHot -> Color(0xFF8C1420)
+        else -> Color(0xFF1A1512)
     }
     val badgeBorder = when {
         isSeven -> Rose400
-        isHot -> Amber400
+        isHot -> Color(0xFFA8202E)
         else -> BronzeGoldTrim
     }
 
@@ -657,83 +694,93 @@ fun EventCardRevealOverlay(
             .clickable { onDismiss() }
             .testTag("event_card_overlay"),
         shape = AncientShapes.Modal,
-        color = ObsidianMattePanel.copy(alpha = 0.96f),
+        color = ObsidianMattePanel.copy(alpha = 0.97f),
         border = BorderStroke(1.5.dp, badgeBorder),
-        shadowElevation = 18.dp
+        shadowElevation = 20.dp
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Image(
+                painter = painterResource(id = R.drawable.img_parchment_card_texture),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .matchParentSize()
+                    .alpha(0.11f)
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
             ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AncientGlyphIcon(AncientGlyph.EVENT_CARD, tint = BronzeGoldTrim, size = 14.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AncientGlyphIcon(AncientGlyph.EVENT_CARD, tint = BronzeGoldTrim, size = 14.dp)
+                        Text(
+                            text = "${overlay.rollerName} drew Event Card",
+                            color = Amber200,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
                     Text(
-                        text = "${overlay.rollerName} drew Event Card",
-                        color = Amber200,
-                        fontSize = 10.5.sp,
-                        fontWeight = FontWeight.ExtraBold
+                        text = "Tap to close",
+                        color = Slate400,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Bold
                     )
                 }
-                Text(
-                    text = "Tap to close",
-                    color = Slate400,
-                    fontSize = 9.5.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
 
-            if (overlay.newYearReshuffled) {
+                if (overlay.newYearReshuffled) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(AncientShapes.Small)
+                            .background(SeaTeal900.copy(alpha = 0.85f))
+                            .border(1.dp, SeaTeal400, AncientShapes.Small)
+                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AncientGlyphIcon(AncientGlyph.RESTART, tint = SeaTeal200, size = 12.dp)
+                        Text(
+                            text = "New Year drawn! Reshuffled all 36 cards + New Year.",
+                            color = SeaTeal200,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
+
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(AncientShapes.Small)
-                        .background(SeaTeal900.copy(alpha = 0.85f))
-                        .border(1.dp, SeaTeal400, AncientShapes.Small)
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    AncientGlyphIcon(AncientGlyph.RESTART, tint = SeaTeal200, size = 12.dp)
-                    Text(
-                        text = "New Year drawn! Reshuffled all 36 cards + New Year.",
-                        color = SeaTeal200,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(badgeBg)
-                        .border(2.dp, badgeBorder, CircleShape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = num.toString(),
-                        fontFamily = CinzelFontFamily,
-                        color = Color.White,
-                        fontSize = 22.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                }
+                    // Forged bone-ivory / blood-crimson event coin matching hex number tokens
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(coinBg)
+                            .border(2.2.dp, badgeBorder, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = num.toString(),
+                            fontFamily = CinzelFontFamily,
+                            color = coinText,
+                            fontSize = 22.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
 
                 Column(
                     modifier = Modifier.weight(1f),
@@ -803,6 +850,7 @@ fun EventCardRevealOverlay(
                     fontWeight = FontWeight.Bold
                 )
             }
+        }
         }
     }
 }

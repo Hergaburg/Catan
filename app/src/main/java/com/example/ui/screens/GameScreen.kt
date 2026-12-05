@@ -106,6 +106,7 @@ import com.example.ui.components.GlobalFxOverlay
 import com.example.ui.components.HexBoardCanvas
 import com.example.ui.components.HudPlayerCityTrackBadges
 import com.example.ui.components.LanInGameStatusBar
+import com.example.ui.components.MultiplayerTurnTimerStrip
 import com.example.ui.components.OpponentCardAlertOverlay
 import com.example.ui.components.PassAndPlayHandoffOverlay
 import com.example.ui.components.ProgressCardRevealOverlay
@@ -327,6 +328,9 @@ fun GameScreen(
 
                 if (state.playMode.isLan) {
                     LanInGameStatusBar(state = state, viewModel = viewModel)
+                }
+                if (state.turnTimer.active) {
+                    MultiplayerTurnTimerStrip(state = state)
                 }
 
                 // =================================================================
@@ -617,7 +621,7 @@ internal fun GameBoardStage(
                     UiMode.BUILD_CITY_WALL
                 )
                 val promptBorderColor = if (showRoutePieceToggle && effectiveShipMode) {
-                    Color(0xFF38BDF8)
+                    Color(0xFF7CB4CE)
                 } else {
                     BronzeHairlineBright
                 }
@@ -634,7 +638,7 @@ internal fun GameBoardStage(
                 ) {
                     Text(
                         text = promptText,
-                        color = if (showRoutePieceToggle && effectiveShipMode) Color(0xFFBAE6FD) else Amber200,
+                        color = if (showRoutePieceToggle && effectiveShipMode) Color(0xFFC7DFEB) else Amber200,
                         fontSize = if (isLandscape) 11.sp else 11.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         maxLines = 1,
@@ -685,10 +689,10 @@ internal fun GameBoardStage(
                                 modifier = Modifier
                                     .heightIn(min = 32.dp)
                                     .clip(AncientShapes.Micro)
-                                    .background(if (effectiveShipMode) Color(0xFF0C4A6E) else Color.Transparent)
+                                    .background(if (effectiveShipMode) Color(0xFF1A3547) else Color.Transparent)
                                     .border(
                                         width = if (effectiveShipMode) 1.dp else 0.dp,
-                                        color = if (effectiveShipMode) Color(0xFF38BDF8) else Color.Transparent,
+                                        color = if (effectiveShipMode) Color(0xFF7CB4CE) else Color.Transparent,
                                         shape = AncientShapes.Micro
                                     )
                                     .clickable { viewModel.setSetupRouteIsShip(true) }
@@ -699,13 +703,13 @@ internal fun GameBoardStage(
                             ) {
                                 AncientGlyphIcon(
                                     glyph = AncientGlyph.SHIP,
-                                    tint = if (effectiveShipMode) Color(0xFF38BDF8) else Slate400,
+                                    tint = if (effectiveShipMode) Color(0xFF7CB4CE) else Slate400,
                                     size = 12.dp,
                                     contentDescription = "Place Ship"
                                 )
                                 Text(
                                     text = "Ship",
-                                    color = if (effectiveShipMode) Color(0xFFE0F2FE) else Slate400,
+                                    color = if (effectiveShipMode) Color(0xFFC7DFEB) else Slate400,
                                     fontSize = 10.5.sp,
                                     fontWeight = FontWeight.Black
                                 )
@@ -741,14 +745,14 @@ internal fun GameBoardStage(
                             .padding(top = 6.dp, start = 8.dp, end = 8.dp)
                             .clip(AncientShapes.Panel)
                             .background(ObsidianMattePanel.copy(alpha = 0.96f))
-                            .border(1.5.dp, Color(0xFF38BDF8), AncientShapes.Panel)
+                            .border(1.5.dp, Color(0xFF7CB4CE), AncientShapes.Panel)
                             .padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         AncientGlyphIcon(
                             glyph = AncientGlyph.COMPASS,
-                            tint = Color(0xFF38BDF8),
+                            tint = Color(0xFF7CB4CE),
                             size = 14.dp,
                             contentDescription = null
                         )
@@ -758,7 +762,7 @@ internal fun GameBoardStage(
                                 locatedKnight.tierName,
                                 locatedKnight.strength
                             ),
-                            color = Color(0xFFE0F2FE),
+                            color = Color(0xFFC7DFEB),
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1,
@@ -2007,7 +2011,7 @@ private fun BottomPlayerDock(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    AncientGlyphIcon(AncientGlyph.SHIP, tint = Color(0xFF38BDF8), size = layoutProfile.handCounterGlyphSize)
+                                    AncientGlyphIcon(AncientGlyph.SHIP, tint = Color(0xFF7CB4CE), size = layoutProfile.handCounterGlyphSize)
                                     Text("${p.shipsLeft}", color = Slate300, fontSize = layoutProfile.handChipFontSize, fontWeight = FontWeight.Bold)
                                 }
                             }
@@ -2256,7 +2260,7 @@ private fun BottomPlayerDock(
                                 label = "Ship",
                                 enabled = canShip,
                                 highlighted = state.uiMode == UiMode.BUILD_SHIP,
-                                glyphTint = Color(0xFF38BDF8),
+                                glyphTint = Color(0xFF7CB4CE),
                                 height = layoutProfile.actionButtonHeight,
                                 glyphSize = buildRowGlyphSize,
                                 fontSize = buildRowFontSize,
@@ -2269,7 +2273,7 @@ private fun BottomPlayerDock(
                                 label = "Sail",
                                 enabled = canSailShip,
                                 highlighted = state.uiMode == UiMode.MOVE_SHIP_SELECT || state.uiMode == UiMode.MOVE_SHIP_DEST,
-                                glyphTint = Color(0xFF38BDF8),
+                                glyphTint = Color(0xFF7CB4CE),
                                 height = layoutProfile.actionButtonHeight,
                                 glyphSize = buildRowGlyphSize,
                                 fontSize = buildRowFontSize,
@@ -2498,7 +2502,7 @@ private fun BottomPlayerDock(
                                     label = "Ship",
                                     enabled = canShip,
                                     highlighted = state.uiMode == UiMode.BUILD_SHIP,
-                                    glyphTint = Color(0xFF38BDF8),
+                                    glyphTint = Color(0xFF7CB4CE),
                                     height = layoutProfile.actionButtonHeight,
                                     glyphSize = stdRowGlyphSize,
                                     fontSize = stdRowFontSize,
@@ -2511,7 +2515,7 @@ private fun BottomPlayerDock(
                                     label = "Sail",
                                     enabled = canSailShip,
                                     highlighted = state.uiMode == UiMode.MOVE_SHIP_SELECT || state.uiMode == UiMode.MOVE_SHIP_DEST,
-                                    glyphTint = Color(0xFF38BDF8),
+                                    glyphTint = Color(0xFF7CB4CE),
                                     height = layoutProfile.actionButtonHeight,
                                     glyphSize = stdRowGlyphSize,
                                     fontSize = stdRowFontSize,

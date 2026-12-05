@@ -806,15 +806,18 @@ class TradersAndBarbariansUnitTest {
         val basePlayers = (0..18).map { idx ->
             PlayerState(id = idx, name = "P$idx", isHuman = idx == 0)
         }
-        // Place one 1-VP protected opponent settlement on every non-desert land hex
+        // Place one 1-VP protected opponent settlement on every land hex (including Desert)
         val allBlockedBuildings = mutableMapOf<Int, Building>()
         var rivalId = 1
         for (h in baseBoard.hexes) {
-            if (h.isVisibleLand && h.id != desertId) {
-                val v = h.vertices.firstOrNull { it !in allBlockedBuildings }
-                if (v != null) {
-                    allBlockedBuildings[v] = Building(owner = rivalId, type = BuildingType.SETTLEMENT)
-                    rivalId++
+            if (h.isVisibleLand) {
+                val alreadyBlocked = h.vertices.any { v -> allBlockedBuildings[v] != null }
+                if (!alreadyBlocked) {
+                    val v = h.vertices.firstOrNull { it !in allBlockedBuildings }
+                    if (v != null && rivalId < basePlayers.size) {
+                        allBlockedBuildings[v] = Building(owner = rivalId, type = BuildingType.SETTLEMENT)
+                        rivalId++
+                    }
                 }
             }
         }
@@ -825,7 +828,10 @@ class TradersAndBarbariansUnitTest {
             players = basePlayers,
             buildings = allBlockedBuildings
         )
-        assertEquals(listOf(desertId), fallbackFromNonDesert)
+        assertTrue(
+            "When even the Desert borders a protected opponent, no legal hex exists and Robber stays put",
+            fallbackFromNonDesert.isEmpty()
+        )
 
         // When robber is ALREADY on Desert, no legal hex remains at all -> empty list & AI returns null
         val fallbackFromDesert = TradersRulesEngine.getValidRobberHexes(
@@ -865,7 +871,7 @@ class TradersAndBarbariansUnitTest {
             )
         )
 
-        // Case 2: Fishermen (Lake replaces Desert) — no desert exists; playing a Knight skips cleanly to IDLE and logs message
+        // Case 2: Fishermen (Lake replaces Desert) — no valid hex exists; playing a Knight leaves Robber in place and robs no one
         val vm = GameViewModel()
         vm.toggleFishermen()
         vm.toggleFriendlyRobber()
@@ -877,6 +883,9 @@ class TradersAndBarbariansUnitTest {
             st.players.getOrNull(idx) ?: PlayerState(id = idx, name = "Rival $idx", isHuman = false)
         }.toMutableList()
         extraPlayers[0] = extraPlayers[0].copy(isHuman = true, dev = listOf(DevCardType.KNIGHT))
+        extraPlayers[1] = extraPlayers[1].copy(
+            res = ResourceType.entries.associateWith { if (it == ResourceType.ORE) 3 else 0 }
+        )
         var nextProtectedPid = 1
         for (h in fishBoard.hexes) {
             if (h.isVisibleLand && h.terrain.isRobberAllowed) {
@@ -892,6 +901,7 @@ class TradersAndBarbariansUnitTest {
         stateField.isAccessible = true
         @Suppress("UNCHECKED_CAST")
         val mutableFlow = stateField.get(vm) as kotlinx.coroutines.flow.MutableStateFlow<com.example.viewmodel.AppUiState>
+        val originalRobberHex = st.robberHex
         mutableFlow.value = st.copy(
             phase = GamePhase.PLAY,
             currentPlayer = 0,
@@ -904,9 +914,12 @@ class TradersAndBarbariansUnitTest {
         vm.playDevCard(0)
         val afterKnight = vm.state.value
         assertEquals("Should return to IDLE without soft-locking", UiMode.IDLE, afterKnight.uiMode)
+        assertEquals("Robber must stay on its original hex", originalRobberHex, afterKnight.robberHex)
+        assertEquals("No cards may be stolen when Robber stays put", 3, afterKnight.players[1].totalResources)
+        assertEquals("Mover must not receive any stolen card", 0, afterKnight.players[0].totalResources)
         assertTrue(
-            "Should log Friendly Robber skip message",
-            afterKnight.log.any { it.msg == "Friendly Robber: all opponents are protected — Robber stays put" }
+            "Should log Friendly Robber stay-put message",
+            afterKnight.log.any { it.msg == "Friendly Robber: no valid hex available — Robber stays put and no one is robbed." }
         )
     }
 }

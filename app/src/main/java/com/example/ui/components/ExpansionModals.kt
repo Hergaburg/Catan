@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,9 +31,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -66,6 +71,7 @@ import com.example.ui.theme.BronzeGoldTrim
 import com.example.ui.theme.BronzeHairline
 import com.example.ui.theme.BronzeHairlineBright
 import com.example.ui.theme.BronzeHairlineDim
+import com.example.ui.theme.CinzelFontFamily
 import com.example.ui.theme.Emerald400
 import com.example.ui.theme.Emerald500
 import com.example.ui.theme.ObsidianMatteDeep
@@ -90,42 +96,97 @@ fun GoldPickerModalContent(
     viewModel: GameViewModel
 ) {
     val haptics = rememberAncientHaptics()
-    Text(
-        text = "$reason — choose $remainingPicks resource${if (remainingPicks > 1) "s" else ""} from the bank:",
-        color = Amber200,
-        fontSize = 12.5.sp,
-        fontWeight = FontWeight.Bold
-    )
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(AncientShapes.Panel)
+            .background(ObsidianMatteDeep)
+            .border(1.dp, BronzeGoldTrim.copy(alpha = 0.65f), AncientShapes.Panel)
+    ) {
+        Image(
+            painter = painterResource(id = gothicGoldArtDrawable()),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .matchParentSize()
+                .alpha(0.38f)
+        )
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            ObsidianMatteDeep.copy(alpha = 0.86f),
+                            ObsidianMatteDeep.copy(alpha = 0.62f),
+                            ObsidianMatteDeep.copy(alpha = 0.86f)
+                        )
+                    )
+                )
+        )
+        Text(
+            text = "$reason — choose $remainingPicks resource${if (remainingPicks > 1) "s" else ""} from the bank:",
+            fontFamily = CinzelFontFamily,
+            color = Amber200,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+        )
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         ResourceType.entries.forEach { res ->
-            Column(
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 66.dp)
+                    .heightIn(min = 76.dp)
                     .clip(AncientShapes.Button)
                     .background(ObsidianMatteRaised)
-                    .border(1.dp, BronzeHairline, AncientShapes.Button)
+                    .border(1.1.dp, res.borderColor.copy(alpha = 0.85f), AncientShapes.Button)
                     .clickable {
                         SoundSynthesizer.sfxStoneButtonClick()
                         haptics.perform(TactilePulse.STONE_TAP)
                         viewModel.pickGoldResource(res)
                     }
-                    .testTag("gold_pick_${res.name.lowercase()}")
-                    .padding(vertical = 10.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                    .testTag("gold_pick_${res.name.lowercase()}"),
+                contentAlignment = Alignment.Center
             ) {
-                ResourceEmblem(resource = res, size = 24.dp)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = res.displayName,
-                    color = Slate100,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Black
+                Image(
+                    painter = painterResource(id = gothicResourceArtDrawable(res)),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.matchParentSize()
                 )
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(
+                                    Color(0xFF0A080C).copy(alpha = 0.56f),
+                                    Color(0xFF0A080C).copy(alpha = 0.78f)
+                                )
+                            )
+                        )
+                )
+                Column(
+                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    ResourceEmblem(resource = res, size = 24.dp)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = res.displayName,
+                        fontFamily = CinzelFontFamily,
+                        color = Amber200,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -829,10 +890,10 @@ fun KnightActionsModalContent(
                         .heightIn(min = 48.dp)
                         .widthIn(min = 48.dp)
                         .clip(AncientShapes.Small)
-                        .background(if (isHighlighted) Color(0xFF0C4A6E) else ObsidianMatteRaised)
+                        .background(if (isHighlighted) Color(0xFF1A3547) else ObsidianMatteRaised)
                         .border(
                             width = 1.dp,
-                            color = if (isHighlighted) Color(0xFF38BDF8) else BronzeHairline,
+                            color = if (isHighlighted) Color(0xFF7CB4CE) else BronzeHairline,
                             shape = AncientShapes.Small
                         )
                         .clickable { viewModel.highlightKnightOnMap(vid, closeModal = true) }
@@ -847,13 +908,13 @@ fun KnightActionsModalContent(
                     ) {
                         AncientGlyphIcon(
                             glyph = AncientGlyph.COMPASS,
-                            tint = Color(0xFF38BDF8),
+                            tint = Color(0xFF7CB4CE),
                             size = 13.dp,
                             contentDescription = null
                         )
                         Text(
                             text = stringResource(R.string.knights_locate_button),
-                            color = Color(0xFFE0F2FE),
+                            color = Color(0xFFC7DFEB),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold
                         )
@@ -1124,68 +1185,94 @@ fun ProgressCardsModalContent(
             modifier = Modifier.testTag("progress_cards_vp_section_header")
         )
         faceUpVpCards.forEachIndexed { vpIdx, card ->
-            Row(
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(AncientShapes.Panel)
                     .background(ObsidianMatteSelected)
                     .border(1.2.dp, Amber400.copy(alpha = 0.85f), AncientShapes.Panel)
-                    .padding(10.dp)
-                    .testTag("faceup_vp_progress_card_$vpIdx"),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
+                    .testTag("faceup_vp_progress_card_$vpIdx")
             ) {
+                Image(
+                    painter = painterResource(id = gothicCommodityArtDrawable(card.deck.track.commodity)),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .matchParentSize()
+                        .alpha(0.30f)
+                )
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
-                        .clip(AncientShapes.Small)
-                        .background(card.deck.bgColor)
-                        .border(1.dp, Amber400, AncientShapes.Small),
-                    contentAlignment = Alignment.Center
+                        .matchParentSize()
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    ObsidianMatteSelected.copy(alpha = 0.72f),
+                                    ObsidianMatteDeep.copy(alpha = 0.88f)
+                                )
+                            )
+                        )
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AncientGlyphIcon(glyph = card.glyph, tint = Amber300, size = 18.dp)
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(AncientShapes.Small)
+                            .background(card.deck.bgColor.copy(alpha = 0.90f))
+                            .border(1.dp, Amber400, AncientShapes.Small),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AncientGlyphIcon(glyph = card.glyph, tint = Amber300, size = 18.dp)
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = card.displayName,
+                                fontFamily = CinzelFontFamily,
+                                color = Slate100,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Text(
+                                text = card.deck.displayName.uppercase(),
+                                color = card.deck.accentColor,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                        }
+                        Text(
+                            text = card.description,
+                            color = Slate300,
+                            fontSize = 10.5.sp,
+                            lineHeight = 14.sp
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(AncientShapes.Small)
+                            .background(ObsidianMatteDeep.copy(alpha = 0.92f))
+                            .border(1.dp, Amber400, AncientShapes.Small)
+                            .padding(horizontal = 8.dp, vertical = 5.dp)
                     ) {
                         Text(
-                            text = card.displayName,
-                            color = Slate100,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        Text(
-                            text = card.deck.displayName.uppercase(),
-                            color = card.deck.accentColor,
-                            fontSize = 9.sp,
+                            text = stringResource(R.string.progress_cards_vp_faceup_tag),
+                            color = Amber300,
+                            fontSize = 9.5.sp,
                             fontWeight = FontWeight.Black
                         )
                     }
-                    Text(
-                        text = card.description,
-                        color = Slate300,
-                        fontSize = 10.5.sp,
-                        lineHeight = 14.sp
-                    )
-                }
-                Box(
-                    modifier = Modifier
-                        .clip(AncientShapes.Small)
-                        .background(ObsidianMatteDeep)
-                        .border(1.dp, Amber400, AncientShapes.Small)
-                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.progress_cards_vp_faceup_tag),
-                        color = Amber300,
-                        fontSize = 9.5.sp,
-                        fontWeight = FontWeight.Black
-                    )
                 }
             }
         }
@@ -1229,83 +1316,109 @@ fun ProgressCardsModalContent(
             card == ProgressCardType.BISHOP -> isMyTurn && state.hasRolled && !state.isRobberLockedOut
             else -> isMyTurn && state.hasRolled
         }
-        Row(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(AncientShapes.Panel)
                 .background(ObsidianMatteDeep)
                 .border(1.dp, card.deck.accentColor.copy(alpha = 0.65f), AncientShapes.Panel)
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
         ) {
+            Image(
+                painter = painterResource(id = gothicCommodityArtDrawable(card.deck.track.commodity)),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .matchParentSize()
+                    .alpha(0.28f)
+            )
             Box(
                 modifier = Modifier
-                    .size(38.dp)
-                    .clip(AncientShapes.Small)
-                    .background(card.deck.bgColor)
-                    .border(1.dp, card.deck.accentColor, AncientShapes.Small),
-                contentAlignment = Alignment.Center
-            ) {
-                AncientGlyphIcon(glyph = card.glyph, tint = card.deck.accentColor, size = 18.dp)
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = card.displayName,
-                        color = Slate100,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Black
+                    .matchParentSize()
+                    .background(
+                        Brush.horizontalGradient(
+                            listOf(
+                                ObsidianMatteDeep.copy(alpha = 0.68f),
+                                ObsidianMatteDeep.copy(alpha = 0.90f)
+                            )
+                        )
                     )
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(AncientShapes.Small)
+                        .background(card.deck.bgColor.copy(alpha = 0.90f))
+                        .border(1.dp, card.deck.accentColor, AncientShapes.Small),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AncientGlyphIcon(glyph = card.glyph, tint = card.deck.accentColor, size = 18.dp)
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = card.displayName,
+                            fontFamily = CinzelFontFamily,
+                            color = Slate100,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                        Text(
+                            text = card.deck.displayName.uppercase(),
+                            color = card.deck.accentColor,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
                     Text(
-                        text = card.deck.displayName.uppercase(),
-                        color = card.deck.accentColor,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Black
+                        text = card.description,
+                        color = Slate300,
+                        fontSize = 10.5.sp,
+                        lineHeight = 14.sp
                     )
                 }
-                Text(
-                    text = card.description,
-                    color = Slate300,
-                    fontSize = 10.5.sp,
-                    lineHeight = 14.sp
-                )
-            }
-            Button(
-                onClick = {
-                    SoundSynthesizer.sfxStoneButtonClick()
-                    haptics.perform(TactilePulse.STONE_TAP)
-                    viewModel.playProgressCard(idx)
-                },
-                enabled = playable,
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("play_progress_card_$idx"),
-                shape = AncientShapes.Button,
-                border = BorderStroke(1.dp, if (playable) card.deck.accentColor else BronzeHairlineDim),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = card.deck.accentColor,
-                    contentColor = Slate950,
-                    disabledContainerColor = ObsidianMatteRaised,
-                    disabledContentColor = Slate400
-                )
-            ) {
-                Text(
-                    text = when {
-                        card == ProgressCardType.ALCHEMIST && state.alchemistOverride != null -> "Dice Set"
-                        card == ProgressCardType.ALCHEMIST && state.hasRolled -> "Pre-Roll"
-                        card == ProgressCardType.BISHOP && state.isRobberLockedOut -> "Locked"
-                        else -> "Play"
+                Button(
+                    onClick = {
+                        SoundSynthesizer.sfxStoneButtonClick()
+                        haptics.perform(TactilePulse.STONE_TAP)
+                        viewModel.playProgressCard(idx)
                     },
-                    fontWeight = FontWeight.Black,
-                    fontSize = 11.sp
-                )
+                    enabled = playable,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("play_progress_card_$idx"),
+                    shape = AncientShapes.Button,
+                    border = BorderStroke(1.dp, if (playable) card.deck.accentColor else BronzeHairlineDim),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = card.deck.accentColor,
+                        contentColor = Slate950,
+                        disabledContainerColor = ObsidianMatteRaised,
+                        disabledContentColor = Slate400
+                    )
+                ) {
+                    Text(
+                        text = when {
+                            card == ProgressCardType.ALCHEMIST && state.alchemistOverride != null -> "Dice Set"
+                            card == ProgressCardType.ALCHEMIST && state.hasRolled -> "Pre-Roll"
+                            card == ProgressCardType.BISHOP && state.isRobberLockedOut -> "Locked"
+                            else -> "Play"
+                        },
+                        fontWeight = FontWeight.Black,
+                        fontSize = 11.sp
+                    )
+                }
             }
         }
     }
@@ -1353,7 +1466,7 @@ fun ProgressCardOverflowModalContent(
     indexedOrdinary.forEach { (idx, card) ->
         val isNewlyDrawn = idx == newlyDrawnHandIndex
         val returnLabel = stringResource(R.string.progress_overflow_return_button, card.deck.displayName)
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(AncientShapes.Panel)
@@ -1363,97 +1476,123 @@ fun ProgressCardOverflowModalContent(
                     color = if (isNewlyDrawn) Amber400 else card.deck.accentColor.copy(alpha = 0.7f),
                     shape = AncientShapes.Panel
                 )
-                .padding(10.dp)
-                .testTag("overflow_card_row_$idx"),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .testTag("overflow_card_row_$idx")
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(AncientShapes.Small)
-                        .background(card.deck.bgColor)
-                        .border(1.dp, card.deck.accentColor, AncientShapes.Small),
-                    contentAlignment = Alignment.Center
-                ) {
-                    AncientGlyphIcon(glyph = card.glyph, tint = card.deck.accentColor, size = 18.dp)
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = card.displayName,
-                            color = Slate100,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Black
+            Image(
+                painter = painterResource(id = gothicCommodityArtDrawable(card.deck.track.commodity)),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .matchParentSize()
+                    .alpha(0.26f)
+            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                (if (isNewlyDrawn) ObsidianMatteSelected else ObsidianMatteDeep).copy(alpha = 0.72f),
+                                ObsidianMatteDeep.copy(alpha = 0.92f)
+                            )
                         )
-                        Text(
-                            text = card.deck.displayName.uppercase(),
-                            color = card.deck.accentColor,
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Black
-                        )
-                        if (isNewlyDrawn) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(AncientShapes.Micro)
-                                    .background(Amber400)
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                                    .testTag("overflow_new_badge_$idx")
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.progress_overflow_new_badge),
-                                    color = Slate950,
-                                    fontSize = 8.5.sp,
-                                    fontWeight = FontWeight.Black
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = card.description,
-                        color = Slate300,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp
                     )
-                }
-            }
-
-            Button(
-                onClick = {
-                    SoundSynthesizer.sfxStoneButtonClick()
-                    haptics.perform(TactilePulse.STONE_TAP)
-                    viewModel.returnOverflowProgressCard(idx)
-                },
+            )
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .semantics {
-                        contentDescription = "Return ${card.displayName} face down to the bottom of the ${card.deck.displayName} deck"
-                    }
-                    .testTag("return_overflow_card_$idx"),
-                shape = AncientShapes.Button,
-                border = BorderStroke(1.dp, card.deck.accentColor),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = ObsidianMatteRaised,
-                    contentColor = Slate100
-                )
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = returnLabel,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 12.sp,
-                    color = card.deck.accentColor
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(AncientShapes.Small)
+                            .background(card.deck.bgColor.copy(alpha = 0.90f))
+                            .border(1.dp, card.deck.accentColor, AncientShapes.Small),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AncientGlyphIcon(glyph = card.glyph, tint = card.deck.accentColor, size = 18.dp)
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = card.displayName,
+                                fontFamily = CinzelFontFamily,
+                                color = Slate100,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            Text(
+                                text = card.deck.displayName.uppercase(),
+                                color = card.deck.accentColor,
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Black
+                            )
+                            if (isNewlyDrawn) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(AncientShapes.Micro)
+                                        .background(Amber400)
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                        .testTag("overflow_new_badge_$idx")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.progress_overflow_new_badge),
+                                        color = Slate950,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Black
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = card.description,
+                            color = Slate300,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = {
+                        SoundSynthesizer.sfxStoneButtonClick()
+                        haptics.perform(TactilePulse.STONE_TAP)
+                        viewModel.returnOverflowProgressCard(idx)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .semantics {
+                            contentDescription = "Return ${card.displayName} face down to the bottom of the ${card.deck.displayName} deck"
+                        }
+                        .testTag("return_overflow_card_$idx"),
+                    shape = AncientShapes.Button,
+                    border = BorderStroke(1.dp, card.deck.accentColor),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ObsidianMatteRaised,
+                        contentColor = Slate100
+                    )
+                ) {
+                    Text(
+                        text = returnLabel,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.sp,
+                        color = card.deck.accentColor
+                    )
+                }
             }
         }
     }
@@ -1626,7 +1765,7 @@ fun BarbarianPillageModalContent(
 ) {
     val haptics = rememberAncientHaptics()
     Text(
-        text = "The Barbarians overwhelmed Catan! Because you contributed the fewest active Knights, choose one of your Cities to be reduced to a Settlement:",
+        text = "The Barbarians overwhelmed the realm! Because you contributed the fewest active Knights, choose one of your Cities to be reduced to a Settlement:",
         color = Rose400,
         fontSize = 12.5.sp,
         fontWeight = FontWeight.Bold,
@@ -1936,11 +2075,11 @@ fun BarbarianRewardDeckPickerModalContent(
                 glyph = AncientGlyph.SHIELD,
                 tint = Emerald400,
                 size = 20.dp,
-                contentDescription = "Catan defended"
+                contentDescription = "Realm defended"
             )
             Column {
                 Text(
-                    text = "CATAN DEFENDED ($knightStrength vs $barbarianStrength)!",
+                    text = "REALM DEFENDED ($knightStrength vs $barbarianStrength)!",
                     color = Emerald400,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Black,
@@ -1955,7 +2094,7 @@ fun BarbarianRewardDeckPickerModalContent(
             }
         }
         Text(
-            text = "Because defenders tied for the highest active Knight strength, no Defender of Catan VP is awarded. Instead, choose which Progress Card deck to draw from:",
+            text = "Because defenders tied for the highest active Knight strength, no Defender of the Realm VP is awarded. Instead, choose which Progress Card deck to draw from:",
             color = Slate200,
             fontSize = 11.5.sp,
             lineHeight = 16.sp

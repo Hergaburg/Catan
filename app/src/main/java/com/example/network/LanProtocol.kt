@@ -23,6 +23,7 @@ import com.example.model.SeatConfig
 import com.example.model.TerrainType
 import com.example.model.TokenColor
 import com.example.model.TradersVariantConfig
+import com.example.model.TurnTimerPreset
 import com.example.model.UiMode
 import com.example.viewmodel.AppUiState
 
@@ -40,7 +41,8 @@ data class LanLobbySnapshot(
     val randomizerConfig: BoardRandomizerConfig,
     val seats: List<SeatConfig>,
     val previewBoard: GameBoard,
-    val tradersConfig: TradersVariantConfig = TradersVariantConfig()
+    val tradersConfig: TradersVariantConfig = TradersVariantConfig(),
+    val turnTimerPreset: TurnTimerPreset = TurnTimerPreset.NORMAL
 )
 
 /**
@@ -68,6 +70,17 @@ object LanProtocol {
             .trim()
             .take(18)
         return cleaned.ifEmpty { fallback }
+    }
+
+    /**
+     * Live-input sanitizer used while the player is actively typing or clearing a text field.
+     * Strips control characters and enforces the 18-character limit without replacing an empty
+     * field with a default name or stripping trailing spaces mid-edit.
+     */
+    fun sanitizeNameDraft(raw: String?): String {
+        return (raw ?: "")
+            .filter { it >= ' ' && it != '\u007F' }
+            .take(18)
     }
 
     fun isFrameWithinLimit(line: String): Boolean = line.toByteArray(Charsets.UTF_8).size <= MAX_LINE_BYTES
@@ -281,6 +294,7 @@ object LanProtocol {
         "vpTarget" to lobby.vpTarget,
         "aiDifficulty" to lobby.aiDifficulty.name,
         "aiSpeed" to lobby.aiSpeed.name,
+        "turnTimerPreset" to lobby.turnTimerPreset.name,
         "tradersConfig" to linkedMapOf(
             "enableHarbormaster" to lobby.tradersConfig.enableHarbormaster,
             "enableEventCards" to lobby.tradersConfig.enableEventCards,
@@ -394,7 +408,11 @@ object LanProtocol {
             randomizerConfig = randCfg,
             seats = seats,
             previewBoard = previewBoard,
-            tradersConfig = tradersCfg
+            tradersConfig = tradersCfg,
+            turnTimerPreset = TurnTimerPreset.fromNameOrDefault(
+                obj["turnTimerPreset"] as? String,
+                TurnTimerPreset.NORMAL
+            )
         )
     }
 }

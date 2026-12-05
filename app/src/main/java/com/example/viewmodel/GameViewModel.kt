@@ -14,6 +14,7 @@ import com.example.domain.ExpansionAiEngine
 import com.example.domain.ExpansionRulesEngine
 import com.example.domain.RivalPersonaAiEngine
 import com.example.domain.TradersRulesEngine
+import com.example.domain.TurnTimerRules
 import com.example.model.AI_NAME_POOL
 import com.example.model.ActiveModal
 import com.example.model.AiDifficulty
@@ -89,8 +90,11 @@ import com.example.model.SeatConfig
 import com.example.model.ShipPiece
 import com.example.model.TableTradeRoundResult
 import com.example.model.TerrainType
+import com.example.model.TimerKind
 import com.example.model.TokenColor
 import com.example.model.TradersVariantConfig
+import com.example.model.TurnTimerPreset
+import com.example.model.TurnTimerState
 import com.example.model.UiMode
 import com.example.model.defaultSeatConfigs
 import com.example.network.LanLobbySnapshot
@@ -153,7 +157,7 @@ data class AppUiState(
     val lastRoll: Pair<Int, Int>? = null,
     val busy: Boolean = false,
     val log: List<LogEntry> = emptyList(),
-    val eventTicker: String = "Welcome to Settlers of Catan!",
+    val eventTicker: String = "Welcome to Hexbound!",
     val eventTickerGlyph: AncientGlyph? = AncientGlyph.TEMPLE,
     // Modal & Animation states
     val activeModal: ActiveModal? = null,
@@ -233,6 +237,8 @@ data class AppUiState(
     val pendingProgressCardDiscards: Map<Int, ProgressCardType?> = emptyMap(),
     val activeHumanTradeOffer: HumanTradeOffer? = null,
     val lanState: LanSessionUiState = LanSessionUiState(),
+    val turnTimerPreset: TurnTimerPreset = TurnTimerPreset.OFF,
+    val turnTimer: TurnTimerState = TurnTimerState(),
     // Traders & Barbarians modular variants state
     val tradersConfig: TradersVariantConfig = TradersVariantConfig(),
     val harbormasterOwner: Int? = null,
@@ -326,24 +332,38 @@ class GameViewModel : ViewModel() {
     private var humanTradeIdCounter = 1
 
     // LAN networking state
+    private var lanAppContext: Context? = null
     private var lanNsdDiscovery: LanNsdDiscovery? = null
     private val lanSeatTokensBySeat = mutableMapOf<Int, String>()
     private val lanTokenToSeat = mutableMapOf<String, Int>()
+    private val lanOriginalHumanNames = mutableMapOf<Int, String>()
     private val lanSessionManager: LanSessionManager by lazy {
         LanSessionManager(createLanCallbacks())
     }
     private var lastBroadcastFingerprint: Int = 0
 
+    // Dynamic multiplayer turn/trade/prompt timer state
+    private var userSetTimerPreset: Boolean = false
+    private var turnTimerJob: Job? = null
+    private var lanClientTimerJob: Job? = null
+    private var activeTimerKey: String? = null
+    private var activeTimerWasResumable: Boolean = false
+    private var lastActionProgressScore: Int = -1
+    private val pausedTurnRemainingSec = mutableMapOf<String, Int>()
+    private var timedOutAutoEndTurn: Pair<Int, Int>? = null
+
     init {
-        // Coalesced structural-state broadcaster for LAN Host matches
+        // Coalesced structural-state broadcaster for LAN Host matches + dynamic timer sync
         try {
             viewModelScope.launch {
                 _state.collect { s ->
-                    if (s.playMode == PlayMode.LAN_HOST && s.isInGame) {
-                        val fp = computeLanSyncFingerprint(s)
+                    syncTurnTimerWithState(s)
+                    val latest = _state.value
+                    if (latest.playMode == PlayMode.LAN_HOST && latest.isInGame) {
+                        val fp = computeLanSyncFingerprint(latest)
                         if (fp != lastBroadcastFingerprint) {
                             lastBroadcastFingerprint = fp
-                            lanSessionManager.broadcastMatchState(s, s.lanState.disconnectedSeatIds)
+                            lanSessionManager.broadcastMatchState(latest, latest.lanState.disconnectedSeatIds)
                         }
                     }
                 }
@@ -355,6 +375,8 @@ class GameViewModel : ViewModel() {
 
     override fun onCleared() {
         autoSaveNow()
+        turnTimerJob?.cancel()
+        lanClientTimerJob?.cancel()
         lanNsdDiscovery?.releaseAll()
         lanSessionManager.stopAll()
         super.onCleared()
@@ -403,6 +425,14 @@ class GameViewModel : ViewModel() {
         h = 31 * h + (s.oldBootHolderId ?: -1)
         h = 31 * h + s.freeShipsFishLeft
         h = 31 * h + (s.activeEventOverlay?.id?.hashCode() ?: 0)
+        h = 31 * h + s.turnTimerPreset.hashCode()
+        h = 31 * h + s.turnTimer.active.hashCode()
+        h = 31 * h + s.turnTimer.kind.hashCode()
+        h = 31 * h + s.turnTimer.targetPlayerIds.hashCode()
+        h = 31 * h + s.turnTimer.totalSec
+        h = 31 * h + s.turnTimer.paused.hashCode()
+        h = 31 * h + s.turnTimer.contextLabel.hashCode()
+        h = 31 * h + s.turnTimer.lastBonusEventId.hashCode()
         return h
     }
 
@@ -562,6 +592,7 @@ class GameViewModel : ViewModel() {
         multiHumanWaitDeferred = null
         earthquakeDeferred?.cancel()
         earthquakeDeferred = null
+        resetTurnTimerTracking()
         undoStack.clear()
 
         val activePlayerIsHuman = payload.players.getOrNull(payload.currentPlayer)?.isHuman == true
@@ -683,6 +714,8 @@ class GameViewModel : ViewModel() {
                 engineerFreeWallActive = false,
                 playMode = restoredPlayMode,
                 viewingPlayerId = restoredViewingPid,
+                turnTimerPreset = payload.turnTimerPreset,
+                turnTimer = TurnTimerState(),
                 handoffCurtain = null,
                 pendingHumanDiscards = payload.pendingHumanDiscards,
                 pendingHumanGoldPicks = payload.pendingHumanGoldPicks,
@@ -752,11 +785,144 @@ class GameViewModel : ViewModel() {
     // =========================================================================
 
     fun attachLanContext(context: Context) {
-        if (lanNsdDiscovery != null) return
-        lanNsdDiscovery = LanNsdDiscovery(context.applicationContext) { games ->
-            _state.update { s ->
-                s.copy(lanState = s.lanState.copy(discoveredGames = games))
+        val appCtx = context.applicationContext
+        lanAppContext = appCtx
+        if (lanNsdDiscovery == null) {
+            lanNsdDiscovery = LanNsdDiscovery(appCtx) { games ->
+                _state.update { s ->
+                    s.copy(lanState = s.lanState.copy(discoveredGames = games))
+                }
             }
+        }
+        loadPersistedLanClientSession()
+        loadPersistedSoundPreference()
+    }
+
+    private fun loadPersistedSoundPreference() {
+        val ctx = lanAppContext ?: return
+        runCatching {
+            val prefs = ctx.getSharedPreferences("catan_audio_prefs", Context.MODE_PRIVATE)
+            val enabled = if (prefs.contains("soundEnabled")) {
+                prefs.getBoolean("soundEnabled", true)
+            } else {
+                !prefs.getBoolean("masterMuted", false)
+            }
+            SoundSynthesizer.soundEnabled = enabled
+            _state.update { it.copy(soundEnabled = enabled) }
+        }
+    }
+
+    private fun persistSoundPreference(enabled: Boolean) {
+        val ctx = lanAppContext ?: return
+        runCatching {
+            ctx.getSharedPreferences("catan_audio_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("soundEnabled", enabled)
+                .putBoolean("masterMuted", !enabled)
+                .apply()
+        }
+    }
+
+    private fun persistLanClientSession(
+        hostIp: String,
+        port: Int,
+        token: String,
+        playerName: String,
+        color: TokenColor
+    ) {
+        val ctx = lanAppContext ?: return
+        if (hostIp.isBlank() || port !in 1..65535 || token.isBlank()) return
+        runCatching {
+            ctx.getSharedPreferences("catan_lan_session", Context.MODE_PRIVATE)
+                .edit()
+                .putString("hostIp", hostIp)
+                .putInt("hostPort", port)
+                .putString("token", token)
+                .putString("playerName", playerName)
+                .putString("color", color.name)
+                .putLong("savedAtMs", System.currentTimeMillis())
+                .apply()
+        }
+    }
+
+    private fun clearPersistedLanClientSession() {
+        val ctx = lanAppContext ?: return
+        runCatching {
+            ctx.getSharedPreferences("catan_lan_session", Context.MODE_PRIVATE)
+                .edit()
+                .clear()
+                .apply()
+        }
+    }
+
+    private fun loadPersistedLanClientSession() {
+        val ctx = lanAppContext ?: return
+        runCatching {
+            val prefs = ctx.getSharedPreferences("catan_lan_session", Context.MODE_PRIVATE)
+            val savedAt = prefs.getLong("savedAtMs", 0L)
+            val maxAgeMs = 6L * 60L * 60L * 1000L // 6 hours
+            if (savedAt <= 0L || System.currentTimeMillis() - savedAt > maxAgeMs) {
+                if (savedAt > 0L) clearPersistedLanClientSession()
+                return
+            }
+            val hostIp = prefs.getString("hostIp", "")?.trim().orEmpty()
+            val hostPort = prefs.getInt("hostPort", 0)
+            val token = prefs.getString("token", null)
+            val name = prefs.getString("playerName", null)
+            val color = prefs.getString("color", null)?.let {
+                TokenColor.fromNameOrNull(it)
+            }
+            if (hostIp.isNotBlank() && hostPort in 1..65535 && !token.isNullOrBlank()) {
+                _state.update { s ->
+                    if (s.lanState.reconnectToken != null) return@update s
+                    s.copy(
+                        lanState = s.lanState.copy(
+                            reconnectHostIp = hostIp,
+                            reconnectHostPort = hostPort,
+                            reconnectToken = token,
+                            manualIpInput = s.lanState.manualIpInput.ifBlank { hostIp },
+                            manualPortInput = hostPort.toString(),
+                            localPlayerName = name?.takeIf { it.isNotBlank() } ?: s.lanState.localPlayerName,
+                            localPreferredColor = color ?: s.lanState.localPreferredColor
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Called when the Activity resumes after being backgrounded.
+     * Immediately probes or restores LAN connections so players don't lose their seat after app-switching.
+     */
+    fun onAppForegrounded() {
+        val s = _state.value
+        SoundSynthesizer.soundEnabled = s.soundEnabled
+        when (s.playMode) {
+            PlayMode.LAN_CLIENT -> {
+                val activeClient = s.isInGame || s.lanState.status in setOf(
+                    LanStatus.CONNECTED,
+                    LanStatus.CONNECTING,
+                    LanStatus.RECONNECTING,
+                    LanStatus.ERROR
+                )
+                if (activeClient) {
+                    if (s.lanState.status == LanStatus.CONNECTED) {
+                        lanSessionManager.triggerImmediateReconnectOrPing()
+                    } else {
+                        reconnectLanSeat()
+                    }
+                }
+            }
+            PlayMode.LAN_HOST -> {
+                if (s.lanState.status == LanStatus.HOSTING) {
+                    lanSessionManager.ensureHostServerAlive(s.lanState.hostPort)
+                    if (s.isInGame) {
+                        broadcastLanMatchStateNow()
+                    }
+                }
+            }
+            else -> Unit
         }
     }
 
@@ -776,21 +942,37 @@ class GameViewModel : ViewModel() {
                     mode == PlayMode.SOLO && idx == 0 -> "You"
                     mode == PlayMode.LAN_HOST && idx == 0 -> s.lanState.localPlayerName.ifBlank { "Host" }
                     mode == PlayMode.PASS_AND_PLAY && def.isHuman -> s.seatConfigs.getOrNull(idx)?.name
-                        ?.takeIf { it != "You" && it !in DEFAULT_AI_NAMES } ?: "Player ${idx + 1}"
+                        ?.takeIf { it.isNotBlank() && it != "You" && it !in DEFAULT_AI_NAMES } ?: "Player ${idx + 1}"
                     else -> def.name
                 }
                 def.copy(name = keptName, tokenColor = keptColor)
             }
             val uniqueSeats = ensureUniqueSeatColors(rebuilt)
+            val resolvedTimerPreset = if (userSetTimerPreset) {
+                s.turnTimerPreset
+            } else {
+                TurnTimerPreset.defaultForPlayMode(mode)
+            }
             s.copy(
                 playMode = mode,
                 seatConfigs = uniqueSeats,
+                turnTimerPreset = resolvedTimerPreset,
                 lanState = s.lanState.copy(
                     localPreferredColor = uniqueSeats.firstOrNull()?.tokenColor ?: TokenColor.RED,
                     errorMessage = null
                 )
             )
         }
+    }
+
+    fun setTurnTimerPreset(preset: TurnTimerPreset) {
+        if (_state.value.isInGame) return
+        if (_state.value.playMode.isRemoteClient) return
+        SoundSynthesizer.sfxStoneButtonClick()
+        emitHaptic(TactilePulse.STONE_TAP)
+        userSetTimerPreset = true
+        _state.update { it.copy(turnTimerPreset = preset) }
+        broadcastLanLobbyIfHosting()
     }
 
     private fun ensureUniqueSeatColors(seats: List<SeatConfig>): List<SeatConfig> {
@@ -848,20 +1030,35 @@ class GameViewModel : ViewModel() {
     fun updateSeatName(seatIndex: Int, name: String) {
         val s = _state.value
         if (s.isInGame) return
-        val cleaned = LanProtocol.sanitizeName(name, "Player ${seatIndex + 1}")
+        val draft = LanProtocol.sanitizeNameDraft(name)
         if (s.playMode == PlayMode.LAN_CLIENT && s.lanState.status == LanStatus.CONNECTED) {
-            _state.update { it.copy(lanState = it.lanState.copy(localPlayerName = cleaned)) }
-            lanSessionManager.sendClientLobbyUpdate(name = cleaned)
+            _state.update { st ->
+                val updatedSeats = if (seatIndex in st.seatConfigs.indices) {
+                    st.seatConfigs.toMutableList().apply {
+                        set(seatIndex, get(seatIndex).copy(name = draft))
+                    }
+                } else {
+                    st.seatConfigs
+                }
+                st.copy(
+                    seatConfigs = updatedSeats,
+                    lanState = st.lanState.copy(localPlayerName = draft)
+                )
+            }
+            val trimmed = draft.trim()
+            if (trimmed.isNotEmpty()) {
+                lanSessionManager.sendClientLobbyUpdate(name = trimmed)
+            }
             return
         }
         _state.update { st ->
             if (seatIndex !in st.seatConfigs.indices) return@update st
             val updated = st.seatConfigs.toMutableList().apply {
-                set(seatIndex, get(seatIndex).copy(name = cleaned))
+                set(seatIndex, get(seatIndex).copy(name = draft))
             }
             st.copy(
                 seatConfigs = updated,
-                lanState = if (seatIndex == 0) st.lanState.copy(localPlayerName = cleaned) else st.lanState
+                lanState = if (seatIndex == 0) st.lanState.copy(localPlayerName = draft) else st.lanState
             )
         }
         broadcastLanLobbyIfHosting()
@@ -1136,6 +1333,7 @@ class GameViewModel : ViewModel() {
         val next = !_state.value.soundEnabled
         SoundSynthesizer.soundEnabled = next
         _state.update { it.copy(soundEnabled = next) }
+        persistSoundPreference(next)
         if (next) {
             SoundSynthesizer.sfxBronzeLatch()
         }
@@ -1210,8 +1408,9 @@ class GameViewModel : ViewModel() {
 
     fun returnToSetupScreen() {
         val currentMode = _state.value.playMode
+        val preserveClientReconnect = currentMode == PlayMode.LAN_CLIENT && _state.value.phase != GamePhase.GAMEOVER
         if (currentMode.isLan) {
-            leaveLanSessionInternal()
+            leaveLanSessionInternal(preserveSavedClientSession = preserveClientReconnect)
         } else {
             autoSaveNow()
         }
@@ -1236,6 +1435,7 @@ class GameViewModel : ViewModel() {
         multiHumanWaitDeferred = null
         earthquakeDeferred?.cancel()
         earthquakeDeferred = null
+        resetTurnTimerTracking()
         undoStack.clear()
         val s = _state.value
         val freshPreview = BoardGenerator.generateBoard(
@@ -1285,6 +1485,7 @@ class GameViewModel : ViewModel() {
                 pendingEarthquakePlayers = emptyList(),
                 epidemicActiveThisRoll = false,
                 freeShipsFishLeft = 0,
+                turnTimer = TurnTimerState(),
                 playMode = when (it.playMode) {
                     PlayMode.LAN_CLIENT -> PlayMode.LAN_HOST
                     else -> it.playMode
@@ -1319,6 +1520,7 @@ class GameViewModel : ViewModel() {
         multiHumanWaitDeferred?.cancel()
         earthquakeDeferred?.cancel()
         earthquakeDeferred = null
+        resetTurnTimerTracking()
         undoStack.clear()
         val s = _state.value
         if (s.playMode == PlayMode.LAN_HOST) {
@@ -1348,11 +1550,12 @@ class GameViewModel : ViewModel() {
                 PlayMode.LAN_HOST -> i == 0 || (seat.isHuman && seat.peerId != null)
                 PlayMode.LAN_CLIENT -> seat.isHuman
             }
+            val trimmedSeatName = seat.name.trim()
             val finalName = when {
                 s.playMode == PlayMode.SOLO && i == 0 -> "You"
-                !finalIsHuman && (seat.name in DEFAULT_AI_NAMES || seat.name.startsWith("Player ")) ->
-                    randomAiNames.getOrElse(aiNameIdx++) { seat.name }
-                else -> seat.name.ifBlank { if (finalIsHuman) "Player ${i + 1}" else "Rival ${i + 1}" }
+                !finalIsHuman && (trimmedSeatName.isEmpty() || trimmedSeatName in DEFAULT_AI_NAMES || trimmedSeatName.startsWith("Player ")) ->
+                    randomAiNames.getOrElse(aiNameIdx++) { trimmedSeatName.ifEmpty { "Rival ${i + 1}" } }
+                else -> trimmedSeatName.ifEmpty { if (finalIsHuman) "Player ${i + 1}" else "Rival ${i + 1}" }
             }
             PlayerState(
                 id = i,
@@ -3800,7 +4003,7 @@ class GameViewModel : ViewModel() {
             _state.update { it.copy(barbarianPosition = nextPos) }
             if (nextPos >= 7) {
                 resolveBarbarianRaid()
-                return "Barbarian Fleet struck Catan!"
+                return "Barbarian Fleet struck the realm!"
             } else {
                 SoundSynthesizer.sfxBarbarianAdvance()
                 addLog("Barbarian Fleet advances to step $nextPos / 7!", AncientGlyph.BARBARIAN)
@@ -3864,21 +4067,20 @@ class GameViewModel : ViewModel() {
                 }
             }
             decks[deckKey] = deck
-            val showRevealOverlay = localDrawnCard != null && !offTurnOverflows.containsKey(localSeat)
+            val revealCard = localDrawnCard?.takeIf { !offTurnOverflows.containsKey(localSeat) }
             st.copy(
                 players = updatedPlayers,
                 progressDecks = decks,
-                progressCardReveal = if (showRevealOverlay) {
-                    val drawnCard = localDrawnCard!!
+                progressCardReveal = if (revealCard != null) {
                     ProgressCardRevealState(
                         id = animIdCounter++,
-                        card = drawnCard,
+                        card = revealCard,
                         eventDie = eventDie,
                         redDie = redDie,
                         playerTrackLevel = localTrackLevel,
                         rollerName = rollerName,
                         rolledByLocal = rolledByLocal,
-                        holdsOverLimitAfterDraw = !drawnCard.isVictoryPoint &&
+                        holdsOverLimitAfterDraw = !revealCard.isVictoryPoint &&
                             localOrdinaryCountAfter > ExpansionRulesEngine.MAX_ORDINARY_PROGRESS_CARDS
                     )
                 } else {
@@ -3899,11 +4101,12 @@ class GameViewModel : ViewModel() {
             resolveOffTurnProgressCardOverflows(offTurnOverflows)
         }
         if (winners.isNotEmpty()) {
-            return if (localDrawnCard != null) {
-                if (localDrawnCard!!.isVictoryPoint) {
-                    "${eventDie.displayName} (Red $redDie): You revealed ${localDrawnCard!!.displayName} face up (+1 VP)!"
+            val drawnLocal = localDrawnCard
+            return if (drawnLocal != null) {
+                if (drawnLocal.isVictoryPoint) {
+                    "${eventDie.displayName} (Red $redDie): You revealed ${drawnLocal.displayName} face up (+1 VP)!"
                 } else {
-                    "${eventDie.displayName} (Red $redDie): You drew ${localDrawnCard!!.displayName} (${track.displayName} Lv $localTrackLevel)!"
+                    "${eventDie.displayName} (Red $redDie): You drew ${drawnLocal.displayName} (${track.displayName} Lv $localTrackLevel)!"
                 }
             } else {
                 "${eventDie.displayName} (Red $redDie): Drawn by ${winners.joinToString(", ")}"
@@ -4127,7 +4330,7 @@ class GameViewModel : ViewModel() {
                     previousOwnerId = null,
                     metricValue = topStr
                 )
-                "Knights ($knightStrength) repelled the Barbarians ($barbStrength)! $heroName earns +1 Defender of Catan VP."
+                "Knights ($knightStrength) repelled the Barbarians ($barbStrength)! $heroName earns +1 Defender of the Realm VP."
             } else if (topPlayers.size > 1) {
                 val names = topPlayers.map { s.players[it].name }.joinToString(" & ")
                 val rollerAtStart = _state.value.currentPlayer
@@ -4498,9 +4701,9 @@ class GameViewModel : ViewModel() {
                 SoundSynthesizer.sfxDevCard(hushed = !isLocalHudPlayer(actorPid, _state.value))
                 if (card.isVictoryPoint) {
                     spawnHudVpDelta(actorPid, +1, "+1 VP", card.glyph)
-                    addLog("${actorLabel(actorPid)} drew ${card.displayName} (+1 VP) for defending Catan!", card.glyph)
+                    addLog("${actorLabel(actorPid)} drew ${card.displayName} (+1 VP) for defending the realm!", card.glyph)
                 } else {
-                    addLog("${actorLabel(actorPid)} drew a ${card.deck.displayName} Progress Card for defending Catan.", card.glyph)
+                    addLog("${actorLabel(actorPid)} drew a ${card.deck.displayName} Progress Card for defending the realm.", card.glyph)
                 }
             }
             if (!s.playMode.isLan) autoSaveNow()
@@ -5103,7 +5306,7 @@ class GameViewModel : ViewModel() {
                 harbormasterOwner = sNow.harbormasterOwner
             )
             if (target == null) {
-                addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+                addLog("Friendly Robber: no valid hex available — Robber stays put and no one is robbed.", AncientGlyph.ROBBER)
             } else {
                 val (movePirate, targetHex) = target
                 if (movePirate) {
@@ -5153,7 +5356,7 @@ class GameViewModel : ViewModel() {
 
         if (validRobber.isEmpty() && validPirate.isEmpty()) {
             _state.update { it.copy(uiMode = UiMode.IDLE, bishopMoveActive = false) }
-            addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+            addLog("Friendly Robber: no valid hex available — Robber stays put and no one is robbed.", AncientGlyph.ROBBER)
             return false
         }
 
@@ -6478,6 +6681,7 @@ class GameViewModel : ViewModel() {
         }
         pulseHudPlayer(offer.proposerId)
         pulseHudPlayer(partnerId)
+        grantTurnTimerActionBonus()
         if (!s.playMode.isLan) autoSaveNow()
     }
 
@@ -8158,7 +8362,7 @@ class GameViewModel : ViewModel() {
                                     harbormasterOwner = sAfterKnight.harbormasterOwner
                                 )
                                 if (target == null) {
-                                    addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+                                    addLog("Friendly Robber: no valid hex available — Robber stays put and no one is robbed.", AncientGlyph.ROBBER)
                                 } else {
                                     val (movePirate, targetHex) = target
                                     movedPirate = movePirate
@@ -8182,7 +8386,7 @@ class GameViewModel : ViewModel() {
                                     harbormasterOwner = sAfterKnight.harbormasterOwner
                                 )
                                 if (targetHex == null) {
-                                    addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+                                    addLog("Friendly Robber: no valid hex available — Robber stays put and no one is robbed.", AncientGlyph.ROBBER)
                                 } else {
                                     chosenTargetHex = targetHex
                                     executeRobberArrival(pid, targetHex)
@@ -8814,7 +9018,7 @@ class GameViewModel : ViewModel() {
                                     harbormasterOwner = sChaseNow.harbormasterOwner
                                 )
                                 if (target == null) {
-                                    addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+                                    addLog("Friendly Robber: no valid hex available — Robber stays put and no one is robbed.", AncientGlyph.ROBBER)
                                 } else {
                                     val (movePirate, targetHex) = target
                                     if (movePirate) executePirateArrival(pid, targetHex)
@@ -8836,7 +9040,7 @@ class GameViewModel : ViewModel() {
                                     harbormasterOwner = sChaseNow.harbormasterOwner
                                 )
                                 if (targetHex == null) {
-                                    addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+                                    addLog("Friendly Robber: no valid hex available — Robber stays put and no one is robbed.", AncientGlyph.ROBBER)
                                 } else {
                                     executeRobberArrival(pid, targetHex)
                                 }
@@ -9163,7 +9367,7 @@ class GameViewModel : ViewModel() {
                         }
 
                         AiPlannedAction.KNIGHT_DEFENSE -> {
-                            if (canActivateKnight && inactiveOwnNow != null) {
+                            if (canActivateKnight) {
                                 _state.update { st ->
                                     val p = st.players[pid]
                                     val newPlayers = st.players.toMutableList().apply {
@@ -9206,7 +9410,7 @@ class GameViewModel : ViewModel() {
                                 SoundSynthesizer.sfxKnightAction(hushed = true)
                                 addLog("$aiName recruited a Basic Knight.", AncientGlyph.HELMET)
                                 acted = true
-                            } else if (canPromoteKnight && promotableOwnNow != null) {
+                            } else if (canPromoteKnight) {
                                 val promoted = promotableOwnNow.value.copy(
                                     strength = promotableOwnNow.value.strength + 1,
                                     promotedTurn = stLoop.turnNumber
@@ -9580,7 +9784,7 @@ class GameViewModel : ViewModel() {
                     harbormasterOwner = cur.harbormasterOwner
                 )
                 if (targetHex == null) {
-                    addLog("Friendly Robber: all opponents are protected — Robber stays put", AncientGlyph.ROBBER)
+                    addLog("Friendly Robber: no valid hex available — Robber stays put and no one is robbed.", AncientGlyph.ROBBER)
                     return
                 }
                 executeRobberArrival(pid, targetHex, stealFromAll = true)
@@ -10114,21 +10318,30 @@ class GameViewModel : ViewModel() {
     }
 
     fun updateLocalLanIdentity(name: String, preferredColor: TokenColor) {
-        val cleaned = LanProtocol.sanitizeName(name, "Player")
+        val draft = LanProtocol.sanitizeNameDraft(name)
         val s = _state.value
         _state.update { st ->
             st.copy(
                 lanState = st.lanState.copy(
-                    localPlayerName = cleaned,
+                    localPlayerName = draft,
                     localPreferredColor = preferredColor
                 )
             )
         }
         if (s.playMode == PlayMode.LAN_CLIENT && s.lanState.status == LanStatus.CONNECTED) {
-            lanSessionManager.sendClientLobbyUpdate(name = cleaned, color = preferredColor)
+            val trimmed = draft.trim()
+            val colorChanged = s.lanState.localPreferredColor != preferredColor
+            if (trimmed.isNotEmpty() || colorChanged) {
+                lanSessionManager.sendClientLobbyUpdate(
+                    name = trimmed.takeIf { it.isNotEmpty() },
+                    color = if (colorChanged) preferredColor else null
+                )
+            }
         } else if (s.playMode == PlayMode.LAN_HOST) {
-            updateSeatName(0, cleaned)
-            selectSeatColor(0, preferredColor)
+            updateSeatName(0, draft)
+            if (s.seatConfigs.firstOrNull()?.tokenColor != preferredColor) {
+                selectSeatColor(0, preferredColor)
+            }
         }
     }
 
@@ -10139,10 +10352,11 @@ class GameViewModel : ViewModel() {
         lanNsdDiscovery?.releaseAll()
         lanSeatTokensBySeat.clear()
         lanTokenToSeat.clear()
+        lanOriginalHumanNames.clear()
 
         val result = lanSessionManager.startHost(preferredPort)
         result.onSuccess { boundPort ->
-            val hostIp = LanNsdDiscovery.findLocalIpv4Address() ?: "127.0.0.1"
+            val hostIp = LanNsdDiscovery.findLocalIpv4Address()
             _state.update { s ->
                 val hostName = LanProtocol.sanitizeName(s.lanState.localPlayerName, "Host")
                 val seats = defaultSeatConfigs(s.playerCount, PlayMode.LAN_HOST).mapIndexed { idx, def ->
@@ -10229,6 +10443,15 @@ class GameViewModel : ViewModel() {
         val s = _state.value
         val playerName = LanProtocol.sanitizeName(s.lanState.localPlayerName, "Player")
         val prefColor = s.lanState.localPreferredColor
+        val matchingReconnectToken = if (
+            s.lanState.reconnectHostIp == cleanIp &&
+            s.lanState.reconnectHostPort == port &&
+            !s.lanState.reconnectToken.isNullOrBlank()
+        ) {
+            s.lanState.reconnectToken
+        } else {
+            null
+        }
         _state.update { st ->
             st.copy(
                 playMode = PlayMode.LAN_CLIENT,
@@ -10246,7 +10469,61 @@ class GameViewModel : ViewModel() {
             hostIp = cleanIp,
             port = port,
             playerName = playerName,
-            preferredColor = prefColor
+            preferredColor = prefColor,
+            reconnectToken = matchingReconnectToken
+        )
+    }
+
+    /**
+     * Immediately wakes a paused reconnect loop or re-connects using the saved session token
+     * so a player returning from background or app restart can reclaim their seat in one tap.
+     */
+    fun reconnectLanSeat() {
+        val s = _state.value
+        val lan = s.lanState
+        val targetIp = lan.hostIp.ifBlank { lan.reconnectHostIp }.trim()
+        val targetPort = lan.hostPort.takeIf { it in 1..65535 } ?: lan.reconnectHostPort
+        val token = lan.reconnectToken
+
+        if (s.playMode == PlayMode.LAN_CLIENT && lanSessionManager.triggerImmediateReconnectOrPing()) {
+            if (lan.status != LanStatus.CONNECTED) {
+                _state.update { st ->
+                    st.copy(
+                        lanState = st.lanState.copy(
+                            status = LanStatus.RECONNECTING,
+                            errorMessage = null,
+                            statusNote = "Reconnecting to host..."
+                        )
+                    )
+                }
+            }
+            return
+        }
+
+        if (targetIp.isBlank() || targetPort !in 1..65535) return
+        lanNsdDiscovery?.stopDiscovery()
+        val playerName = LanProtocol.sanitizeName(lan.localPlayerName, "Player")
+        val prefColor = lan.localPreferredColor
+        _state.update { st ->
+            st.copy(
+                playMode = PlayMode.LAN_CLIENT,
+                lanState = st.lanState.copy(
+                    status = LanStatus.RECONNECTING,
+                    hostIp = targetIp,
+                    hostPort = targetPort,
+                    manualIpInput = targetIp,
+                    manualPortInput = targetPort.toString(),
+                    errorMessage = null,
+                    statusNote = "Reconnecting to $targetIp:$targetPort..."
+                )
+            )
+        }
+        lanSessionManager.connectToHost(
+            hostIp = targetIp,
+            port = targetPort,
+            playerName = playerName,
+            preferredColor = prefColor,
+            reconnectToken = token
         )
     }
 
@@ -10262,14 +10539,33 @@ class GameViewModel : ViewModel() {
     fun leaveLanSession() {
         SoundSynthesizer.sfxModalClose()
         emitHaptic(TactilePulse.STONE_TAP)
-        leaveLanSessionInternal()
+        leaveLanSessionInternal(preserveSavedClientSession = false)
     }
 
-    private fun leaveLanSessionInternal() {
+    fun dismissSavedLanSession() {
+        SoundSynthesizer.sfxModalClose()
+        emitHaptic(TactilePulse.STONE_TAP)
+        clearPersistedLanClientSession()
+        _state.update { s ->
+            s.copy(
+                lanState = s.lanState.copy(
+                    reconnectHostIp = "",
+                    reconnectHostPort = 0,
+                    reconnectToken = null
+                )
+            )
+        }
+    }
+
+    private fun leaveLanSessionInternal(preserveSavedClientSession: Boolean = false) {
         lanNsdDiscovery?.releaseAll()
         lanSessionManager.stopAll()
         lanSeatTokensBySeat.clear()
         lanTokenToSeat.clear()
+        lanOriginalHumanNames.clear()
+        if (!preserveSavedClientSession) {
+            clearPersistedLanClientSession()
+        }
         _state.update { s ->
             s.copy(
                 lanState = s.lanState.copy(
@@ -10278,7 +10574,11 @@ class GameViewModel : ViewModel() {
                     hostPort = 0,
                     localSeatId = 0,
                     errorMessage = null,
-                    disconnectedSeatIds = emptySet()
+                    statusNote = "",
+                    disconnectedSeatIds = emptySet(),
+                    reconnectHostIp = if (preserveSavedClientSession) s.lanState.reconnectHostIp else "",
+                    reconnectHostPort = if (preserveSavedClientSession) s.lanState.reconnectHostPort else 0,
+                    reconnectToken = if (preserveSavedClientSession) s.lanState.reconnectToken else null
                 )
             )
         }
@@ -10297,8 +10597,9 @@ class GameViewModel : ViewModel() {
         val target = s.players[seatId]
         if (!target.isHuman) return
 
-        lanSessionManager.clearSeatToken(seatId)
-        lanSeatTokensBySeat.remove(seatId)?.let { lanTokenToSeat.remove(it) }
+        // Close stale socket only — preserve seat token & original name so the player can still reclaim their seat!
+        lanOriginalHumanNames.putIfAbsent(seatId, target.name.removeSuffix(" (AI)").trim())
+        lanSessionManager.disconnectSeatSocketOnly(seatId)
 
         val updatedName = if (target.name.endsWith("(AI)")) target.name else "${target.name} (AI)"
         _state.update { st ->
@@ -10527,8 +10828,12 @@ class GameViewModel : ViewModel() {
     }
 
     private fun buildHostLobbySnapshot(s: AppUiState = _state.value): LanLobbySnapshot {
+        val sanitizedSeats = s.seatConfigs.map { seat ->
+            val fallback = if (seat.isHuman) "Player ${seat.seatIndex + 1}" else "Rival ${seat.seatIndex + 1}"
+            seat.copy(name = LanProtocol.sanitizeName(seat.name, fallback))
+        }
         return LanLobbySnapshot(
-            hostName = s.seatConfigs.firstOrNull()?.name ?: "Host",
+            hostName = LanProtocol.sanitizeName(s.seatConfigs.firstOrNull()?.name, "Host"),
             expansionMode = s.expansionMode,
             seafarersScenario = s.seafarersScenario,
             playerCount = s.playerCount,
@@ -10537,8 +10842,9 @@ class GameViewModel : ViewModel() {
             aiSpeed = s.aiSpeed,
             randomizerConfig = s.randomizerConfig,
             tradersConfig = s.tradersConfig,
-            seats = s.seatConfigs,
-            previewBoard = s.previewBoard
+            seats = sanitizedSeats,
+            previewBoard = s.previewBoard,
+            turnTimerPreset = s.turnTimerPreset
         )
     }
 
@@ -10566,29 +10872,93 @@ class GameViewModel : ViewModel() {
         ): Pair<Int, String>? {
             synchronized(this@GameViewModel) {
                 val s = _state.value
-                // Check reconnect token first (works during lobby OR active match!)
+                // 1) Exact reconnect token match (works in lobby, active match, AND after temporary AI takeover!)
                 if (!reconnectToken.isNullOrBlank()) {
                     val existingSeat = lanTokenToSeat[reconnectToken]
                     if (existingSeat != null && existingSeat in 1 until s.playerCount) {
+                        val wasAiTakeover = s.isInGame && s.players.getOrNull(existingSeat)?.isHuman == false
+                        val restoredName = lanOriginalHumanNames.remove(existingSeat)
+                            ?: s.players.getOrNull(existingSeat)?.name?.removeSuffix(" (AI)")?.trim()
+                            ?: name
                         _state.update { st ->
                             val updatedSeats = st.seatConfigs.map { seat ->
-                                if (seat.seatIndex == existingSeat) seat.copy(peerId = peerId, isConnected = true) else seat
+                                if (seat.seatIndex == existingSeat) {
+                                    seat.copy(peerId = peerId, isConnected = true, isHuman = true, name = restoredName)
+                                } else seat
                             }
+                            val updatedPlayers = if (wasAiTakeover && existingSeat in st.players.indices) {
+                                st.players.toMutableList().apply {
+                                    set(existingSeat, get(existingSeat).copy(isHuman = true, name = restoredName))
+                                }
+                            } else st.players
                             st.copy(
                                 seatConfigs = updatedSeats,
+                                players = updatedPlayers,
                                 lanState = st.lanState.copy(
                                     disconnectedSeatIds = st.lanState.disconnectedSeatIds - existingSeat
                                 )
                             )
                         }
                         if (s.isInGame) {
-                            addLog("${s.players.getOrNull(existingSeat)?.name ?: "Player"} reconnected!", AncientGlyph.TEMPLE)
+                            val msg = if (wasAiTakeover) {
+                                "$restoredName reclaimed their seat from AI!"
+                            } else {
+                                "${_state.value.players.getOrNull(existingSeat)?.name ?: restoredName} reconnected!"
+                            }
+                            addLog(msg, AncientGlyph.TEMPLE)
                         }
                         return existingSeat to reconnectToken
                     }
                 }
-                // New joins are only accepted in lobby
-                if (s.isInGame) return null
+
+                // 2) Active match fallback reclaim (e.g., after OS process kill or manual IP reconnect without token):
+                // Match a currently disconnected human seat by name (or sole disconnected human seat), or AI-taken-over seat by original name.
+                if (s.isInGame) {
+                    val disconnectedHumanSeats = s.lanState.disconnectedSeatIds
+                        .filter { idx -> idx in 1 until s.playerCount && s.players.getOrNull(idx)?.isHuman == true }
+                    val matchedSeat = disconnectedHumanSeats.firstOrNull { idx ->
+                        s.players.getOrNull(idx)?.name.equals(name, ignoreCase = true)
+                    } ?: disconnectedHumanSeats.singleOrNull()
+                        ?: lanOriginalHumanNames.entries.firstOrNull { (idx, origName) ->
+                            idx in 1 until s.playerCount && origName.equals(name, ignoreCase = true)
+                        }?.key
+
+                    if (matchedSeat != null) {
+                        val token = lanSeatTokensBySeat[matchedSeat] ?: UUID.randomUUID().toString()
+                        lanSeatTokensBySeat[matchedSeat] = token
+                        lanTokenToSeat[token] = matchedSeat
+                        val wasAiTakeover = s.players.getOrNull(matchedSeat)?.isHuman == false
+                        val restoredName = lanOriginalHumanNames.remove(matchedSeat)
+                            ?: s.players.getOrNull(matchedSeat)?.name?.removeSuffix(" (AI)")?.trim()
+                            ?: name
+                        _state.update { st ->
+                            val updatedSeats = st.seatConfigs.map { seat ->
+                                if (seat.seatIndex == matchedSeat) {
+                                    seat.copy(peerId = peerId, isConnected = true, isHuman = true, name = restoredName)
+                                } else seat
+                            }
+                            val updatedPlayers = if (wasAiTakeover && matchedSeat in st.players.indices) {
+                                st.players.toMutableList().apply {
+                                    set(matchedSeat, get(matchedSeat).copy(isHuman = true, name = restoredName))
+                                }
+                            } else st.players
+                            st.copy(
+                                seatConfigs = updatedSeats,
+                                players = updatedPlayers,
+                                lanState = st.lanState.copy(
+                                    disconnectedSeatIds = st.lanState.disconnectedSeatIds - matchedSeat
+                                )
+                            )
+                        }
+                        addLog(
+                            if (wasAiTakeover) "$restoredName reclaimed their seat from AI!"
+                            else "$restoredName reclaimed their seat!",
+                            AncientGlyph.TEMPLE
+                        )
+                        return matchedSeat to token
+                    }
+                    return null
+                }
                 val openIdx = s.seatConfigs.indexOfFirst { it.seatIndex > 0 && it.peerId == null }
                 if (openIdx < 0) return null
 
@@ -10746,11 +11116,20 @@ class GameViewModel : ViewModel() {
 
         override fun onClientConnectionLost(reconnecting: Boolean, reason: String) {
             runOnMainOrDirect {
+                val hostClosed = !reconnecting && reason.contains("Host", ignoreCase = true) &&
+                    (reason.contains("closed", ignoreCase = true) || reason.contains("left", ignoreCase = true))
+                if (hostClosed) {
+                    clearPersistedLanClientSession()
+                }
                 _state.update { st ->
                     st.copy(
                         lanState = st.lanState.copy(
                             status = if (reconnecting) LanStatus.RECONNECTING else LanStatus.ERROR,
-                            errorMessage = reason
+                            errorMessage = reason,
+                            statusNote = if (reconnecting) reason else "",
+                            reconnectToken = if (hostClosed) null else st.lanState.reconnectToken,
+                            reconnectHostIp = if (hostClosed) "" else st.lanState.reconnectHostIp,
+                            reconnectHostPort = if (hostClosed) 0 else st.lanState.reconnectHostPort
                         )
                     )
                 }
@@ -10763,9 +11142,27 @@ class GameViewModel : ViewModel() {
         seatId: Int? = null,
         token: String? = null
     ) {
+        var persistTarget: Triple<String, Int, String>? = null
+        var persistIdentity: Pair<String, TokenColor>? = null
         _state.update { st ->
             val mySeatId = seatId ?: st.lanState.localSeatId
             val mySeat = lobby.seats.getOrNull(mySeatId)
+            val resolvedToken = token ?: st.lanState.reconnectToken
+            val resolvedHostIp = st.lanState.hostIp.ifBlank { st.lanState.reconnectHostIp }
+            val resolvedHostPort = st.lanState.hostPort.takeIf { it in 1..65535 } ?: st.lanState.reconnectHostPort
+            // On initial WELCOME (seatId != null) adopt the host-confirmed seat name; on subsequent
+            // LOBBY_STATE echoes keep the user's in-progress local draft so clearing/typing never bounces.
+            val resolvedName = if (seatId != null) {
+                mySeat?.name ?: st.lanState.localPlayerName
+            } else {
+                st.lanState.localPlayerName
+            }
+            val persistedName = LanProtocol.sanitizeName(resolvedName, mySeat?.name ?: "Player")
+            val resolvedColor = mySeat?.tokenColor ?: st.lanState.localPreferredColor
+            if (!resolvedToken.isNullOrBlank() && resolvedHostIp.isNotBlank() && resolvedHostPort in 1..65535) {
+                persistTarget = Triple(resolvedHostIp, resolvedHostPort, resolvedToken)
+                persistIdentity = persistedName to resolvedColor
+            }
             st.copy(
                 playMode = PlayMode.LAN_CLIENT,
                 playerCount = lobby.playerCount,
@@ -10776,16 +11173,25 @@ class GameViewModel : ViewModel() {
                 aiSpeed = lobby.aiSpeed,
                 randomizerConfig = lobby.randomizerConfig,
                 tradersConfig = lobby.tradersConfig,
+                turnTimerPreset = lobby.turnTimerPreset,
                 previewBoard = lobby.previewBoard,
                 seatConfigs = lobby.seats,
                 lanState = st.lanState.copy(
                     status = LanStatus.CONNECTED,
                     localSeatId = mySeatId,
-                    localPlayerName = mySeat?.name ?: st.lanState.localPlayerName,
-                    localPreferredColor = mySeat?.tokenColor ?: st.lanState.localPreferredColor,
-                    errorMessage = null
+                    localPlayerName = resolvedName,
+                    localPreferredColor = resolvedColor,
+                    errorMessage = null,
+                    statusNote = "",
+                    reconnectHostIp = resolvedHostIp,
+                    reconnectHostPort = resolvedHostPort,
+                    reconnectToken = resolvedToken
                 )
             )
+        }
+        persistTarget?.let { (ip, port, tok) ->
+            val (name, color) = persistIdentity ?: return@let
+            persistLanClientSession(ip, port, tok, name, color)
         }
     }
 
@@ -10881,6 +11287,8 @@ class GameViewModel : ViewModel() {
                 fishPool = payload.fishPool,
                 oldBootHolderId = payload.oldBootHolderId,
                 freeShipsFishLeft = payload.freeShipsFishLeft,
+                turnTimerPreset = payload.turnTimerPreset,
+                turnTimer = payload.turnTimer,
                 activeModal = syncedModal,
                 handoffCurtain = null,
                 lanState = st.lanState.copy(
@@ -10890,6 +11298,7 @@ class GameViewModel : ViewModel() {
                 )
             )
         }
+        startLanClientDisplayTimerLoopIfNeeded()
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -11053,6 +11462,684 @@ class GameViewModel : ViewModel() {
         val s = _state.value
         if (s.playMode == PlayMode.LAN_CLIENT) {
             lanSessionManager.sendClientAction(action, payload)
+        }
+    }
+
+    // =========================================================================
+    // DYNAMIC MULTIPLAYER TURN / TRADE / DECISION TIMER ENGINE
+    // =========================================================================
+
+    private fun resetTurnTimerTracking() {
+        turnTimerJob?.cancel()
+        turnTimerJob = null
+        lanClientTimerJob?.cancel()
+        lanClientTimerJob = null
+        activeTimerKey = null
+        activeTimerWasResumable = false
+        lastActionProgressScore = -1
+        pausedTurnRemainingSec.clear()
+        timedOutAutoEndTurn = null
+    }
+
+    internal fun syncTurnTimerNow() {
+        syncTurnTimerWithState(_state.value)
+    }
+
+    private fun syncTurnTimerWithState(s: AppUiState) {
+        if (s.playMode == PlayMode.LAN_CLIENT) {
+            turnTimerJob?.cancel()
+            turnTimerJob = null
+            if (!s.isInGame || !s.turnTimer.active || s.turnTimer.paused) {
+                lanClientTimerJob?.cancel()
+                lanClientTimerJob = null
+            } else {
+                startLanClientDisplayTimerLoopIfNeeded()
+            }
+            return
+        }
+
+        // If a player timed out before rolling and the auto-roll finished with no prompts left, finish their turn automatically.
+        val pendingAutoEnd = timedOutAutoEndTurn
+        if (pendingAutoEnd != null) {
+            if (s.phase != GamePhase.PLAY || s.turnNumber != pendingAutoEnd.first || s.currentPlayer != pendingAutoEnd.second) {
+                timedOutAutoEndTurn = null
+            } else if (
+                s.hasRolled &&
+                !s.busy &&
+                s.activeModal == null &&
+                s.uiMode == UiMode.IDLE &&
+                s.pendingHumanDiscards.isEmpty() &&
+                s.pendingHumanGoldPicks.isEmpty() &&
+                s.pendingHumanPillage.isEmpty() &&
+                s.pendingBarbarianDeckPicks.isEmpty() &&
+                s.pendingProgressCardDiscards.isEmpty() &&
+                s.pendingEarthquakePlayers.isEmpty() &&
+                s.activeHumanTradeOffer == null
+            ) {
+                timedOutAutoEndTurn = null
+                runAsSeat(pendingAutoEnd.second) { endTurnAction() }
+                return
+            }
+        }
+
+        val desc = TurnTimerRules.resolveDescriptor(s)
+        if (desc == null) {
+            if (activeTimerKey != null || s.turnTimer.active) {
+                activeTimerKey = null
+                activeTimerWasResumable = false
+                lastActionProgressScore = -1
+                turnTimerJob?.cancel()
+                turnTimerJob = null
+                if (s.turnTimer.active) {
+                    _state.update { it.copy(turnTimer = TurnTimerState()) }
+                }
+            }
+            return
+        }
+
+        val currentScore = if (desc.isResumableTurnKey) computeActionProgressScore(s, s.currentPlayer) else -1
+
+        if (desc.key != activeTimerKey) {
+            val prevKey = activeTimerKey
+            if (prevKey != null && activeTimerWasResumable && s.turnTimer.active && s.turnTimer.remainingSec > 0) {
+                pausedTurnRemainingSec[prevKey] = s.turnTimer.remainingSec
+            }
+            val initialRemaining = if (desc.isResumableTurnKey) {
+                pausedTurnRemainingSec.remove(desc.key)
+                    ?.coerceAtLeast(TurnTimerRules.MIN_RESUME_FLOOR_SEC)
+                    ?.coerceAtMost(desc.totalSec)
+                    ?: desc.totalSec
+            } else {
+                desc.totalSec
+            }
+            activeTimerKey = desc.key
+            activeTimerWasResumable = desc.isResumableTurnKey
+            lastActionProgressScore = currentScore
+            _state.update { st ->
+                st.copy(
+                    turnTimer = TurnTimerState(
+                        active = true,
+                        kind = desc.kind,
+                        targetPlayerIds = desc.targetPlayerIds,
+                        remainingSec = initialRemaining,
+                        totalSec = desc.totalSec,
+                        paused = desc.paused,
+                        contextLabel = desc.contextLabel
+                    )
+                )
+            }
+            if (desc.paused) {
+                turnTimerJob?.cancel()
+                turnTimerJob = null
+            } else {
+                startAuthoritativeTurnTimerLoop()
+            }
+            return
+        }
+
+        // Same active timer key — check for activity progress bonus (+actionBonusSec)
+        if (desc.isResumableTurnKey && lastActionProgressScore >= 0 && currentScore > lastActionProgressScore) {
+            lastActionProgressScore = currentScore
+            grantTurnTimerActionBonus()
+        } else if (desc.isResumableTurnKey && currentScore >= 0) {
+            lastActionProgressScore = currentScore
+        }
+
+        val latestTimer = _state.value.turnTimer
+        if (
+            !latestTimer.active ||
+            latestTimer.paused != desc.paused ||
+            latestTimer.targetPlayerIds != desc.targetPlayerIds ||
+            latestTimer.contextLabel != desc.contextLabel ||
+            latestTimer.totalSec != desc.totalSec
+        ) {
+            _state.update { st ->
+                st.copy(
+                    turnTimer = st.turnTimer.copy(
+                        active = true,
+                        kind = desc.kind,
+                        targetPlayerIds = desc.targetPlayerIds,
+                        totalSec = desc.totalSec,
+                        remainingSec = st.turnTimer.remainingSec.coerceAtMost(desc.totalSec),
+                        paused = desc.paused,
+                        contextLabel = desc.contextLabel
+                    )
+                )
+            }
+        }
+
+        if (desc.paused) {
+            turnTimerJob?.cancel()
+            turnTimerJob = null
+        } else if (turnTimerJob?.isActive != true) {
+            startAuthoritativeTurnTimerLoop()
+        }
+    }
+
+    internal fun grantTurnTimerActionBonus() {
+        val s = _state.value
+        if (s.playMode == PlayMode.LAN_CLIENT || !s.turnTimerPreset.isEnabled) return
+        val timer = s.turnTimer
+        if (!timer.active || (timer.kind != TimerKind.TURN && timer.kind != TimerKind.SETUP)) return
+        val boosted = TurnTimerRules.applyActionBonus(timer.remainingSec, timer.totalSec, s.turnTimerPreset)
+        val delta = boosted - timer.remainingSec
+        if (delta <= 0) return
+        _state.update { st ->
+            st.copy(
+                turnTimer = st.turnTimer.copy(
+                    remainingSec = boosted,
+                    lastBonusEventId = ++animIdCounter,
+                    lastBonusSec = delta
+                )
+            )
+        }
+    }
+
+    private fun startAuthoritativeTurnTimerLoop() {
+        turnTimerJob?.cancel()
+        try {
+            turnTimerJob = viewModelScope.launch {
+                while (true) {
+                    delay(1000L)
+                    val s = _state.value
+                    val timer = s.turnTimer
+                    if (!s.isInGame || !timer.active || timer.paused || s.playMode == PlayMode.LAN_CLIENT) {
+                        break
+                    }
+                    val nextSec = (timer.remainingSec - 1).coerceAtLeast(0)
+                    _state.update { st ->
+                        if (!st.turnTimer.active) st
+                        else st.copy(turnTimer = st.turnTimer.copy(remainingSec = nextSec))
+                    }
+                    if (nextSec <= 0) {
+                        handleTurnTimerExpired()
+                        break
+                    }
+                }
+            }
+        } catch (_: IllegalStateException) {
+            // Unit test environment without Main dispatcher
+        }
+    }
+
+    private fun startLanClientDisplayTimerLoopIfNeeded() {
+        val s = _state.value
+        if (s.playMode != PlayMode.LAN_CLIENT || !s.isInGame || !s.turnTimer.active || s.turnTimer.paused) {
+            lanClientTimerJob?.cancel()
+            lanClientTimerJob = null
+            return
+        }
+        if (lanClientTimerJob?.isActive == true) return
+        try {
+            lanClientTimerJob = viewModelScope.launch {
+                while (true) {
+                    delay(1000L)
+                    val st = _state.value
+                    val timer = st.turnTimer
+                    if (st.playMode != PlayMode.LAN_CLIENT || !st.isInGame || !timer.active || timer.paused) {
+                        break
+                    }
+                    if (timer.remainingSec > 0) {
+                        _state.update { cur ->
+                            if (!cur.turnTimer.active || cur.turnTimer.paused) cur
+                            else cur.copy(
+                                turnTimer = cur.turnTimer.copy(
+                                    remainingSec = (cur.turnTimer.remainingSec - 1).coerceAtLeast(0)
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        } catch (_: IllegalStateException) {
+            // Unit test environment without Main dispatcher
+        }
+    }
+
+    private inline fun runAsSeat(seatId: Int, block: () -> Unit) {
+        val prev = remoteActingSeatId
+        remoteActingSeatId = seatId
+        try {
+            block()
+        } finally {
+            remoteActingSeatId = prev
+        }
+    }
+
+    private fun computeActionProgressScore(s: AppUiState, pid: Int): Int {
+        val p = s.players.getOrNull(pid) ?: return 0
+        val buildingScore = s.buildings.values.count { it.owner == pid && it.type == BuildingType.SETTLEMENT } +
+            s.buildings.values.count { it.owner == pid && it.type == BuildingType.CITY } * 2
+        val routeScore = s.roads.values.count { it == pid } + s.ships.values.count { it.owner == pid }
+        val knightScore = s.knights.values.filter { it.owner == pid }.sumOf { it.strength + if (it.isActive) 1 else 0 }
+        val wallScore = s.cityWalls.count { s.buildings[it]?.owner == pid }
+        val devScore = p.dev.size + p.newDev.size + p.knights + if (s.devPlayedThisTurn) 1 else 0
+        val improvementScore = p.cityImprovements.values.sum()
+        return buildingScore + routeScore + knightScore + wallScore + devScore + improvementScore
+    }
+
+    private fun chooseAutoDiscard(
+        player: PlayerState,
+        mustDiscard: Int
+    ): Pair<Map<ResourceType, Int>, Map<CommodityType, Int>> {
+        val resPick = mutableMapOf<ResourceType, Int>()
+        val commPick = mutableMapOf<CommodityType, Int>()
+        var remaining = mustDiscard
+
+        val resCounts = player.res.toMutableMap()
+        val commCounts = player.commodities.toMutableMap()
+        while (remaining > 0) {
+            val topRes = resCounts.entries.filter { it.value > 0 }.maxByOrNull { it.value }
+            val topComm = commCounts.entries.filter { it.value > 0 }.maxByOrNull { it.value }
+            if (topRes != null && (topComm == null || topRes.value >= topComm.value)) {
+                resPick[topRes.key] = (resPick[topRes.key] ?: 0) + 1
+                resCounts[topRes.key] = topRes.value - 1
+                remaining--
+            } else if (topComm != null) {
+                commPick[topComm.key] = (commPick[topComm.key] ?: 0) + 1
+                commCounts[topComm.key] = topComm.value - 1
+                remaining--
+            } else {
+                break
+            }
+        }
+        return resPick to commPick
+    }
+
+    private fun pickRarestResource(player: PlayerState): ResourceType =
+        ResourceType.entries.minByOrNull { player.res[it] ?: 0 } ?: ResourceType.GRAIN
+
+    /**
+     * Authoritative timeout auto-resolver (Host in LAN, local device in Pass & Play).
+     * Safely resolves any pending human trade, interrupt prompt, setup placement, or idle turn
+     * so a match can never soft-lock when a player runs out of time.
+     */
+    internal fun handleTurnTimerExpired() {
+        val s = _state.value
+        if (!s.isInGame || s.phase == GamePhase.GAMEOVER || s.playMode == PlayMode.LAN_CLIENT) return
+
+        // 1. Multi-human interrupt prompts
+        if (s.pendingHumanDiscards.isNotEmpty()) {
+            val entries = s.pendingHumanDiscards.entries.toList()
+            for ((pid, mustDiscard) in entries) {
+                val p = _state.value.players.getOrNull(pid) ?: continue
+                val (resPick, commPick) = chooseAutoDiscard(p, mustDiscard)
+                addLog("${actorLabel(pid)} timed out — auto-discarded $mustDiscard cards.", AncientGlyph.ROBBER)
+                runAsSeat(pid) { confirmHumanDiscard(resPick, commPick) }
+            }
+            broadcastLanMatchStateNow()
+            return
+        }
+
+        if (s.pendingHumanGoldPicks.isNotEmpty()) {
+            val entries = s.pendingHumanGoldPicks.entries.toList()
+            for ((pid, count) in entries) {
+                addLog("${actorLabel(pid)} timed out — auto-picked Gold harvest.", AncientGlyph.CROWN)
+                repeat(count) {
+                    val p = _state.value.players.getOrNull(pid) ?: return@repeat
+                    runAsSeat(pid) { pickGoldResource(pickRarestResource(p)) }
+                }
+            }
+            broadcastLanMatchStateNow()
+            return
+        }
+
+        if (s.pendingHumanPillage.isNotEmpty()) {
+            val entries = s.pendingHumanPillage.entries.toList()
+            for ((pid, cityVerts) in entries) {
+                val targetV = cityVerts.firstOrNull() ?: continue
+                addLog("${actorLabel(pid)} timed out — Barbarians pillaged a city.", AncientGlyph.BARBARIAN)
+                runAsSeat(pid) { confirmBarbarianPillage(targetV) }
+            }
+            broadcastLanMatchStateNow()
+            return
+        }
+
+        if (s.pendingBarbarianDeckPicks.isNotEmpty()) {
+            val pids = s.pendingBarbarianDeckPicks.keys.toList()
+            for (pid in pids) {
+                val deck = ProgressCardDeck.entries.firstOrNull { (_state.value.progressDecks[it]?.size ?: 0) > 0 }
+                    ?: ProgressCardDeck.TRADE
+                addLog("${actorLabel(pid)} timed out — auto-picked ${deck.displayName} reward deck.", AncientGlyph.SHIELD)
+                runAsSeat(pid) { confirmBarbarianRewardDeck(deck) }
+            }
+            broadcastLanMatchStateNow()
+            return
+        }
+
+        if (s.pendingProgressCardDiscards.isNotEmpty()) {
+            val pids = s.pendingProgressCardDiscards.keys.toList()
+            for (pid in pids) {
+                val p = _state.value.players.getOrNull(pid) ?: continue
+                val dropIdx = p.progressCards.indexOfFirst { !it.isVictoryPoint }
+                if (dropIdx >= 0) {
+                    addLog("${actorLabel(pid)} timed out — returned 1 Progress Card.", AncientGlyph.SCROLL)
+                    runAsSeat(pid) { returnOverflowProgressCard(dropIdx) }
+                }
+            }
+            broadcastLanMatchStateNow()
+            return
+        }
+
+        if (s.pendingEarthquakePlayers.isNotEmpty()) {
+            val pid = s.pendingEarthquakePlayers.first()
+            val edgeId = s.roads.entries.firstOrNull { (eid, owner) ->
+                owner == pid && eid !in s.damagedRoads
+            }?.key
+            if (edgeId != null) {
+                addLog("${actorLabel(pid)} timed out — Earthquake damaged a road.", AncientGlyph.ROAD)
+                runAsSeat(pid) { onEdgeTapped(edgeId) }
+            } else {
+                _state.update { st ->
+                    st.copy(
+                        pendingEarthquakePlayers = st.pendingEarthquakePlayers.drop(1),
+                        uiMode = if (st.pendingEarthquakePlayers.size <= 1) UiMode.IDLE else st.uiMode
+                    )
+                }
+            }
+            broadcastLanMatchStateNow()
+            return
+        }
+
+        // 2. Active human trade offer waiting on responders
+        val offer = s.activeHumanTradeOffer
+        if (offer != null) {
+            val pendingResponders = offer.responses
+                .filter { (pid, dec) -> dec == HumanTradeDecision.PENDING && s.players.getOrNull(pid)?.isHuman == true }
+                .keys
+                .toList()
+            if (pendingResponders.isNotEmpty()) {
+                addLog("Trade offer timed out — unanswered invites declined.", AncientGlyph.PLAYER_TRADE)
+                pendingResponders.forEach { pid ->
+                    respondToHumanTrade(accept = false, explicitResponderId = pid)
+                }
+                broadcastLanMatchStateNow()
+                return
+            }
+        }
+
+        // 3. Active player single-player mandatory modals
+        val pid = s.currentPlayer
+        val activePlayer = s.players.getOrNull(pid) ?: return
+        if (!activePlayer.isHuman) return
+
+        when (val modal = s.activeModal) {
+            is ActiveModal.DiscardSeven -> {
+                val (resPick, commPick) = chooseAutoDiscard(activePlayer, modal.mustDiscard)
+                addLog("${actorLabel(pid)} timed out — auto-discarded ${modal.mustDiscard} cards.", AncientGlyph.ROBBER)
+                runAsSeat(pid) { confirmHumanDiscard(resPick, commPick) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.StealPicker -> {
+                val target = modal.targets.firstOrNull()
+                if (target != null) {
+                    addLog("${actorLabel(pid)} timed out — auto-stole from ${actorLabel(target)}.", AncientGlyph.ROBBER)
+                    runAsSeat(pid) { selectStealTarget(target) }
+                } else {
+                    runAsSeat(pid) { closeModal() }
+                }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.GoldPicker -> {
+                addLog("${actorLabel(pid)} timed out — auto-picked Gold harvest.", AncientGlyph.CROWN)
+                repeat(modal.remainingPicks) {
+                    val curP = _state.value.players.getOrNull(pid) ?: return@repeat
+                    runAsSeat(pid) { pickGoldResource(pickRarestResource(curP)) }
+                }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.BarbarianPillage -> {
+                val v = modal.cityVertices.firstOrNull()
+                if (v != null) {
+                    runAsSeat(pid) { confirmBarbarianPillage(v) }
+                } else {
+                    runAsSeat(pid) { closeModal() }
+                }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.BarbarianRewardDeckPicker -> {
+                val deck = ProgressCardDeck.entries.firstOrNull { (s.progressDecks[it]?.size ?: 0) > 0 }
+                    ?: ProgressCardDeck.TRADE
+                runAsSeat(pid) { confirmBarbarianRewardDeck(deck) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.ProgressCardOverflow -> {
+                val dropIdx = activePlayer.progressCards.indexOfFirst { !it.isVictoryPoint }
+                if (dropIdx >= 0) {
+                    runAsSeat(pid) { returnOverflowProgressCard(dropIdx) }
+                } else {
+                    _state.update { it.copy(activeModal = null) }
+                }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.FishStealPicker -> {
+                val target = modal.targets.firstOrNull()
+                if (target != null) runAsSeat(pid) { confirmFishStealTarget(target) }
+                else _state.update { it.copy(activeModal = null) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.FishFreeRoadOrShipPicker -> {
+                runAsSeat(pid) { chooseFishFreeRoadOrShip(asShip = false) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.FishProgressDeckPicker -> {
+                val deck = ProgressCardDeck.entries.firstOrNull { (s.progressDecks[it]?.size ?: 0) > 0 }
+                    ?: ProgressCardDeck.TRADE
+                runAsSeat(pid) { chooseFishProgressDeck(deck) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.YearOfPlenty -> {
+                val needed = (2 - modal.picks.size).coerceAtLeast(1)
+                repeat(needed) {
+                    val curP = _state.value.players.getOrNull(pid) ?: return@repeat
+                    runAsSeat(pid) { pickYearOfPlentyResource(pickRarestResource(curP)) }
+                }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.Monopoly -> {
+                runAsSeat(pid) { pickMonopolyResource(pickRarestResource(activePlayer)) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.ResourceMonopoly -> {
+                runAsSeat(pid) { pickResourceMonopolyResource(pickRarestResource(activePlayer)) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.TradeMonopoly -> {
+                runAsSeat(pid) { pickTradeMonopolyCommodity(CommodityType.PAPER) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.SpyPicker -> {
+                val target = modal.targetPlayerIds.firstOrNull()
+                if (target != null) runAsSeat(pid) { pickSpyTarget(target) } else _state.update { it.copy(activeModal = null) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.MasterMerchantPicker -> {
+                val target = modal.targetPlayerIds.firstOrNull()
+                if (target != null) runAsSeat(pid) { pickMasterMerchantTarget(target) } else _state.update { it.copy(activeModal = null) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.AlchemistDice -> {
+                runAsSeat(pid) { confirmAlchemistDice(3, 4) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            is ActiveModal.CommercialHarborPicker -> {
+                _state.update { it.copy(activeModal = null) }
+                broadcastLanMatchStateNow()
+                return
+            }
+            else -> Unit
+        }
+
+        // 4. Mandatory board placement / selection UiModes
+        when (s.uiMode) {
+            UiMode.SETUP_SETTLEMENT -> {
+                val validVerts = CatanRulesEngine.getValidSettlementVertices(
+                    pid = pid,
+                    isSetup = true,
+                    board = s.board,
+                    buildings = s.buildings,
+                    roads = s.roads,
+                    ships = s.ships,
+                    knights = s.knights
+                )
+                val bestV = validVerts.maxByOrNull { v ->
+                    CatanRulesEngine.scoreVertex(v, s.board)
+                }
+                if (bestV != null) {
+                    addLog("${actorLabel(pid)} timed out — auto-placed Setup Settlement.", AncientGlyph.SETTLEMENT)
+                    runAsSeat(pid) { onVertexTapped(bestV) }
+                }
+                broadcastLanMatchStateNow()
+                return
+            }
+            UiMode.SETUP_ROAD -> {
+                val anchorV = s.setupLastSettlement
+                val validRoad = CatanRulesEngine.getValidRoadEdges(
+                    pid = pid,
+                    anchorVertex = anchorV,
+                    board = s.board,
+                    buildings = s.buildings,
+                    roads = s.roads,
+                    ships = s.ships,
+                    knights = s.knights,
+                    damagedRoads = s.damagedRoads
+                ).firstOrNull()
+                if (validRoad != null) {
+                    addLog("${actorLabel(pid)} timed out — auto-placed Setup Road.", AncientGlyph.ROAD)
+                    runAsSeat(pid) { onEdgeTapped(validRoad, preferShip = false) }
+                } else {
+                    val validShip = ExpansionRulesEngine.getValidShipEdges(
+                        pid = pid,
+                        anchorVertex = anchorV,
+                        board = s.board,
+                        buildings = s.buildings,
+                        roads = s.roads,
+                        ships = s.ships,
+                        knights = s.knights,
+                        pirateHex = s.pirateHex
+                    ).firstOrNull()
+                    if (validShip != null) {
+                        addLog("${actorLabel(pid)} timed out — auto-placed Setup Ship.", AncientGlyph.SHIP)
+                        runAsSeat(pid) { onEdgeTapped(validShip, preferShip = true) }
+                    }
+                }
+                broadcastLanMatchStateNow()
+                return
+            }
+            UiMode.MOVE_ROBBER, UiMode.MOVE_ROBBER_OR_PIRATE -> {
+                val validRobber = TradersRulesEngine.getValidRobberHexes(
+                    moverId = pid,
+                    currentRobberHex = s.robberHex,
+                    board = s.board,
+                    players = s.players,
+                    buildings = s.buildings,
+                    longestRoadOwner = s.longestRoadOwner,
+                    largestArmyOwner = s.largestArmyOwner,
+                    harbormasterOwner = s.harbormasterOwner,
+                    metropolises = s.metropolises,
+                    merchant = s.merchant
+                )
+                val chosenHex = validRobber.firstOrNull() ?: if (s.uiMode == UiMode.MOVE_ROBBER_OR_PIRATE) {
+                    TradersRulesEngine.getValidPirateHexes(
+                        moverId = pid,
+                        currentPirateHex = s.pirateHex,
+                        board = s.board,
+                        players = s.players,
+                        buildings = s.buildings,
+                        ships = s.ships,
+                        longestRoadOwner = s.longestRoadOwner,
+                        largestArmyOwner = s.largestArmyOwner,
+                        harbormasterOwner = s.harbormasterOwner,
+                        metropolises = s.metropolises,
+                        merchant = s.merchant
+                    ).firstOrNull()
+                } else {
+                    null
+                }
+                if (chosenHex != null) {
+                    addLog("${actorLabel(pid)} timed out — auto-moved Robber.", AncientGlyph.ROBBER)
+                    runAsSeat(pid) { onHexTapped(chosenHex) }
+                } else {
+                    _state.update { it.copy(uiMode = UiMode.IDLE, bishopMoveActive = false) }
+                }
+                broadcastLanMatchStateNow()
+                return
+            }
+            UiMode.EARTHQUAKE_DAMAGE_ROAD -> {
+                val edgeId = s.roads.entries.firstOrNull { (eid, owner) ->
+                    owner == pid && eid !in s.damagedRoads
+                }?.key
+                if (edgeId != null) {
+                    runAsSeat(pid) { onEdgeTapped(edgeId) }
+                } else {
+                    _state.update { it.copy(uiMode = UiMode.IDLE) }
+                }
+                broadcastLanMatchStateNow()
+                return
+            }
+            UiMode.FREE_ROAD, UiMode.FREE_SHIP_FISH -> {
+                _state.update { it.copy(uiMode = UiMode.IDLE, freeRoadsLeft = 0, freeShipsFishLeft = 0) }
+                addLog("${actorLabel(pid)} timed out — skipped remaining free route placement.", AncientGlyph.ROAD)
+                broadcastLanMatchStateNow()
+                return
+            }
+            UiMode.PLACE_MERCHANT,
+            UiMode.INVENTOR_PICK_HEX_1,
+            UiMode.INVENTOR_PICK_HEX_2,
+            UiMode.DESERTER_PICK_KNIGHT,
+            UiMode.DIPLOMAT_REMOVE_ROAD,
+            UiMode.INTRIGUE_REMOVE_KNIGHT -> {
+                _state.update {
+                    it.copy(
+                        uiMode = UiMode.IDLE,
+                        inventorFirstHexId = null,
+                        smithUpgradesLeft = 0
+                    )
+                }
+                addLog("${actorLabel(pid)} timed out — cancelled pending card selection.", AncientGlyph.SCROLL)
+                broadcastLanMatchStateNow()
+                return
+            }
+            else -> Unit
+        }
+
+        // 5. Main Play Turn timeout: cancel any optional modal/build mode, then auto-roll or end turn
+        if (s.phase == GamePhase.PLAY) {
+            if (s.activeModal != null || s.uiMode != UiMode.IDLE) {
+                _state.update {
+                    it.copy(
+                        activeModal = null,
+                        uiMode = UiMode.IDLE,
+                        selectedKnightVertex = null,
+                        selectedMoveShipEdge = null
+                    )
+                }
+            }
+            if (!s.hasRolled) {
+                timedOutAutoEndTurn = s.turnNumber to pid
+                addLog("${actorLabel(pid)} ran out of time — auto-rolling and ending turn.", AncientGlyph.DICE)
+                runAsSeat(pid) { rollDiceAction() }
+            } else {
+                addLog("${actorLabel(pid)} ran out of time — turn ended.", AncientGlyph.DICE)
+                runAsSeat(pid) { endTurnAction() }
+            }
+            broadcastLanMatchStateNow()
         }
     }
 }

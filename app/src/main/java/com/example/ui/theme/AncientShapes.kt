@@ -11,39 +11,39 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
- * Unified chamfered cut-corner stone slab geometry & minimal matte obsidian surface tokens
- * with crisp hairline bronze borders.
+ * Architectural chamfered obsidian & wrought-iron gothic tabletop shapes paired with
+ * pitch-obsidian surfaces, tarnished iron rules, and blood-crimson accent rims.
  */
 object AncientShapes {
-    /** Micro-chamfer for port tags, legend swatches, and compact stat markers. */
+    /** Sharp micro chamfer for port tags, legend swatches, and compact stat markers. */
     val Micro: Shape = CutCornerShape(3.dp)
 
-    /** Small chamfer for compact HUD controls, zoom buttons, dice rows, and steppers. */
+    /** Beveled stone chamfer for compact HUD controls, zoom buttons, dice rows, and steppers. */
     val Small: Shape = CutCornerShape(5.dp)
 
-    /** Standard chamfer for interactive slabs, option buttons, player cards, and resource tablets. */
+    /** Forged iron chamfer for interactive slabs, option buttons, player cards, and resource tablets. */
     val Button: Shape = CutCornerShape(7.dp)
 
-    /** Architectural chamfer for setup panels, dice log, VP chart, tooltips, and banners. */
-    val Panel: Shape = CutCornerShape(10.dp)
+    /** Cathedral stone chamfer for setup panels, dice log, VP chart, tooltips, and banners. */
+    val Panel: Shape = CutCornerShape(9.dp)
 
-    /** Monumental chamfer for modals, dice basin, award plaques, and hero crest tablet. */
+    /** Heavy obsidian slab chamfer for modals, dice basin, award plaques, and hero crest banner. */
     val Modal: Shape = CutCornerShape(12.dp)
 }
 
-// Minimal matte obsidian planes & crisp hairline copper border palette
-val ObsidianMatteDeep = Color(0xFF0C0A09)      // Recessed obsidian channel
-val ObsidianMattePanel = Color(0xFF14100E)     // Primary matte obsidian slab
-val ObsidianMatteRaised = Color(0xFF1D1613)    // Interactive raised stone control
-val ObsidianMatteSelected = Color(0xFF2B1A13)  // Warm copper-tinted active stone slab
+// Gothic Obsidian Stone & Forged Iron Surface Scale
+val ObsidianMatteDeep = Color(0xFF0C0A10)      // Recessed pitch-obsidian slab & modal header
+val ObsidianMattePanel = Color(0xFF141118)     // Primary smoked charcoal-obsidian folio
+val ObsidianMatteRaised = Color(0xFF1E1924)    // Raised wrought-iron interactive control
+val ObsidianMatteSelected = Color(0xFF30141D)  // Deep blood-crimson selected obsidian slab
 
-val BronzeHairlineDim = Color(0xFF452C21)      // Subtle dark-copper separator
-val BronzeHairline = Color(0xFF8C4E32)         // Standard 1dp hairline forged copper trim
-val BronzeHairlineBright = Color(0xFFCC7147)   // Illuminated active copper border
-val BronzeGoldTrim = Color(0xFFE3946E)         // Highlighted gleaming copper edge
+val BronzeHairlineDim = Color(0xFF2D2736)      // Subtle cold-iron divider line
+val BronzeHairline = Color(0xFF4B4055)         // Standard 1dp tarnished iron rule
+val BronzeHairlineBright = Color(0xFFA82B3A)   // Blood-crimson rim for modals & active focal frames
+val BronzeGoldTrim = Color(0xFFD49D4A)         // Candlelit antique gold trim & glyph accent
 
 /**
- * Applies a matte obsidian chamfered stone slab surface with a crisp hairline bronze border.
+ * Applies a chamfered obsidian stone surface with a tarnished iron or crimson hairline border.
  */
 fun Modifier.obsidianSlab(
     shape: Shape = AncientShapes.Button,

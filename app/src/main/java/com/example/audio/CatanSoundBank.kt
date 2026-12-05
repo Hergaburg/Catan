@@ -4,9 +4,8 @@ import com.example.audio.AcousticDsp.NOTE_A3
 import com.example.audio.AcousticDsp.NOTE_A4
 import com.example.audio.AcousticDsp.NOTE_D3
 import com.example.audio.AcousticDsp.NOTE_D4
-import com.example.audio.AcousticDsp.NOTE_D5
-import com.example.audio.AcousticDsp.NOTE_FS4
-import com.example.audio.AcousticDsp.NOTE_G3
+import com.example.audio.AcousticDsp.NOTE_F3
+import com.example.audio.AcousticDsp.NOTE_F4
 import com.example.audio.AcousticDsp.SAMPLE_RATE
 import com.example.audio.AcousticDsp.addCardstockBrush
 import com.example.audio.AcousticDsp.addDullTokenClink
@@ -228,28 +227,36 @@ internal object CatanSoundBank {
      * Dry hollow wooden die rattle inside a felt-lined leather cup.
      */
     fun synthesizeDiceBoneTick(rng: Random = Random.Default): ShortArray {
-        val len = (SAMPLE_RATE * 0.064).toInt()
+        val len = (SAMPLE_RATE * 0.068).toInt()
         val buf = DoubleArray(len)
         val jitter = 0.88 + rng.nextDouble() * 0.26
-        buf.addMutedWoodTap(
+        // Subtle leather cup brush right before wooden die knock
+        buf.addWoodSlide(
             startSample = 0,
-            bodyHz = 460.0 * jitter,
-            decayRate = 118.0,
-            contactHz = 1520.0 * jitter,
-            contactMix = 0.42,
-            gain = 0.54,
+            durationSec = 0.026,
+            centerHz = 620.0 * jitter,
+            gain = 0.24,
             rng = rng
         )
         buf.addMutedWoodTap(
-            startSample = (SAMPLE_RATE * 0.018).toInt(),
-            bodyHz = 380.0 * jitter,
-            decayRate = 128.0,
-            contactHz = 1320.0,
-            contactMix = 0.32,
-            gain = 0.36,
+            startSample = (SAMPLE_RATE * 0.004).toInt(),
+            bodyHz = 465.0 * jitter,
+            decayRate = 114.0,
+            contactHz = 1560.0 * jitter,
+            contactMix = 0.44,
+            gain = 0.56,
             rng = rng
         )
-        return finalizeAcousticPcm(buf, masterGain = 0.48, roomWet = 0.05, highShelfDb = -4.4, warmLowPassAlpha = 0.42)
+        buf.addMutedWoodTap(
+            startSample = (SAMPLE_RATE * 0.021).toInt(),
+            bodyHz = 380.0 * jitter,
+            decayRate = 126.0,
+            contactHz = 1320.0,
+            contactMix = 0.34,
+            gain = 0.38,
+            rng = rng
+        )
+        return finalizeAcousticPcm(buf, masterGain = 0.50, roomWet = 0.05, highShelfDb = -4.2, warmLowPassAlpha = 0.43)
     }
 
     /**
@@ -317,15 +324,15 @@ internal object CatanSoundBank {
             )
             finalizeAcousticPcm(buf, masterGain = 0.50, roomWet = 0.05, highShelfDb = -4.6, warmLowPassAlpha = 0.40)
         } else {
-            // Trade Completed: two warm muted wooden/brass token clinks exchanged back and forth
-            val len = (SAMPLE_RATE * 0.215).toInt()
+            // Trade Completed: crisp dark cardstock exchange + heavy dull iron token clinks on oak
+            val len = (SAMPLE_RATE * 0.230).toInt()
             val buf = DoubleArray(len)
-            buf.addCardstockBrush(startSample = 0, durationSec = 0.055, rising = true, gain = 0.34, rng = rng)
-            buf.addDullTokenClink(startSample = (SAMPLE_RATE * 0.022).toInt(), baseFreqHz = 520.0, decayRate = 24.0, gain = 0.58, rng = rng)
-            buf.addMutedWoodTap(startSample = (SAMPLE_RATE * 0.024).toInt(), bodyHz = 310.0, decayRate = 85.0, contactHz = 1200.0, contactMix = 0.24, gain = 0.36, rng = rng)
-            buf.addDullTokenClink(startSample = (SAMPLE_RATE * 0.098).toInt(), baseFreqHz = 660.0, decayRate = 21.0, gain = 0.62, rng = rng)
-            buf.addMutedWoodTap(startSample = (SAMPLE_RATE * 0.100).toInt(), bodyHz = 370.0, decayRate = 80.0, contactHz = 1350.0, contactMix = 0.22, gain = 0.34, rng = rng)
-            finalizeAcousticPcm(buf, masterGain = 0.54, roomWet = 0.06, highShelfDb = -4.2, warmLowPassAlpha = 0.42)
+            buf.addCardstockBrush(startSample = 0, durationSec = 0.056, rising = true, gain = 0.36, rng = rng)
+            buf.addDullTokenClink(startSample = (SAMPLE_RATE * 0.022).toInt(), baseFreqHz = 440.0, decayRate = 24.0, gain = 0.58, rng = rng)
+            buf.addMutedWoodTap(startSample = (SAMPLE_RATE * 0.024).toInt(), bodyHz = 275.0, decayRate = 85.0, contactHz = 1080.0, contactMix = 0.24, gain = 0.40, rng = rng)
+            buf.addDullTokenClink(startSample = (SAMPLE_RATE * 0.098).toInt(), baseFreqHz = 555.0, decayRate = 22.0, gain = 0.62, rng = rng)
+            buf.addWoodBlockThud(startSample = (SAMPLE_RATE * 0.100).toInt(), startHz = 230.0, endHz = 165.0, decayRate = 48.0, knockHz = 860.0, knockMix = 0.22, gain = 0.36, rng = rng)
+            finalizeAcousticPcm(buf, masterGain = 0.56, roomWet = 0.07, highShelfDb = -4.6, warmLowPassAlpha = 0.40)
         }
     }
 
@@ -764,74 +771,91 @@ internal object CatanSoundBank {
     }
 
     // =========================================================================
-    // TIER 4: COZY MILESTONE & VICTORY CUES (WARM ROSEWOOD, NEVER LOUD)
+    // TIER 4: DARK TABLETOP MILESTONE & VICTORY CUES (DEEP WOOD, HORN & IRON)
     // =========================================================================
 
     /**
-     * Cozy tabletop opening: brief tile-and-card deal settling onto wood.
+     * Dark gothic match opening: heavy cardstock deal settling onto oak with a solemn low fifth.
      */
     fun synthesizeStartMatch(rng: Random = Random.Default): ShortArray {
-        val len = (SAMPLE_RATE * 0.360).toInt()
+        val len = (SAMPLE_RATE * 0.430).toInt()
         val buf = DoubleArray(len)
-        buf.addCardstockBrush(startSample = 0, durationSec = 0.105, rising = true, gain = 0.42, rng = rng)
+        buf.addCardstockBrush(startSample = 0, durationSec = 0.095, rising = true, gain = 0.40, rng = rng)
         buf.addWoodBlockThud(
-            startSample = (SAMPLE_RATE * 0.075).toInt(),
-            startHz = 250.0,
-            endHz = 180.0,
-            decayRate = 45.0,
-            knockHz = 1040.0,
+            startSample = (SAMPLE_RATE * 0.068).toInt(),
+            startHz = 195.0,
+            endHz = 125.0,
+            decayRate = 32.0,
+            knockHz = 840.0,
             knockMix = 0.28,
+            gain = 0.68,
+            rng = rng
+        )
+        buf.addMutedHornPulse(startSample = (SAMPLE_RATE * 0.090).toInt(), freqHz = NOTE_D3, durationSec = 0.31, gain = 0.54)
+        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.100).toInt(), freqHz = NOTE_D4, decayRate = 11.5, gain = 0.46, rng = rng)
+        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.210).toInt(), freqHz = NOTE_A3, decayRate = 9.5, gain = 0.52, rng = rng)
+        buf.addDullTokenClink(startSample = (SAMPLE_RATE * 0.212).toInt(), baseFreqHz = 440.0, decayRate = 19.0, gain = 0.32, rng = rng)
+        return finalizeAcousticPcm(buf, masterGain = 0.58, roomWet = 0.09, highShelfDb = -4.8, warmLowPassAlpha = 0.40)
+    }
+
+    /**
+     * Heavy obsidian-and-oak plaque set-down with a brooding D-minor rosewood/horn cadence (Major Awards).
+     */
+    fun synthesizeAwardClaim(rng: Random = Random.Default): ShortArray {
+        val len = (SAMPLE_RATE * 0.480).toInt()
+        val buf = DoubleArray(len)
+        buf.addWoodBlockThud(
+            startSample = 0,
+            startHz = 185.0,
+            endHz = 108.0,
+            decayRate = 24.0,
+            knockHz = 780.0,
+            knockMix = 0.30,
+            gain = 0.78,
+            rng = rng
+        )
+        buf.addDullTokenClink(startSample = (SAMPLE_RATE * 0.036).toInt(), baseFreqHz = 440.0, decayRate = 20.0, gain = 0.44, rng = rng)
+        buf.addMutedHornPulse(startSample = (SAMPLE_RATE * 0.050).toInt(), freqHz = NOTE_D3, durationSec = 0.39, gain = 0.52)
+        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.055).toInt(), freqHz = NOTE_D4, decayRate = 10.5, gain = 0.52, rng = rng)
+        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.145).toInt(), freqHz = NOTE_F4, decayRate = 9.5, gain = 0.54, rng = rng)
+        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.235).toInt(), freqHz = NOTE_A4, decayRate = 8.0, gain = 0.58, rng = rng)
+        return finalizeAcousticPcm(buf, masterGain = 0.58, roomWet = 0.10, highShelfDb = -4.8, warmLowPassAlpha = 0.40)
+    }
+
+    /**
+     * Solemn gothic low horn, heavy oak drum thud, and minor-to-fifth rosewood cadence for Victory.
+     */
+    fun synthesizeVictory(rng: Random = Random.Default): ShortArray {
+        val len = (SAMPLE_RATE * 0.940).toInt()
+        val buf = DoubleArray(len)
+        buf.addWoodBlockThud(
+            startSample = 0,
+            startHz = 170.0,
+            endHz = 95.0,
+            decayRate = 20.0,
+            knockHz = 720.0,
+            knockMix = 0.28,
+            gain = 0.76,
+            rng = rng
+        )
+        buf.addWoodBlockThud(
+            startSample = (SAMPLE_RATE * 0.280).toInt(),
+            startHz = 160.0,
+            endHz = 92.0,
+            decayRate = 20.0,
+            knockHz = 700.0,
+            knockMix = 0.24,
             gain = 0.62,
             rng = rng
         )
-        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.115).toInt(), freqHz = NOTE_D4, decayRate = 12.0, gain = 0.50, rng = rng)
-        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.200).toInt(), freqHz = NOTE_A4, decayRate = 10.5, gain = 0.54, rng = rng)
-        return finalizeAcousticPcm(buf, masterGain = 0.54, roomWet = 0.08, highShelfDb = -4.2, warmLowPassAlpha = 0.42)
-    }
-
-    /**
-     * Firm wooden plaque set-down paired with a calm 2-note warm rosewood accent (Major Awards).
-     */
-    fun synthesizeAwardClaim(rng: Random = Random.Default): ShortArray {
-        val len = (SAMPLE_RATE * 0.420).toInt()
-        val buf = DoubleArray(len)
-        buf.addWoodBlockThud(
-            startSample = 0,
-            startHz = 215.0,
-            endHz = 135.0,
-            decayRate = 28.0,
-            knockHz = 920.0,
-            knockMix = 0.30,
-            gain = 0.72,
-            rng = rng
-        )
-        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.045).toInt(), freqHz = NOTE_D4, decayRate = 11.0, gain = 0.56, rng = rng)
-        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.155).toInt(), freqHz = NOTE_A4, decayRate = 8.5, gain = 0.62, rng = rng)
-        return finalizeAcousticPcm(buf, masterGain = 0.56, roomWet = 0.09, highShelfDb = -4.0, warmLowPassAlpha = 0.44)
-    }
-
-    /**
-     * Calm, cozy 3-note warm rosewood cadence for Victory — rewarding without being blaring.
-     */
-    fun synthesizeVictory(rng: Random = Random.Default): ShortArray {
-        val len = (SAMPLE_RATE * 0.820).toInt()
-        val buf = DoubleArray(len)
-        buf.addWoodBlockThud(
-            startSample = 0,
-            startHz = 200.0,
-            endHz = 125.0,
-            decayRate = 26.0,
-            knockHz = 880.0,
-            knockMix = 0.26,
-            gain = 0.64,
-            rng = rng
-        )
-        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.030).toInt(), freqHz = NOTE_D4, decayRate = 8.5, gain = 0.58, rng = rng)
-        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.175).toInt(), freqHz = NOTE_FS4, decayRate = 8.0, gain = 0.60, rng = rng)
-        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.320).toInt(), freqHz = NOTE_A4, decayRate = 6.8, gain = 0.62, rng = rng)
-        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.455).toInt(), freqHz = NOTE_D5, decayRate = 5.6, gain = 0.64, rng = rng)
-        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.455).toInt(), freqHz = NOTE_G3, decayRate = 6.2, gain = 0.24, rng = rng)
-        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.455).toInt(), freqHz = NOTE_A3, decayRate = 6.2, gain = 0.28, rng = rng)
-        return finalizeAcousticPcm(buf, masterGain = 0.58, roomWet = 0.10, highShelfDb = -3.8, warmLowPassAlpha = 0.45)
+        buf.addMutedHornPulse(startSample = (SAMPLE_RATE * 0.025).toInt(), freqHz = NOTE_D3, durationSec = 0.86, gain = 0.62)
+        buf.addMutedHornPulse(startSample = (SAMPLE_RATE * 0.340).toInt(), freqHz = NOTE_A3, durationSec = 0.56, gain = 0.48)
+        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.045).toInt(), freqHz = NOTE_D4, decayRate = 8.5, gain = 0.52, rng = rng)
+        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.175).toInt(), freqHz = NOTE_F4, decayRate = 7.8, gain = 0.52, rng = rng)
+        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.305).toInt(), freqHz = NOTE_A4, decayRate = 6.5, gain = 0.56, rng = rng)
+        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.440).toInt(), freqHz = NOTE_D4, decayRate = 5.2, gain = 0.58, rng = rng)
+        buf.addMutedRosewoodNote(startSample = (SAMPLE_RATE * 0.440).toInt(), freqHz = NOTE_F3, decayRate = 5.5, gain = 0.34, rng = rng)
+        buf.addDullTokenClink(startSample = (SAMPLE_RATE * 0.445).toInt(), baseFreqHz = 520.0, decayRate = 13.0, gain = 0.36, rng = rng)
+        return finalizeAcousticPcm(buf, masterGain = 0.58, roomWet = 0.11, highShelfDb = -4.6, warmLowPassAlpha = 0.40)
     }
 }

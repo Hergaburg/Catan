@@ -38,8 +38,11 @@ import com.example.model.SaveSlotSummary
 import com.example.model.SeafarersScenario
 import com.example.model.ShipPiece
 import com.example.model.TerrainType
+import com.example.model.TimerKind
 import com.example.model.TokenColor
 import com.example.model.TradersVariantConfig
+import com.example.model.TurnTimerPreset
+import com.example.model.TurnTimerState
 import com.example.model.UiMode
 import com.example.viewmodel.AppUiState
 import java.io.File
@@ -115,7 +118,10 @@ data class SavedMatchPayload(
     val pendingEarthquakePlayers: List<Int> = emptyList(),
     val fishPool: List<Int> = emptyList(),
     val oldBootHolderId: Int? = null,
-    val freeShipsFishLeft: Int = 0
+    val freeShipsFishLeft: Int = 0,
+    // Multiplayer dynamic turn timer state (v5 backward-compatible)
+    val turnTimerPreset: TurnTimerPreset = TurnTimerPreset.OFF,
+    val turnTimer: TurnTimerState = TurnTimerState()
 )
 
 /**
@@ -443,7 +449,19 @@ internal object SaveJsonCodec {
                 "pendingEarthquakePlayers" to state.pendingEarthquakePlayers,
                 "fishPool" to state.fishPool,
                 "oldBootHolderId" to state.oldBootHolderId,
-                "freeShipsFishLeft" to state.freeShipsFishLeft
+                "freeShipsFishLeft" to state.freeShipsFishLeft,
+                "turnTimerPreset" to state.turnTimerPreset.name,
+                "turnTimer" to linkedMapOf(
+                    "active" to state.turnTimer.active,
+                    "kind" to state.turnTimer.kind.name,
+                    "targetPlayerIds" to state.turnTimer.targetPlayerIds.sorted(),
+                    "remainingSec" to state.turnTimer.remainingSec,
+                    "totalSec" to state.turnTimer.totalSec,
+                    "paused" to state.turnTimer.paused,
+                    "contextLabel" to state.turnTimer.contextLabel,
+                    "lastBonusEventId" to state.turnTimer.lastBonusEventId,
+                    "lastBonusSec" to state.turnTimer.lastBonusSec
+                )
             )
         )
         return root
@@ -642,6 +660,17 @@ internal object SaveJsonCodec {
                 homeIslandId = (pObj["homeIslandId"] as? Number)?.toInt(),
                 fishTokens = (pObj["fishTokens"] as? List<Any?>)?.mapNotNull { (it as? Number)?.toInt() } ?: emptyList()
             )
+        }.let { loaded ->
+            val used = mutableSetOf<TokenColor>()
+            loaded.map { player ->
+                val resolved = if (player.tokenColor !in used) {
+                    player.tokenColor
+                } else {
+                    TokenColor.entries.firstOrNull { it !in used } ?: player.tokenColor
+                }
+                used.add(resolved)
+                if (resolved == player.tokenColor) player else player.copy(tokenColor = resolved)
+            }
         }
         if (players.isEmpty()) return null
 
@@ -1074,7 +1103,29 @@ internal object SaveJsonCodec {
             pendingEarthquakePlayers = pendingEarthquakePlayers,
             fishPool = fishPool,
             oldBootHolderId = (matchObj["oldBootHolderId"] as? Number)?.toInt(),
-            freeShipsFishLeft = matchObj.intOr("freeShipsFishLeft", 0)
+            freeShipsFishLeft = matchObj.intOr("freeShipsFishLeft", 0),
+            turnTimerPreset = TurnTimerPreset.fromNameOrDefault(matchObj.strOr("turnTimerPreset", "OFF"), TurnTimerPreset.OFF),
+            turnTimer = run {
+                val ttObj = matchObj["turnTimer"] as? Map<String, Any?> ?: return@run TurnTimerState()
+                val kind = ttObj.strOr("kind", "TURN").let { k ->
+                    runCatching { TimerKind.valueOf(k) }.getOrDefault(TimerKind.TURN)
+                }
+                val targets = (ttObj["targetPlayerIds"] as? List<Any?>)
+                    ?.mapNotNull { (it as? Number)?.toInt() }
+                    ?.toSet()
+                    ?: emptySet()
+                TurnTimerState(
+                    active = ttObj.boolOr("active", false),
+                    kind = kind,
+                    targetPlayerIds = targets,
+                    remainingSec = ttObj.intOr("remainingSec", 0),
+                    totalSec = ttObj.intOr("totalSec", 0),
+                    paused = ttObj.boolOr("paused", false),
+                    contextLabel = ttObj.strOr("contextLabel", ""),
+                    lastBonusEventId = ttObj.longOr("lastBonusEventId", 0L),
+                    lastBonusSec = ttObj.intOr("lastBonusSec", 0)
+                )
+            }
         )
     }
 
