@@ -58,6 +58,7 @@ import com.example.ui.theme.BronzeHairline
 import com.example.ui.theme.BronzeHairlineDim
 import com.example.ui.theme.ObsidianMatteDeep
 import com.example.ui.theme.ObsidianMatteSelected
+import com.example.ui.theme.Rose400
 import com.example.ui.theme.Slate100
 import com.example.ui.theme.Slate200
 import com.example.ui.theme.Slate300
@@ -296,7 +297,7 @@ fun VictoryPointsModalContent(
                 AwardStatusSummaryCard(
                     glyph = AncientGlyph.OLD_BOOT,
                     title = "Old Boot",
-                    accentColor = Color(0xFFFB7185),
+                    accentColor = Rose400,
                     holderName = bootHolder?.name,
                     holderId = bootHolder?.id,
                     players = state.players,

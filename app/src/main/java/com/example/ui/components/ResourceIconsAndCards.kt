@@ -1933,9 +1933,9 @@ private fun FlyingStealCardItem(
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0xB809070D),
-                                Color(0xCC180A10),
-                                Color(0xDC09070D)
+                                Color(0xB80C0907),
+                                Color(0xCC1E1410),
+                                Color(0xDC0B0806)
                             )
                         )
                     )

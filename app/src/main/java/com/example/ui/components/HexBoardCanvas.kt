@@ -50,8 +50,10 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import com.example.R
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionRulesEngine
 import com.example.domain.TradersRulesEngine
@@ -603,6 +605,20 @@ private fun rememberBoardPulseState(): State<Float> {
 }
 
 @Composable
+private fun rememberLivingSeaPhase(): State<Float> {
+    val infiniteTransition = rememberInfiniteTransition(label = "living_sea")
+    return infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(6200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "sea_phase"
+    )
+}
+
+@Composable
 private fun StaticBoardTerrainLayer(
     board: GameBoard,
     isPreview: Boolean,
@@ -617,7 +633,23 @@ private fun StaticBoardTerrainLayer(
     val bWUnits = (board.maxX - board.minX).coerceAtLeast(1f)
     val bHUnits = (board.maxY - board.minY).coerceAtLeast(1f)
 
-    // Render static cartography, vector-painted classic Catan hexes, coastlines, and harbors at 1.0x
+    // Pre-decode the 5 hand-painted Candlelit Tavern gouache resource tiles once
+    val forestBitmap = ImageBitmap.imageResource(id = R.drawable.img_hex_forest)
+    val hillsBitmap = ImageBitmap.imageResource(id = R.drawable.img_hex_hills)
+    val pastureBitmap = ImageBitmap.imageResource(id = R.drawable.img_hex_pasture)
+    val fieldsBitmap = ImageBitmap.imageResource(id = R.drawable.img_hex_fields)
+    val mountainsBitmap = ImageBitmap.imageResource(id = R.drawable.img_hex_mountains)
+    val hexBitmaps = remember(forestBitmap, hillsBitmap, pastureBitmap, fieldsBitmap, mountainsBitmap) {
+        mapOf(
+            TerrainType.FOREST to forestBitmap,
+            TerrainType.HILLS to hillsBitmap,
+            TerrainType.PASTURE to pastureBitmap,
+            TerrainType.FIELDS to fieldsBitmap,
+            TerrainType.MOUNTAINS to mountainsBitmap
+        )
+    }
+
+    // Render static cartography, hand-painted gouache Catan hexes, 3D tile bevels, coastlines, and harbors at 1.0x
     // inside a GPU RenderNode. Zoom, pan, and shake are applied purely on the GPU layer transform.
     Canvas(
         modifier = Modifier
@@ -652,7 +684,8 @@ private fun StaticBoardTerrainLayer(
                             hex = hex,
                             isRobbed = false,
                             tokenLift = 0f,
-                            numberPaint = numberPaint
+                            numberPaint = numberPaint,
+                            hexBitmaps = hexBitmaps
                         )
                     }
                 }
@@ -664,13 +697,38 @@ private fun StaticBoardTerrainLayer(
                     hex = hex,
                     isRobbed = false,
                     tokenLift = 0f,
-                    numberPaint = numberPaint
+                    numberPaint = numberPaint,
+                    hexBitmaps = hexBitmaps
                 )
             }
             drawHarbors(board, labelPaint)
             if (board.fishingGrounds.isNotEmpty()) {
                 drawFishingGrounds(board, numberPaint, labelPaint)
             }
+
+            // Subtle overhead Candlelit Tavern lamp lighting pass clipped cleanly inside the tabletop frame
+            val framePad = 5f
+            val lampLeft = bMinX + framePad
+            val lampTop = bMinY + framePad
+            val lampW = (bWUnits - framePad * 2f).coerceAtLeast(10f)
+            val lampH = (bHUnits - framePad * 2f).coerceAtLeast(10f)
+            val lampCenter = Offset(
+                x = lampLeft + lampW * 0.46f,
+                y = lampTop + lampH * 0.44f
+            )
+            val lampRadius = maxOf(lampW, lampH) * 0.66f
+            drawRect(
+                brush = Brush.radialGradient(
+                    0.0f to Color(0x16F2C26D),
+                    0.54f to Color.Transparent,
+                    1.0f to Color(0x3E050404),
+                    center = lampCenter,
+                    radius = lampRadius
+                ),
+                topLeft = Offset(lampLeft, lampTop),
+                size = Size(lampW, lampH)
+            )
+
             if (isPreview) {
                 if (!board.tradersConfig.enableFishermen) {
                     val dh = board.hexes.getOrNull(board.desertHexId)
@@ -727,6 +785,19 @@ private fun DynamicBoardOverlayLayer(
         highlightedArmyOwner != null ||
         highlightedKnightVertex != null
     val pulseState: State<Float>? = if (needsPulse) rememberBoardPulseState() else null
+    // Calm living-sea & breathing amber harbor-lantern cycle (read ONLY inside DrawScope)
+    val livingSeaPhaseState: State<Float> = rememberLivingSeaPhase()
+    val seaShimmerSpots = remember(board) {
+        if (!board.expansionMode.hasSeafarers) {
+            listOf(
+                102f to 112f, 646f to 122f, 650f to 575f,
+                174f to 632f, 588f to 68f, 92f to 360f, 668f to 350f,
+                220f to 76f, 540f to 624f
+            )
+        } else {
+            board.hexes.filterIndexed { idx, h -> h.isVisibleWater && idx % 3 == 0 }.map { it.cx to it.cy }
+        }
+    }
 
     // Native 60/120 FPS vsynced Robber flight Animatable (read in Draw phase only — zero recomposition)
     val robberFlightProgress = remember { Animatable(0f) }
@@ -807,7 +878,55 @@ private fun DynamicBoardOverlayLayer(
                 translate(left = -bMinX, top = -bMinY)
             }) {
             val pulseProgress = pulseState?.value ?: 0f
+            val seaPhase = livingSeaPhaseState.value
             val nowMs = animClockMs
+
+            // -1. Ambient Living Sea Shimmer & Breathing Candlelit Harbor Lantern Halos
+            val seaAngle = seaPhase * (2.0 * PI)
+            seaShimmerSpots.forEachIndexed { idx, (wx, wy) ->
+                val waveOsc = sin(seaAngle + idx * 1.15).toFloat()
+                val driftX = waveOsc * 5.5f
+                val alpha = 0.08f + 0.14f * ((waveOsc + 1f) * 0.5f)
+                val glintPath = Path().apply {
+                    moveTo(wx - 15f + driftX, wy + 1f)
+                    quadraticTo(wx - 7.5f + driftX, wy - 3.2f, wx + driftX, wy + 1f)
+                    quadraticTo(wx + 7.5f + driftX, wy - 3.2f, wx + 15f + driftX, wy + 1f)
+                }
+                drawPath(
+                    path = glintPath,
+                    color = Color(0xFFB3D0E8).copy(alpha = alpha),
+                    style = Stroke(width = 1.25f, cap = StrokeCap.Round)
+                )
+            }
+            board.harbors.forEachIndexed { hIdx, hb ->
+                val lanternBreath = (sin(seaAngle * 2.0 + hIdx * 1.35).toFloat() + 1f) * 0.5f
+                val haloR = 7.4f + lanternBreath * 4.0f
+                val coreAlpha = 0.16f + lanternBreath * 0.16f
+                val v1 = board.vertices[hb.v1]
+                val v2 = board.vertices[hb.v2]
+                listOf(v1, v2).forEach { v ->
+                    val lx = hb.dx + (v.x - hb.dx) * 0.78f
+                    val ly = hb.dy + (v.y - hb.dy) * 0.78f
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFFF6C26B).copy(alpha = coreAlpha),
+                                Color(0xFFC27E28).copy(alpha = coreAlpha * 0.35f),
+                                Color.Transparent
+                            ),
+                            center = Offset(lx, ly),
+                            radius = haloR
+                        ),
+                        radius = haloR,
+                        center = Offset(lx, ly)
+                    )
+                    drawCircle(
+                        color = Color(0xFFFFEAB0).copy(alpha = 0.55f + lanternBreath * 0.35f),
+                        radius = 1.15f,
+                        center = Offset(lx, ly)
+                    )
+                }
+            }
 
             // 0. Robber & Pirate red hazard hex overlays (drawn here so moving them never rebuilds static terrain cache)
             val hazardHexIds = if (board.expansionMode.hasSeafarers && pirateHex != null) {
@@ -872,12 +991,19 @@ private fun DynamicBoardOverlayLayer(
                 val shadowShiftX = 1.8f + lift * 0.35f
                 val shadowShiftY = 3.4f + lift * 0.55f
 
-                // Carved wooden road stick: angled bevel shadow, crisp outline, rich painted wood body & sunlit top ridge
+                // Carved painted-wood road dowel: dual grounded shadow, crisp outline, rich painted wood body & warm candlelit ridge
                 drawLine(
-                    color = Color(0xFF1B120A).copy(alpha = shadowAlpha * 0.78f),
+                    color = Color(0xFF120B06).copy(alpha = shadowAlpha * 0.42f),
+                    start = Offset(v1.x + shadowShiftX * 1.35f, v1.y + shadowShiftY * 1.35f),
+                    end = Offset(v2.x + shadowShiftX * 1.35f, v2.y + shadowShiftY * 1.35f),
+                    strokeWidth = 15.2f * shadowSpread,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = Color(0xFF140D08).copy(alpha = shadowAlpha * 0.80f),
                     start = Offset(v1.x + shadowShiftX, v1.y + shadowShiftY),
                     end = Offset(v2.x + shadowShiftX, v2.y + shadowShiftY),
-                    strokeWidth = 12.8f * shadowSpread,
+                    strokeWidth = 12.6f * shadowSpread,
                     cap = StrokeCap.Butt
                 )
                 drawLine(
@@ -889,8 +1015,8 @@ private fun DynamicBoardOverlayLayer(
                 )
                 drawLine(
                     color = pal.dark,
-                    start = Offset(v1.x, v1.y + 0.8f - lift),
-                    end = Offset(v2.x, v2.y + 0.8f - lift),
+                    start = Offset(v1.x, v1.y + 0.9f - lift),
+                    end = Offset(v2.x, v2.y + 0.9f - lift),
                     strokeWidth = 9.4f,
                     cap = StrokeCap.Butt
                 )
@@ -906,12 +1032,12 @@ private fun DynamicBoardOverlayLayer(
                 val segLen = hypot(dx, dy).let { if (it == 0f) 1f else it }
                 val nx = -dy / segLen * 3.4f
                 val ny = dx / segLen * 3.4f
-                // Moonlit forged bevel highlight along the road piece
+                // Warm candlelit top-left wooden bevel sheen along the road dowel
                 drawLine(
-                    color = Color(0xFFE6DDD0).copy(alpha = if (isWhiteToken) 0.84f else 0.52f),
+                    color = Color(0xFFF6E3C2).copy(alpha = if (isWhiteToken) 0.86f else 0.58f),
                     start = Offset(v1.x + dx * 0.06f, v1.y + dy * 0.06f - 2.1f - lift),
                     end = Offset(v2.x - dx * 0.06f, v2.y - dy * 0.06f - 2.1f - lift),
-                    strokeWidth = 1.9f,
+                    strokeWidth = 2.0f,
                     cap = StrokeCap.Round
                 )
                 if (eid in damagedRoads) {
@@ -1222,35 +1348,85 @@ private fun DynamicBoardOverlayLayer(
                 UiMode.IDLE -> {}
             }
 
-            // 6. Dedicated Tabletop FX Layer (Warm producing hex rim & blocked ring)
+            // 6. Dedicated Tabletop FX Layer (Candlelit Ember Roll Glow, Corner Sparks & Smoldering Robber Block)
             if (rolledHighlight != null) {
                 rolledHighlight.hexIds.forEach { hid ->
                     val h = board.hexes[hid]
                     val isBlocked = rolledHighlight.blockedHexIds.contains(hid)
                     val hexPath = buildPolygonPath(h.corners)
-                    val tintColor = if (isBlocked) Color(0xFF7A1D2B) else Color(0xFFC9923C)
-                    val strokeColor = if (isBlocked) Color(0xFFE07A86) else Color(0xFFE8C87A)
 
-                    drawPath(
-                        path = hexPath,
-                        color = tintColor.copy(alpha = 0.10f + 0.10f * pulseProgress)
-                    )
-                    drawPath(
-                        path = hexPath,
-                        color = strokeColor.copy(alpha = 0.72f + 0.22f * pulseProgress),
-                        style = Stroke(width = 3.2f + 1.4f * pulseProgress)
-                    )
-                    if (!isBlocked && h.number != null) {
-                        // Subtle warm beacon ring around the producing number chit
-                        drawCircle(
-                            color = Color(0xFFFDE68A).copy(alpha = 0.35f + 0.35f * pulseProgress),
-                            radius = 18.5f + 3f * pulseProgress,
-                            center = Offset(h.cx, h.cy),
-                            style = Stroke(width = 2.4f)
-                        )
-                    }
                     if (isBlocked) {
+                        // Subdued smoldering crimson-ember glow for Robber-blocked hexes
+                        drawPath(
+                            path = hexPath,
+                            color = Color(0xFF7A1D2B).copy(alpha = 0.16f + 0.10f * pulseProgress)
+                        )
+                        drawPath(
+                            path = hexPath,
+                            color = Color(0xFFB52B3B).copy(alpha = 0.28f + 0.16f * pulseProgress),
+                            style = Stroke(width = 7.5f, join = StrokeJoin.Round)
+                        )
+                        drawPath(
+                            path = hexPath,
+                            color = Color(0xFFE6707D).copy(alpha = 0.78f + 0.18f * pulseProgress),
+                            style = Stroke(width = 3.0f + 1.2f * pulseProgress, join = StrokeJoin.Round)
+                        )
                         drawBlockedBadge(h.cx, h.cy - 33f, "BLOCKED", labelPaint)
+                    } else {
+                        // Rewarding Candlelit Ember Bloom tracing producing hex rims
+                        drawPath(
+                            path = hexPath,
+                            color = Color(0xFFD99536).copy(alpha = 0.09f + 0.09f * pulseProgress)
+                        )
+                        drawPath(
+                            path = hexPath,
+                            color = Color(0xFFF59E0B).copy(alpha = 0.18f + 0.16f * pulseProgress),
+                            style = Stroke(width = 9.4f, join = StrokeJoin.Round)
+                        )
+                        drawPath(
+                            path = hexPath,
+                            color = Color(0xFFFDE68A).copy(alpha = 0.76f + 0.22f * pulseProgress),
+                            style = Stroke(width = 3.2f + 1.3f * pulseProgress, join = StrokeJoin.Round)
+                        )
+                        // Twinkling golden-amber ember sparks perched at the 6 beveled hex corners
+                        h.corners.forEachIndexed { cIdx, corner ->
+                            val sparkPhase = ((pulseProgress + cIdx * 0.17f) % 1f)
+                            val sparkIntensity = sin(sparkPhase * PI).toFloat().coerceIn(0f, 1f)
+                            val haloR = 4.6f + sparkIntensity * 3.8f
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        Color(0xFFFFEAB0).copy(alpha = 0.65f * sparkIntensity + 0.20f),
+                                        Color(0xFFF59E0B).copy(alpha = 0.28f * sparkIntensity),
+                                        Color.Transparent
+                                    ),
+                                    center = Offset(corner.x, corner.y),
+                                    radius = haloR
+                                ),
+                                radius = haloR,
+                                center = Offset(corner.x, corner.y)
+                            )
+                            drawCircle(
+                                color = Color(0xFFFFF6D6).copy(alpha = 0.45f + 0.50f * sparkIntensity),
+                                radius = 1.35f + 0.9f * sparkIntensity,
+                                center = Offset(corner.x, corner.y)
+                            )
+                        }
+                        if (h.number != null) {
+                            // Warm firelight beacon ring around the producing number chit
+                            drawCircle(
+                                color = Color(0xFFF59E0B).copy(alpha = 0.22f + 0.22f * pulseProgress),
+                                radius = 22.0f + 4.0f * pulseProgress,
+                                center = Offset(h.cx, h.cy - 2.0f),
+                                style = Stroke(width = 4.6f)
+                            )
+                            drawCircle(
+                                color = Color(0xFFFFF2C2).copy(alpha = 0.55f + 0.35f * pulseProgress),
+                                radius = 20.5f + 3.0f * pulseProgress,
+                                center = Offset(h.cx, h.cy - 2.0f),
+                                style = Stroke(width = 2.0f)
+                            )
+                        }
                     }
                 }
 
@@ -1259,15 +1435,23 @@ private fun DynamicBoardOverlayLayer(
                     val b = buildings[vid] ?: return@forEach
                     val pal = players.paletteFor(b.owner)
                     drawCircle(
-                        color = pal.color.copy(alpha = 0.22f),
-                        radius = 15.5f + 3f * pulseProgress,
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                Color(0xFFF59E0B).copy(alpha = 0.36f + 0.16f * pulseProgress),
+                                pal.color.copy(alpha = 0.16f),
+                                Color.Transparent
+                            ),
+                            center = Offset(v.x, v.y),
+                            radius = 22f + 4f * pulseProgress
+                        ),
+                        radius = 22f + 4f * pulseProgress,
                         center = Offset(v.x, v.y)
                     )
                     drawCircle(
-                        color = Color(0xFFFDE68A).copy(alpha = 0.85f),
-                        radius = 15.5f + 3f * pulseProgress,
+                        color = Color(0xFFFFF0B8).copy(alpha = 0.88f),
+                        radius = 15.8f + 3f * pulseProgress,
                         center = Offset(v.x, v.y),
-                        style = Stroke(width = 2.0f)
+                        style = Stroke(width = 2.2f)
                     )
                 }
             }
@@ -1368,7 +1552,7 @@ private fun DynamicBoardOverlayLayer(
                                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), pulseProgress * 12f)
                             )
                         )
-                        drawBlockedBadge(v.x, v.y - 25f, "ARMY +2", labelPaint)
+                        drawBlockedBadge(v.x, v.y - 25f, "ARMY +2", labelPaint, isGoldAward = true)
                     }
                 }
             }
@@ -1610,8 +1794,8 @@ private fun DrawScope.drawAncientCartographyAndRealmBorder(
 }
 
 private fun DrawScope.drawIslandCoastShorelines(board: GameBoard) {
-    val basaltShore = Color(0xFF28221D)
-    val ironCoastTrim = Color(0xFF5E5142)
+    val dampSandShore = Color(0xFF473A29)
+    val weatheredRockTrim = Color(0xFF7B674F)
     val loopsToDraw = if (board.islandCoastLoops.isNotEmpty()) {
         board.islandCoastLoops
     } else if (board.coastLoop.isNotEmpty()) {
@@ -1632,35 +1816,50 @@ private fun DrawScope.drawIslandCoastShorelines(board: GameBoard) {
             return buildPolygonPath(pts)
         }
 
-        // Abyssal reef contour around the dark island cliffs
-        val contourPath = expandLocal(if (board.expansionMode.hasSeafarers) 15f else 34f)
-        drawPath(contourPath, color = Color(0xFF1A2C40).copy(alpha = 0.42f))
+        // 1. Deep outer reef contour around the twilight islands
+        val contourPath = expandLocal(if (board.expansionMode.hasSeafarers) 16f else 35f)
+        drawPath(contourPath, color = Color(0xFF15293B).copy(alpha = 0.44f))
         drawPath(
             path = contourPath,
-            color = Color(0xFF6B85A3).copy(alpha = 0.28f),
+            color = Color(0xFF6B89A6).copy(alpha = 0.26f),
             style = Stroke(
-                width = 1.3f,
+                width = 1.25f,
                 join = StrokeJoin.Round,
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
             )
         )
 
-        // Pale moonlit cold surf ring
-        val surfPath = expandLocal(if (board.expansionMode.hasSeafarers) 8.5f else 17f)
-        drawPath(surfPath, color = Color(0xFF243A52).copy(alpha = 0.46f))
+        // 2. Layered moody twilight coastal shallows
+        val shallowsPath = expandLocal(if (board.expansionMode.hasSeafarers) 10.5f else 21.5f)
+        drawPath(shallowsPath, color = Color(0xFF1D3E54).copy(alpha = 0.50f))
+
+        // 3. Broken moonlit seafoam surf line lapping against the rocky shore
+        val surfPath = expandLocal(if (board.expansionMode.hasSeafarers) 6.8f else 13.8f)
+        drawPath(surfPath, color = Color(0xFF284D66).copy(alpha = 0.44f))
         drawPath(
             path = surfPath,
-            color = Color(0xFF9EB4CC).copy(alpha = 0.34f),
-            style = Stroke(width = 1.5f, join = StrokeJoin.Round)
+            color = Color(0xFFBDD5EA).copy(alpha = 0.36f),
+            style = Stroke(
+                width = 1.6f,
+                cap = StrokeCap.Round,
+                join = StrokeJoin.Round,
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 7f, 4f, 6f), 0f)
+            )
         )
 
-        // Jagged basalt cliff edge & forged iron coastal border
-        val beachFramePath = expandLocal(if (board.expansionMode.hasSeafarers) 4.4f else 8.2f)
-        drawPath(beachFramePath, color = basaltShore)
+        // 4. Warm weathered sandy/pebble beach ledge & rugged basalt coastal rock rim
+        val beachFramePath = expandLocal(if (board.expansionMode.hasSeafarers) 4.4f else 8.6f)
+        drawPath(beachFramePath, color = dampSandShore)
         drawPath(
             path = beachFramePath,
-            color = ironCoastTrim,
-            style = Stroke(width = 2.2f, join = StrokeJoin.Round)
+            color = weatheredRockTrim.copy(alpha = 0.88f),
+            style = Stroke(width = 2.3f, join = StrokeJoin.Round)
+        )
+        val innerShoreShadow = expandLocal(if (board.expansionMode.hasSeafarers) 1.8f else 3.2f)
+        drawPath(
+            path = innerShoreShadow,
+            color = Color(0xFF1A140F).copy(alpha = 0.70f),
+            style = Stroke(width = 1.6f, join = StrokeJoin.Round)
         )
     }
 }
@@ -1675,7 +1874,7 @@ private fun DrawScope.drawHarbors(
         val v1 = board.vertices[hb.v1]
         val v2 = board.vertices[hb.v2]
 
-        // Forged-iron & blackened-timber trestle piers anchoring each gothic harbor to its two coastal vertices
+        // Weathered oak & antique-brass trestle piers anchoring each harbor to its two coastal vertices
         listOf(v1, v2).forEach { v ->
             val dx = v.x - hb.dx
             val dy = v.y - hb.dy
@@ -1684,45 +1883,45 @@ private fun DrawScope.drawHarbors(
             val ny = dx / dist
             val railOffset = if (isSea) 2.2f else 2.7f
 
-            // Drop shadow beneath iron pier into midnight sea
+            // Drop shadow beneath timber pier into midnight sea
             drawLine(
                 color = Color.Black.copy(alpha = 0.56f),
-                start = Offset(hb.dx + 1.2f, hb.dy + 2.2f),
-                end = Offset(v.x + 1.2f, v.y + 2.2f),
+                start = Offset(hb.dx + 1.3f, hb.dy + 2.4f),
+                end = Offset(v.x + 1.3f, v.y + 2.4f),
                 strokeWidth = if (isSea) 7.4f else 8.8f,
                 cap = StrokeCap.Round
             )
-            // Darkened iron-and-charred-oak pier beam
+            // Warm weathered dark-oak pier beam
             drawLine(
-                color = Color(0xFF1A1520),
+                color = Color(0xFF342419),
                 start = Offset(hb.dx, hb.dy),
                 end = Offset(v.x, v.y),
-                strokeWidth = if (isSea) 5.4f else 6.5f,
+                strokeWidth = if (isSea) 5.4f else 6.6f,
                 cap = StrokeCap.Butt
             )
-            // Forged iron twin guard rails along pier edges
+            // Candlelit top timber rail & shaded opposite timber rail
             drawLine(
-                color = Color(0xFF6B5D75),
+                color = Color(0xFF9E7B52),
                 start = Offset(hb.dx + nx * railOffset, hb.dy + ny * railOffset),
                 end = Offset(v.x + nx * railOffset, v.y + ny * railOffset),
-                strokeWidth = 1.15f,
+                strokeWidth = 1.2f,
                 cap = StrokeCap.Round
             )
             drawLine(
-                color = Color(0xFF4A3D31),
+                color = Color(0xFF211710),
                 start = Offset(hb.dx - nx * railOffset, hb.dy - ny * railOffset),
                 end = Offset(v.x - nx * railOffset, v.y - ny * railOffset),
-                strokeWidth = 1.15f,
+                strokeWidth = 1.2f,
                 cap = StrokeCap.Round
             )
-            // Timber plank cross-ties across the trestle
+            // Weathered oak plank cross-ties across the pier
             drawLine(
-                color = Color(0xFF7D6B59).copy(alpha = 0.62f),
+                color = Color(0xFF8C6B49).copy(alpha = 0.72f),
                 start = Offset(hb.dx, hb.dy),
                 end = Offset(v.x, v.y),
-                strokeWidth = if (isSea) 2.5f else 3.0f,
+                strokeWidth = if (isSea) 2.6f else 3.2f,
                 cap = StrokeCap.Butt,
-                pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.4f, 4.0f), 0f)
+                pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.4f, 3.8f), 0f)
             )
             // Coastal timber mooring bollard + warm candlelit amber dock lantern beacon
             val lanternX = hb.dx + dx * 0.78f
@@ -1822,9 +2021,9 @@ private fun DrawScope.drawHarbors(
                     }
                 }
 
-                // Bottom dark obsidian nameplate for guaranteed 2:1 / 3:1 & resource icon legibility
+                // Bottom dark smoked-walnut nameplate for guaranteed 2:1 / 3:1 & resource icon legibility
                 drawRect(
-                    color = Color(0xCC09070D),
+                    color = Color(0xCC0B0907),
                     topLeft = Offset(hb.dx - radius, hb.dy - 2.5f),
                     size = Size(radius * 2f, radius + 3f)
                 )
@@ -1836,9 +2035,9 @@ private fun DrawScope.drawHarbors(
                 )
             }
 
-            // Forged tarnished-iron bezel + colored resource/crimson inner rim + 8 iron rivets
+            // Antique-bronze medallion bezel + colored resource inner rim + 8 brass rivets
             drawCircle(
-                color = Color(0xFF4C4257),
+                color = Color(0xFF66533D),
                 radius = radius + 0.6f,
                 center = Offset(hb.dx, hb.dy),
                 style = Stroke(width = 3.2f)
@@ -1853,10 +2052,10 @@ private fun DrawScope.drawHarbors(
                 val angle = i * (PI / 4.0) + (PI / 8.0)
                 val rx = hb.dx + cos(angle).toFloat() * (radius + 0.3f)
                 val ry = hb.dy + sin(angle).toFloat() * (radius + 0.3f)
-                drawCircle(color = Color(0xFFB5A798), radius = 0.95f, center = Offset(rx, ry))
+                drawCircle(color = Color(0xFFD6B98C), radius = 0.95f, center = Offset(rx, ry))
             }
 
-            // Dark Gothic Galleon silhouette sailing across the upper arch of the medallion
+            // Classic Merchant Caravel silhouette sailing across the upper arch of the medallion
             val sailAccent = sealRingColor
             // Subtle moonlit keel water ripple
             drawLine(
@@ -1897,8 +2096,8 @@ private fun DrawScope.drawHarbors(
                 close()
             }
             drawPath(mainSail, color = Color(0xFFA89A88))
-            drawPath(mainSail, color = Color(0xFF1B151F), style = Stroke(width = 0.85f, join = StrokeJoin.Round))
-            // Dark billowing fore-jib sail tinted with resource/bronze heraldry
+            drawPath(mainSail, color = Color(0xFF1E1712), style = Stroke(width = 0.85f, join = StrokeJoin.Round))
+            // Billowing fore-jib sail tinted with resource/bronze heraldry
             val jibSail = Path().apply {
                 moveTo(hb.dx - 1.4f, hb.dy - 16.5f)
                 quadraticTo(hb.dx - 6.8f, hb.dy - 12.8f, hb.dx - 9.0f, hb.dy - 9.3f)
@@ -1906,8 +2105,8 @@ private fun DrawScope.drawHarbors(
                 close()
             }
             drawPath(jibSail, color = sailAccent)
-            drawPath(jibSail, color = Color(0xFF140F18), style = Stroke(width = 0.8f, join = StrokeJoin.Round))
-            // High-sterned dark caravel hull with iron trim & stern castle
+            drawPath(jibSail, color = Color(0xFF15100C), style = Stroke(width = 0.8f, join = StrokeJoin.Round))
+            // High-sterned timber caravel hull with brass trim & stern castle
             val boatHull = Path().apply {
                 moveTo(hb.dx - 11.2f, hb.dy - 9.0f)
                 lineTo(hb.dx - 8.2f, hb.dy - 8.4f)
@@ -1918,16 +2117,16 @@ private fun DrawScope.drawHarbors(
                 lineTo(hb.dx - 7.4f, hb.dy - 5.2f)
                 close()
             }
-            drawPath(boatHull, color = Color(0xFF1B1520))
-            drawPath(boatHull, color = Color(0xFF8C7E8F), style = Stroke(width = 0.9f, join = StrokeJoin.Round))
+            drawPath(boatHull, color = Color(0xFF291D15))
+            drawPath(boatHull, color = Color(0xFFA68B6B), style = Stroke(width = 0.9f, join = StrokeJoin.Round))
             // Tiny warm candlelit stern lantern dot
-            drawCircle(color = Color(0xFFE0AE66), radius = 1.0f, center = Offset(hb.dx + 8.6f, hb.dy - 8.7f))
+            drawCircle(color = Color(0xFFF3C27A), radius = 1.05f, center = Offset(hb.dx + 8.6f, hb.dy - 8.7f))
 
             if (res != null) {
-                // Crisp forged-iron classic Catan resource seal on left of nameplate + 2:1 ratio on right
+                // Crisp antique-bronze classic Catan resource seal on left of nameplate + 2:1 ratio on right
                 val iconCx = hb.dx - 8.8f
                 val iconCy = hb.dy + 8.2f
-                drawCircle(color = Color(0xFF120E18), radius = 7.4f, center = Offset(iconCx, iconCy))
+                drawCircle(color = Color(0xFF14100C), radius = 7.4f, center = Offset(iconCx, iconCy))
                 drawCircle(color = sealRingColor, radius = 7.4f, center = Offset(iconCx, iconCy), style = Stroke(width = 1.15f))
                 drawGothicResourceSilhouette(resource = res, cx = iconCx, cy = iconCy, radius = 5.4f)
 
@@ -2068,7 +2267,8 @@ private fun DrawScope.drawPainterlyHex(
     hex: HexTile,
     isRobbed: Boolean,
     tokenLift: Float = 0f,
-    numberPaint: Paint
+    numberPaint: Paint,
+    hexBitmaps: Map<TerrainType, ImageBitmap> = emptyMap()
 ) {
     val hexPath = buildPolygonPath(hex.corners)
     val cx = hex.cx
@@ -2130,33 +2330,93 @@ private fun DrawScope.drawPainterlyHex(
         return
     }
 
-    // Soft directional shadow beneath land & lake hex tiles so tiles feel seated on the obsidian tabletop
+    // Soft directional shadow beneath land & lake hex tiles so tiles feel physically seated on the dark tabletop
     if (hex.terrain != TerrainType.SEA) {
-        withTransform({ translate(left = 2.0f, top = 3.2f) }) {
-            drawPath(path = hexPath, color = Color.Black.copy(alpha = 0.34f))
+        withTransform({ translate(left = 2.2f, top = 3.5f) }) {
+            drawPath(path = hexPath, color = Color.Black.copy(alpha = 0.38f))
         }
     }
 
-    // Unmistakable classic Catan vector-painted terrain gradients & handcrafted landscape motifs
+    // Hand-painted Candlelit Tavern Catan gouache hexes + procedural Desert/Gold/Lake/Sea
     val gradColors = classicTerrainGradientColors(hex.terrain)
     val terrainAccent = gothicTerrainAccent(hex.terrain)
+    val hexBitmap = hexBitmaps[hex.terrain]
 
     clipPath(hexPath) {
-        drawPath(
-            path = hexPath,
-            brush = Brush.linearGradient(
-                colors = gradColors,
-                start = Offset(cx - 54f, cy - 54f),
-                end = Offset(cx + 54f, cy + 54f)
-            )
-        )
+        if (hexBitmap != null && hex.corners.isNotEmpty()) {
+            // Compute exact hex bounds and apply a 1.12x bleed scale so painted art fills the hex cleanly edge-to-edge
+            var minX = Float.MAX_VALUE
+            var maxX = -Float.MAX_VALUE
+            var minY = Float.MAX_VALUE
+            var maxY = -Float.MAX_VALUE
+            hex.corners.forEach { pt ->
+                if (pt.x < minX) minX = pt.x
+                if (pt.x > maxX) maxX = pt.x
+                if (pt.y < minY) minY = pt.y
+                if (pt.y > maxY) maxY = pt.y
+            }
+            val span = maxOf(maxX - minX, maxY - minY) * 1.12f
+            val halfSpan = span / 2f
+            val dstSize = IntSize(span.roundToInt().coerceAtLeast(1), span.roundToInt().coerceAtLeast(1))
+            val dstOffset = IntOffset((cx - halfSpan).roundToInt(), (cy - halfSpan).roundToInt())
 
-        drawClassicCatanTerrainArt(
-            terrain = hex.terrain,
-            cx = cx,
-            cy = cy,
-            hexSeed = hex.id
-        )
+            // Organic tile variation while keeping mountains/terraced hills/wheat rows upright under top-left light
+            val mirrorX = when (hex.terrain) {
+                TerrainType.FOREST, TerrainType.PASTURE -> if ((hex.id / 6) % 2 == 1) -1f else 1f
+                else -> if (hex.id % 2 == 1) -1f else 1f
+            }
+            val rotDeg = when (hex.terrain) {
+                TerrainType.FOREST, TerrainType.PASTURE -> (hex.id % 6) * 60f
+                else -> 0f
+            }
+            withTransform({
+                if (rotDeg != 0f) rotate(degrees = rotDeg, pivot = Offset(cx, cy))
+                if (mirrorX < 0f) scale(scaleX = -1f, scaleY = 1f, pivot = Offset(cx, cy))
+            }) {
+                drawImage(
+                    image = hexBitmap,
+                    dstOffset = dstOffset,
+                    dstSize = dstSize,
+                    filterQuality = FilterQuality.Medium
+                )
+            }
+
+            // Subtle biome hue-lock glaze so every resource biome stays unmistakable at a quick glance
+            drawPath(
+                path = hexPath,
+                color = gradColors[1].copy(alpha = 0.14f)
+            )
+            // Subtle dark center-clearing shadow behind the number chit for effortless legibility
+            if (hex.number != null) {
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        0.0f to Color(0x6409070B),
+                        0.58f to Color(0x2C09070B),
+                        1.0f to Color.Transparent,
+                        center = Offset(cx, cy),
+                        radius = 34f
+                    ),
+                    radius = 34f,
+                    center = Offset(cx, cy)
+                )
+            }
+        } else {
+            drawPath(
+                path = hexPath,
+                brush = Brush.linearGradient(
+                    colors = gradColors,
+                    start = Offset(cx - 54f, cy - 54f),
+                    end = Offset(cx + 54f, cy + 54f)
+                )
+            )
+
+            drawClassicCatanTerrainArt(
+                terrain = hex.terrain,
+                cx = cx,
+                cy = cy,
+                hexSeed = hex.id
+            )
+        }
 
         // Warm candlelit edge shading so hex tiles feel recessed into a dark walnut tabletop
         if (hex.terrain != TerrainType.SEA) {
@@ -2164,10 +2424,10 @@ private fun DrawScope.drawPainterlyHex(
                 path = hexPath,
                 brush = Brush.radialGradient(
                     0.0f to Color.Transparent,
-                    0.62f to Color(0x160A0609),
-                    1.0f to Color(0x5807050A),
+                    0.62f to Color(0x180A0609),
+                    1.0f to Color(0x5E07050A),
                     center = Offset(cx, cy),
-                    radius = 64f
+                    radius = 65f
                 )
             )
         }
@@ -2195,26 +2455,54 @@ private fun DrawScope.drawPainterlyHex(
             drawGothicTerrainSilhouette(TerrainType.LAKE, cx, cy + 2.5f, radius = 8.2f)
         }
 
-        // Soft antique-bronze inner bevel framing each twilight hex
-        drawPath(
-            path = hexPath,
-            color = if (hex.terrain == TerrainType.SEA) {
-                Color(0xFF467396).copy(alpha = 0.22f)
-            } else {
-                Color(0xFFB8925A).copy(alpha = 0.24f)
-            },
-            style = Stroke(width = if (hex.terrain == TerrainType.SEA) 1.2f else 2.2f)
-        )
+        // 3D Physical Tile Depth: directional top-left candlelit bevel highlight & bottom-right walnut shadow bevel
+        if (hex.terrain == TerrainType.SEA) {
+            drawPath(
+                path = hexPath,
+                color = Color(0xFF467396).copy(alpha = 0.22f),
+                style = Stroke(width = 1.2f)
+            )
+        } else if (hex.corners.size >= 6) {
+            val lightX = -0.707f
+            val lightY = -0.707f
+            for (i in 0 until hex.corners.size) {
+                val p1 = hex.corners[i]
+                val p2 = hex.corners[(i + 1) % hex.corners.size]
+                val mx = (p1.x + p2.x) * 0.5f
+                val my = (p1.y + p2.y) * 0.5f
+                val ox = mx - cx
+                val oy = my - cy
+                val oLen = hypot(ox, oy).coerceAtLeast(1f)
+                val dot = (ox / oLen) * lightX + (oy / oLen) * lightY
+                if (dot > 0.12f) {
+                    drawLine(
+                        color = Color(0xFFEED5A8).copy(alpha = (0.24f + 0.18f * dot).coerceIn(0f, 0.44f)),
+                        start = Offset(p1.x, p1.y),
+                        end = Offset(p2.x, p2.y),
+                        strokeWidth = 2.6f,
+                        cap = StrokeCap.Round
+                    )
+                } else if (dot < -0.12f) {
+                    drawLine(
+                        color = Color(0xFF060408).copy(alpha = (0.40f + 0.20f * (-dot)).coerceIn(0f, 0.65f)),
+                        start = Offset(p1.x, p1.y),
+                        end = Offset(p2.x, p2.y),
+                        strokeWidth = 3.0f,
+                        cap = StrokeCap.Round
+                    )
+                }
+            }
+        }
     }
 
-    // Crisp dark walnut-obsidian tile seam separating physical cardboard hexes
+    // Crisp deep physical cardboard tile seam separating die-cut hexes
     drawPath(
         path = hexPath,
-        color = if (hex.terrain == TerrainType.SEA) Color(0xFF081220).copy(alpha = 0.72f) else Color(0xFF100C13),
-        style = Stroke(width = if (hex.terrain == TerrainType.SEA) 1.3f else 2.4f)
+        color = if (hex.terrain == TerrainType.SEA) Color(0xFF081220).copy(alpha = 0.72f) else Color(0xFF0B0806),
+        style = Stroke(width = if (hex.terrain == TerrainType.SEA) 1.3f else 2.6f, join = StrokeJoin.Round)
     )
 
-    // Persistent blood-crimson hazard tint on robbed hex
+    // Persistent smoldering crimson hazard tint on robbed hex
     if (isRobbed) {
         drawPath(
             path = hexPath,
@@ -2251,9 +2539,9 @@ private fun DrawScope.drawPainterlyHex(
             center = Offset(cx + 1.8f + tokenLift * 1.6f, cy + 1.4f + tokenLift * 2.2f)
         )
 
-        // Outer dark forged-iron coin collar
+        // Outer dark smoked-walnut coin collar
         drawCircle(
-            color = Color(0xFF120E14),
+            color = Color(0xFF120E0B),
             radius = tokenR + 1.4f,
             center = Offset(cx, tokenCy)
         )
@@ -2391,12 +2679,18 @@ private fun DrawScope.drawBuildingPiece(
     scale: Float = 1f
 ) {
     val outlineInk = pal.outline
-    val shadowRx = (if (b.type == BuildingType.CITY) 18f else 14f) * (1f + lift * 0.015f)
-    val shadowAlpha = (0.60f - lift * 0.022f).coerceIn(0.24f, 0.62f)
+    val shadowRx = (if (b.type == BuildingType.CITY) 18.5f else 14.5f) * (1f + lift * 0.015f)
+    val shadowAlpha = (0.62f - lift * 0.022f).coerceIn(0.24f, 0.64f)
+    // Dual grounded tabletop shadow (soft ambient penumbra + crisp contact umbra)
+    drawOval(
+        color = Color.Black.copy(alpha = shadowAlpha * 0.42f),
+        topLeft = Offset(x - shadowRx * 1.22f + 2.6f + lift * 0.28f, y + 5.8f + lift * 0.16f),
+        size = Size(shadowRx * 2.44f, 13.5f + lift * 0.14f)
+    )
     drawOval(
         color = Color.Black.copy(alpha = shadowAlpha),
-        topLeft = Offset(x - shadowRx + 2.0f + lift * 0.22f, y + 6.5f + lift * 0.14f),
-        size = Size(shadowRx * 2f, 11f + lift * 0.12f)
+        topLeft = Offset(x - shadowRx + 1.8f + lift * 0.20f, y + 6.8f + lift * 0.14f),
+        size = Size(shadowRx * 2f, 10.6f + lift * 0.12f)
     )
     withTransform({
         translate(left = x, top = y - lift)
@@ -2406,7 +2700,7 @@ private fun DrawScope.drawBuildingPiece(
         translate(left = -x, top = -y)
     }) {
     if (b.type == BuildingType.SETTLEMENT) {
-        // Gothic Steep-Pitched Manor Settlement Piece (vivid player hue + dark iron trim + candlelit lancet arch)
+        // Tactile Painted-Wood Classic Catan Settlement Piece with warm candlelit hearth window
         val houseSilhouette = Path().apply {
             moveTo(x - 10.8f, y + 9.4f)
             lineTo(x - 10.8f, y - 1.2f)
@@ -2447,17 +2741,33 @@ private fun DrawScope.drawBuildingPiece(
             close()
         }
         drawPath(sideWall, color = pal.roof)
-        // Gothic arched candlelit doorway/window on front facade
-        val lancet = Path().apply {
-            moveTo(x - 5.4f, y + 6.4f)
-            lineTo(x - 5.4f, y + 1.4f)
-            quadraticTo(x - 3.6f, y - 1.8f, x - 1.8f, y + 1.4f)
-            lineTo(x - 1.8f, y + 6.4f)
-            close()
-        }
-        drawPath(lancet, color = Color(0xFF1A121C))
-        drawPath(lancet, color = Color(0xFFF6D28B).copy(alpha = 0.85f), style = Stroke(width = 0.9f))
-        // Crisp tarnished-iron contour & corner bevel
+        // Subtle carved wooden plinth edge along base of house
+        drawLine(
+            color = Color(0xFF140D08).copy(alpha = 0.50f),
+            start = Offset(x - 10.4f, y + 8.6f),
+            end = Offset(x + 3.2f, y + 8.6f),
+            strokeWidth = 1.6f
+        )
+        // Warm candlelit hearth window on front wooden facade
+        drawRoundRect(
+            color = Color(0xFF1F140C),
+            topLeft = Offset(x - 6.0f, y + 0.4f),
+            size = Size(5.0f, 5.4f),
+            cornerRadius = CornerRadius(1.2f, 1.2f)
+        )
+        drawRoundRect(
+            color = Color(0xFFFFD88A).copy(alpha = 0.90f),
+            topLeft = Offset(x - 5.2f, y + 1.2f),
+            size = Size(3.4f, 3.8f),
+            cornerRadius = CornerRadius(0.7f, 0.7f)
+        )
+        drawLine(
+            color = Color(0xFF2B1C10),
+            start = Offset(x - 3.5f, y + 1.0f),
+            end = Offset(x - 3.5f, y + 5.2f),
+            strokeWidth = 0.7f
+        )
+        // Crisp wooden contour & corner bevel
         drawPath(houseSilhouette, color = pal.dark, style = Stroke(width = 1.5f, join = StrokeJoin.Round))
         drawLine(
             color = pal.dark.copy(alpha = 0.78f),
@@ -2465,7 +2775,7 @@ private fun DrawScope.drawBuildingPiece(
             end = Offset(x + 3.2f, y + 9.4f),
             strokeWidth = 1.25f
         )
-        // Moonlit forged ridge highlight
+        // Warm candlelit painted-wood roof ridge sheen
         val ridgeHighlight = Path().apply {
             moveTo(x - 10.0f, y - 1.4f)
             lineTo(x - 1.8f, y - 12.1f)
@@ -2473,11 +2783,11 @@ private fun DrawScope.drawBuildingPiece(
         }
         drawPath(
             path = ridgeHighlight,
-            color = Color(0xFFF2EAE0).copy(alpha = 0.84f),
-            style = Stroke(width = 1.5f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            color = Color(0xFFF8E6C6).copy(alpha = 0.86f),
+            style = Stroke(width = 1.6f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
     } else {
-        // Gothic Citadel Keep City Piece (Steep Spire Tower + Lower Hall + Twin Candlelit Lancet Windows)
+        // Tactile Painted-Wood Classic Catan City Piece (Carved Keep + Lower Hall + Glowing Hearth Windows)
         val citySilhouette = Path().apply {
             moveTo(x - 14.8f, y + 10.0f)
             lineTo(x - 14.8f, y - 10.8f)
@@ -2529,27 +2839,45 @@ private fun DrawScope.drawBuildingPiece(
             close()
         }
         drawPath(wingSide, color = pal.roof)
-        // Twin candlelit gothic lancet windows on keep tower
-        listOf(-10.8f to -5.4f, -6.8f to -5.4f).forEach { (wx, wy) ->
+        // Subtle carved wooden plinth edge along city base
+        drawLine(
+            color = Color(0xFF140D08).copy(alpha = 0.52f),
+            start = Offset(x - 14.2f, y + 9.2f),
+            end = Offset(x + 7.6f, y + 9.2f),
+            strokeWidth = 1.6f
+        )
+        // Warm candlelit hearth windows on keep tower + lower hall
+        listOf(-11.0f to -5.4f, -6.8f to -5.4f).forEach { (wx, wy) ->
             drawRoundRect(
-                color = Color(0xFF19121D),
+                color = Color(0xFF1F140C),
                 topLeft = Offset(x + wx, y + wy),
-                size = Size(2.4f, 6.2f),
-                cornerRadius = CornerRadius(1.2f, 1.2f)
+                size = Size(2.8f, 6.0f),
+                cornerRadius = CornerRadius(1.0f, 1.0f)
             )
-            drawLine(
-                color = Color(0xFFF6D28B).copy(alpha = 0.88f),
-                start = Offset(x + wx + 1.2f, y + wy + 1.1f),
-                end = Offset(x + wx + 1.2f, y + wy + 5.1f),
-                strokeWidth = 1.0f,
-                cap = StrokeCap.Round
+            drawRoundRect(
+                color = Color(0xFFFFD88A).copy(alpha = 0.92f),
+                topLeft = Offset(x + wx + 0.6f, y + wy + 0.7f),
+                size = Size(1.6f, 4.6f),
+                cornerRadius = CornerRadius(0.6f, 0.6f)
             )
         }
-        // Crisp contour & vertical masonry seam lines
+        drawRoundRect(
+            color = Color(0xFF1F140C),
+            topLeft = Offset(x + 0.8f, y + 2.2f),
+            size = Size(3.6f, 4.0f),
+            cornerRadius = CornerRadius(0.9f, 0.9f)
+        )
+        drawRoundRect(
+            color = Color(0xFFFFD88A).copy(alpha = 0.86f),
+            topLeft = Offset(x + 1.4f, y + 2.8f),
+            size = Size(2.4f, 2.8f),
+            cornerRadius = CornerRadius(0.5f, 0.5f)
+        )
+        // Crisp contour & vertical seam lines
         drawPath(citySilhouette, color = pal.dark, style = Stroke(width = 1.55f, join = StrokeJoin.Round))
         drawLine(pal.dark.copy(alpha = 0.78f), Offset(x - 2.8f, y - 10.8f), Offset(x - 2.8f, y + 10.0f), 1.25f)
         drawLine(pal.dark.copy(alpha = 0.78f), Offset(x + 7.8f, y - 0.6f), Offset(x + 7.8f, y + 10.0f), 1.25f)
-        // Moonlit forged-iron spire highlights
+        // Warm candlelit painted-wood spire & roof ridge highlights
         val crownHighlight = Path().apply {
             moveTo(x - 14.0f, y - 10.8f)
             lineTo(x - 8.0f, y - 20.4f)
@@ -2560,8 +2888,8 @@ private fun DrawScope.drawBuildingPiece(
         }
         drawPath(
             path = crownHighlight,
-            color = Color(0xFFF0E6D8).copy(alpha = 0.76f),
-            style = Stroke(width = 1.45f, cap = StrokeCap.Round, join = StrokeJoin.Round)
+            color = Color(0xFFF8E6C6).copy(alpha = 0.82f),
+            style = Stroke(width = 1.55f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
     }
     }
@@ -2578,29 +2906,29 @@ private fun DrawScope.drawRobberFigurine(
         scale(scaleX = scale, scaleY = scale, pivot = Offset.Zero)
     }) {
         if (drawBaseShadow) {
-            // Deep obsidian shadow cast beneath the hooded figure
+            // Deep tabletop shadow cast beneath the carved ebony robber pawn
             drawOval(
-                color = Color.Black.copy(alpha = 0.72f),
-                topLeft = Offset(-14f, 9.8f),
-                size = Size(29.5f, 10.2f)
+                color = Color.Black.copy(alpha = 0.74f),
+                topLeft = Offset(-14.2f, 9.8f),
+                size = Size(30.0f, 10.4f)
             )
         }
-        // Gothic Hooded Obsidian & Blood-Crimson Robber Pawn
-        // Blackened forged-iron base flange
+        // Carved Ebony & Antique-Bronze Hooded Tavern Robber Pawn
+        // Turned dark-ebony wood base flange
         drawOval(
             brush = Brush.horizontalGradient(
-                listOf(Color(0xFF4B4254), Color(0xFF221D28), Color(0xFF0E0B12))
+                listOf(Color(0xFF4A3D32), Color(0xFF211A15), Color(0xFF0C0908))
             ),
             topLeft = Offset(-12.4f, 7.6f),
             size = Size(24.8f, 8.8f)
         )
         drawOval(
-            color = Color(0xFF09070C),
+            color = Color(0xFF080605),
             topLeft = Offset(-12.4f, 7.6f),
             size = Size(24.8f, 8.8f),
             style = Stroke(width = 1.6f)
         )
-        // Draped gothic cloak body
+        // Draped carved-ebony cloak body
         val cloakBody = Path().apply {
             moveTo(-10.8f, 11.0f)
             quadraticTo(-9.0f, -0.5f, -5.8f, -8.2f)
@@ -2611,27 +2939,27 @@ private fun DrawScope.drawRobberFigurine(
         drawPath(
             path = cloakBody,
             brush = Brush.horizontalGradient(
-                listOf(Color(0xFF3E3547), Color(0xFF1B1622), Color(0xFF0B080F))
+                listOf(Color(0xFF3E332B), Color(0xFF1A1411), Color(0xFF0A0807))
             )
         )
-        drawPath(cloakBody, color = Color(0xFF09070C), style = Stroke(width = 1.6f, join = StrokeJoin.Round))
+        drawPath(cloakBody, color = Color(0xFF080605), style = Stroke(width = 1.6f, join = StrokeJoin.Round))
 
-        // Blood-crimson mantle collar trim
+        // Burnished antique-bronze mantle collar band
         drawOval(
             brush = Brush.horizontalGradient(
-                listOf(Color(0xFFC92C3D), Color(0xFF8C1624), Color(0xFF470B13))
+                listOf(Color(0xFFC49449), Color(0xFF8C632B), Color(0xFF473014))
             ),
             topLeft = Offset(-7.2f, -10.2f),
             size = Size(14.4f, 4.8f)
         )
         drawOval(
-            color = Color(0xFF09070C),
+            color = Color(0xFF0A0807),
             topLeft = Offset(-7.2f, -10.2f),
             size = Size(14.4f, 4.8f),
             style = Stroke(width = 1.1f)
         )
 
-        // Pointed gothic hood cowl & shadowed interior face
+        // Pointed carved-ebony hood cowl & shadowed face recess
         val hoodCowl = Path().apply {
             moveTo(0f, -25.2f)
             quadraticTo(8.8f, -20.5f, 7.6f, -10.2f)
@@ -2642,51 +2970,63 @@ private fun DrawScope.drawRobberFigurine(
         drawPath(
             path = hoodCowl,
             brush = Brush.radialGradient(
-                colors = listOf(Color(0xFF473E52), Color(0xFF1F1A26), Color(0xFF0C0910)),
+                colors = listOf(Color(0xFF4A3D33), Color(0xFF1F1814), Color(0xFF0B0807)),
                 center = Offset(-2.4f, -18.5f),
                 radius = 12f
             )
         )
-        drawPath(hoodCowl, color = Color(0xFF09070C), style = Stroke(width = 1.5f, join = StrokeJoin.Round))
-        // Pitch-black hood shadow recess + faint moonlight rim
+        drawPath(hoodCowl, color = Color(0xFF080605), style = Stroke(width = 1.5f, join = StrokeJoin.Round))
+        // Deep shadow recess inside cowl + warm candlelight rim gleam along carved ebony shoulder/hood
         drawOval(
-            color = Color(0xFF050407),
+            color = Color(0xFF050404),
             topLeft = Offset(-3.8f, -19.2f),
             size = Size(7.6f, 8.6f)
         )
         drawLine(
-            color = Color(0xFFDAD0C5).copy(alpha = 0.34f),
+            color = Color(0xFFEAD4B0).copy(alpha = 0.42f),
             start = Offset(-5.6f, 6.2f),
             end = Offset(-3.2f, -5.2f),
             strokeWidth = 1.6f,
             cap = StrokeCap.Round
         )
         drawLine(
-            color = Color(0xFFDAD0C5).copy(alpha = 0.42f),
+            color = Color(0xFFEAD4B0).copy(alpha = 0.50f),
             start = Offset(-0.6f, -24.2f),
             end = Offset(-5.4f, -15.4f),
-            strokeWidth = 1.3f,
+            strokeWidth = 1.35f,
             cap = StrokeCap.Round
         )
     }
 }
 
-private fun DrawScope.drawBlockedBadge(cx: Float, cy: Float, text: String, labelPaint: Paint) {
+private fun DrawScope.drawBlockedBadge(
+    cx: Float,
+    cy: Float,
+    text: String,
+    labelPaint: Paint,
+    isGoldAward: Boolean = false
+) {
+    val fillCol = if (isGoldAward) Color(0xFF3A2812) else Color(0xFF6B1420)
+    val borderCol = if (isGoldAward) Color(0xFFE6BE67) else Color(0xFFE88692)
     drawRoundRect(
-        color = Color(0xFF9F1239),
+        color = fillCol,
         topLeft = Offset(cx - 44f, cy - 11f),
         size = Size(88f, 22f),
         cornerRadius = CornerRadius(11f, 11f)
     )
     drawRoundRect(
-        color = Color(0xFFFDA4AF),
+        color = borderCol,
         topLeft = Offset(cx - 44f, cy - 11f),
         size = Size(88f, 22f),
         cornerRadius = CornerRadius(11f, 11f),
         style = Stroke(width = 1.6f)
     )
     drawContext.canvas.nativeCanvas.apply {
-        labelPaint.color = android.graphics.Color.rgb(255, 241, 242)
+        labelPaint.color = if (isGoldAward) {
+            android.graphics.Color.rgb(255, 243, 196)
+        } else {
+            android.graphics.Color.rgb(255, 236, 238)
+        }
         labelPaint.textSize = 10.5f
         drawText(text, cx, cy + 4f, labelPaint)
     }
@@ -2728,15 +3068,15 @@ private fun DrawScope.drawShipPiece(
         lineTo(mx - 9.0f, sy + 7.8f)
         close()
     }
-    drawPath(hull, color = Color(0xFF0A080E), style = Stroke(width = 4.4f, join = StrokeJoin.Round))
-    drawPath(hull, color = Color(0xFF281F2E))
-    drawPath(hull, color = Color(0xFFA899B2), style = Stroke(width = 1.15f, join = StrokeJoin.Round))
-    // Tiny warm lantern dot on stern castle
-    drawCircle(color = Color(0xFFF4C578), radius = 1.25f, center = Offset(mx + 10.6f, sy + 1.2f))
+    drawPath(hull, color = Color(0xFF0A0806), style = Stroke(width = 4.4f, join = StrokeJoin.Round))
+    drawPath(hull, color = Color(0xFF3A281D))
+    drawPath(hull, color = Color(0xFFA88964), style = Stroke(width = 1.15f, join = StrokeJoin.Round))
+    // Tiny warm candlelit lantern dot on stern castle
+    drawCircle(color = Color(0xFFF6C878), radius = 1.3f, center = Offset(mx + 10.6f, sy + 1.2f))
 
-    // Forged mast & billowing player-colored gothic sail
-    drawLine(Color(0xFF0A080E), Offset(mx - 0.5f, sy + 2f), Offset(mx - 0.5f, sy - 14.5f), strokeWidth = 3.2f)
-    drawLine(Color(0xFFC2B4C9), Offset(mx - 0.5f, sy + 2f), Offset(mx - 0.5f, sy - 14.5f), strokeWidth = 1.3f)
+    // Carved wooden mast & billowing player-colored sail
+    drawLine(Color(0xFF0A0806), Offset(mx - 0.5f, sy + 2f), Offset(mx - 0.5f, sy - 14.5f), strokeWidth = 3.2f)
+    drawLine(Color(0xFFCBB28E), Offset(mx - 0.5f, sy + 2f), Offset(mx - 0.5f, sy - 14.5f), strokeWidth = 1.3f)
     val sail = Path().apply {
         moveTo(mx - 0.5f, sy - 13.8f)
         quadraticTo(mx + 11.5f, sy - 7.5f, mx + 10.8f, sy + 0.8f)
@@ -2745,7 +3085,7 @@ private fun DrawScope.drawShipPiece(
     }
     drawPath(sail, color = pal.outline, style = Stroke(width = 3.2f, join = StrokeJoin.Round))
     drawPath(sail, color = pal.color)
-    drawPath(sail, color = Color(0xFFF2EAE0).copy(alpha = 0.82f), style = Stroke(width = 1.1f, join = StrokeJoin.Round))
+    drawPath(sail, color = Color(0xFFF8EAD0).copy(alpha = 0.85f), style = Stroke(width = 1.1f, join = StrokeJoin.Round))
     // Tiny heraldic masthead pennant
     val pennant = Path().apply {
         moveTo(mx - 0.5f, sy - 14.5f)
@@ -2783,14 +3123,14 @@ private fun DrawScope.drawPirateFigurine(
             lineTo(-12.0f, 10.2f)
             close()
         }
-        drawPath(hull, color = Color(0xFF08060B), style = Stroke(width = 4.0f, join = StrokeJoin.Round))
-        drawPath(hull, color = Color(0xFF19131F))
+        drawPath(hull, color = Color(0xFF0A0806), style = Stroke(width = 4.0f, join = StrokeJoin.Round))
+        drawPath(hull, color = Color(0xFF1D1511))
         drawPath(hull, color = Color(0xFFD93B4E), style = Stroke(width = 1.65f, join = StrokeJoin.Round))
         drawCircle(color = Color(0xFFF5B962), radius = 1.5f, center = Offset(14.5f, 0.8f))
 
-        // Tall iron mast & crimson-black tattered mainsail
-        drawLine(Color(0xFF0A080E), Offset(-1f, 2.2f), Offset(-1f, -20f), strokeWidth = 3.6f)
-        drawLine(Color(0xFF8C7D94), Offset(-1f, 2.2f), Offset(-1f, -20f), strokeWidth = 1.3f)
+        // Tall dark-timber mast & crimson-black tattered mainsail
+        drawLine(Color(0xFF0A0806), Offset(-1f, 2.2f), Offset(-1f, -20f), strokeWidth = 3.6f)
+        drawLine(Color(0xFF9C876E), Offset(-1f, 2.2f), Offset(-1f, -20f), strokeWidth = 1.3f)
         val sail = Path().apply {
             moveTo(-1f, -18.5f)
             quadraticTo(16f, -12.5f, 14f, -1.2f)
@@ -2828,26 +3168,26 @@ private fun DrawScope.drawCityWallRing(
     )
     val wy = y + 1f - lift
     val r = 21.8f * scale
-    // Dark obsidian stone bastion base ring
+    // Weathered dark-stone bastion base ring
     drawCircle(
-        color = Color(0xFF0D0A12),
+        color = Color(0xFF0E0B08),
         radius = r,
         center = Offset(x, wy),
         style = Stroke(width = 6.2f)
     )
     drawCircle(
-        color = Color(0xFF473E52),
+        color = Color(0xFF54473A),
         radius = r,
         center = Offset(x, wy),
         style = Stroke(width = 3.6f)
     )
-    // 8 gothic battlements / merlons around the bastion perimeter
+    // 8 warm-stone battlements / merlons around the bastion perimeter
     for (i in 0 until 8) {
         val angle = i * (PI / 4.0)
         val bx = x + cos(angle).toFloat() * (r + 1.2f)
         val by = wy + sin(angle).toFloat() * (r + 1.2f)
-        drawCircle(color = Color(0xFF0D0A12), radius = 3.1f * scale, center = Offset(bx, by))
-        drawCircle(color = Color(0xFFB3A6BA), radius = 2.0f * scale, center = Offset(bx, by))
+        drawCircle(color = Color(0xFF0E0B08), radius = 3.1f * scale, center = Offset(bx, by))
+        drawCircle(color = Color(0xFFC4B097), radius = 2.0f * scale, center = Offset(bx, by))
     }
     // Vivid player-colored inner heraldic band
     drawCircle(
@@ -2859,7 +3199,7 @@ private fun DrawScope.drawCityWallRing(
 }
 
 private fun DrawScope.drawMetropolisSpire(x: Float, y: Float, track: CityImprovementTrack) {
-    // Tall gothic cathedral-spire crown above the city keep
+    // Carved gilded crown above the metropolis city keep
     val crown = Path().apply {
         moveTo(x - 12.2f, y - 16.5f)
         lineTo(x - 11.4f, y - 26.8f)
@@ -2870,11 +3210,11 @@ private fun DrawScope.drawMetropolisSpire(x: Float, y: Float, track: CityImprove
         lineTo(x + 12.2f, y - 16.5f)
         close()
     }
-    drawPath(crown, color = Color(0xFF0B0810), style = Stroke(width = 4.6f, join = StrokeJoin.Round))
+    drawPath(crown, color = Color(0xFF0D0A08), style = Stroke(width = 4.6f, join = StrokeJoin.Round))
     drawPath(crown, color = track.accentColor)
     drawPath(crown, color = Color(0xFFF6ECD8), style = Stroke(width = 1.45f, join = StrokeJoin.Round))
     // Jewel crest at the base of the central spire
-    drawCircle(color = Color(0xFF140F1C), radius = 3.0f, center = Offset(x, y - 21.2f))
+    drawCircle(color = Color(0xFF1A140F), radius = 3.0f, center = Offset(x, y - 21.2f))
     drawCircle(color = Color(0xFFFFF3C4), radius = 1.6f, center = Offset(x, y - 21.2f))
 }
 
@@ -2920,10 +3260,10 @@ private fun DrawScope.drawKnightPiece(
             lineTo(x + 5.5f, y - 11.0f)
             close()
         }
-        drawPath(helmCrest, color = Color(0xFF0A080E), style = Stroke(width = 3.0f, join = StrokeJoin.Round))
-        drawPath(helmCrest, color = if (knight.isActive) Color(0xFFE6BE67) else Color(0xFF6B6075))
+        drawPath(helmCrest, color = Color(0xFF0A0807), style = Stroke(width = 3.0f, join = StrokeJoin.Round))
+        drawPath(helmCrest, color = if (knight.isActive) Color(0xFFE6BE67) else Color(0xFF7D6B56))
 
-        // Forged dark-iron riveted shield medallion with vivid player core
+        // Burnished bronze-rimmed shield medallion with vivid player core
         drawCircle(color = pal.outline, radius = 14.0f, center = Offset(x, y))
         drawCircle(
             color = if (knight.isActive) pal.color else pal.dark,
@@ -2931,16 +3271,16 @@ private fun DrawScope.drawKnightPiece(
             center = Offset(x, y)
         )
         drawCircle(
-            color = if (knight.isActive) Color(0xFFF6E7C4) else Color(0xFF867C91),
+            color = if (knight.isActive) Color(0xFFF6E7C4) else Color(0xFFA18E76),
             radius = 11.4f,
             center = Offset(x, y),
             style = Stroke(width = 1.8f)
         )
-        // Four tiny shield rivets
+        // Four tiny antique-brass shield rivets
         for (i in 0 until 4) {
             val angle = i * (PI / 2.0) + (PI / 4.0)
             drawCircle(
-                color = if (knight.isActive) Color(0xFFFBF3E0) else Color(0xFF9C92A8),
+                color = if (knight.isActive) Color(0xFFFBF3E0) else Color(0xFFB5A188),
                 radius = 0.9f,
                 center = Offset(x + cos(angle).toFloat() * 12.6f, y + sin(angle).toFloat() * 12.6f)
             )
@@ -2968,8 +3308,8 @@ private fun DrawScope.drawMerchantFigurine(x: Float, y: Float, pal: PlayerPalett
         lineTo(x - 9.5f, y + 8.5f)
         close()
     }
-    drawPath(cloak, color = Color(0xFF0A080E), style = Stroke(width = 4.2f, join = StrokeJoin.Round))
-    drawPath(cloak, color = Color(0xFF281D2E))
+    drawPath(cloak, color = Color(0xFF0C0907), style = Stroke(width = 4.2f, join = StrokeJoin.Round))
+    drawPath(cloak, color = Color(0xFF2B2018))
     // Gold-embroidered guild stole down center of cloak
     drawLine(
         color = Color(0xFFE6B655),
@@ -2980,7 +3320,7 @@ private fun DrawScope.drawMerchantFigurine(x: Float, y: Float, pal: PlayerPalett
     )
     drawPath(cloak, color = Color(0xFFD9A854), style = Stroke(width = 1.35f, join = StrokeJoin.Round))
     // Player-colored hooded crown crest
-    drawCircle(color = Color(0xFF0A080E), radius = 5.4f, center = Offset(x, y - 14.0f))
+    drawCircle(color = Color(0xFF0C0907), radius = 5.4f, center = Offset(x, y - 14.0f))
     drawCircle(color = pal.color, radius = 4.2f, center = Offset(x, y - 14.0f))
     drawCircle(color = Color(0xFFF6E7C4), radius = 4.2f, center = Offset(x, y - 14.0f), style = Stroke(width = 1.1f))
     // Warm flickering lantern glow at the merchant's right hand

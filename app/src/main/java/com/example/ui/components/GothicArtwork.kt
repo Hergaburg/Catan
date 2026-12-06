@@ -367,44 +367,98 @@ fun DrawScope.drawClassicCatanTerrainArt(
         }
 
         TerrainType.DESERT -> {
-            // Sweeping shadowed tavern-sand dunes
-            val upperDune = Path().apply {
-                moveTo(cx - 60f, cy - 12f)
-                quadraticTo(cx - 18f * mirror, cy - 36f, cx + 14f * mirror, cy - 16f)
-                quadraticTo(cx + 38f * mirror, cy - 28f, cx + 60f, cy - 10f)
-                lineTo(cx + 60f, cy + 4f)
-                lineTo(cx - 60f, cy + 4f)
+            // Layered gouache wind-sculpted tavern-sand dunes with sunlit crests & deep umber slip-faces
+            val mesaRidge = Path().apply {
+                moveTo(cx - 58f, cy - 28f)
+                lineTo(cx - 32f * mirror, cy - 42f)
+                lineTo(cx - 8f * mirror, cy - 38f)
+                lineTo(cx + 12f * mirror, cy - 46f)
+                lineTo(cx + 38f * mirror, cy - 34f)
+                lineTo(cx + 58f, cy - 24f)
+                lineTo(cx + 58f, cy - 10f)
+                lineTo(cx - 58f, cy - 10f)
                 close()
             }
-            drawPath(upperDune, color = Color(0xFF8F7754).copy(alpha = 0.48f))
+            drawPath(mesaRidge, color = Color(0xFF5A452D).copy(alpha = 0.52f))
+
+            val upperDune = Path().apply {
+                moveTo(cx - 62f, cy - 10f)
+                quadraticTo(cx - 20f * mirror, cy - 36f, cx + 14f * mirror, cy - 16f)
+                quadraticTo(cx + 38f * mirror, cy - 26f, cx + 62f, cy - 8f)
+                lineTo(cx + 62f, cy + 12f)
+                lineTo(cx - 62f, cy + 12f)
+                close()
+            }
+            drawPath(upperDune, color = Color(0xFF8C724F).copy(alpha = 0.56f))
+
+            // Warm candlelit dune ridge highlight
+            val upperCrest = Path().apply {
+                moveTo(cx - 54f, cy - 14f)
+                quadraticTo(cx - 20f * mirror, cy - 35f, cx + 14f * mirror, cy - 16f)
+                quadraticTo(cx + 36f * mirror, cy - 25f, cx + 54f, cy - 10f)
+            }
+            drawPath(
+                upperCrest,
+                color = Color(0xFFC4A778).copy(alpha = 0.45f),
+                style = Stroke(width = 2.0f, cap = StrokeCap.Round)
+            )
 
             val lowerDune = Path().apply {
-                moveTo(cx - 60f, cy + 16f)
-                quadraticTo(cx - 14f * mirror, cy - 2f, cx + 24f * mirror, cy + 18f)
-                quadraticTo(cx + 42f * mirror, cy + 26f, cx + 60f, cy + 16f)
-                lineTo(cx + 60f, cy + 60f)
-                lineTo(cx - 60f, cy + 60f)
+                moveTo(cx - 62f, cy + 16f)
+                quadraticTo(cx - 14f * mirror, cy - 2f, cx + 24f * mirror, cy + 16f)
+                quadraticTo(cx + 44f * mirror, cy + 24f, cx + 62f, cy + 14f)
+                lineTo(cx + 62f, cy + 62f)
+                lineTo(cx - 62f, cy + 62f)
                 close()
             }
-            drawPath(lowerDune, color = Color(0xFF4C3B26).copy(alpha = 0.56f))
+            drawPath(lowerDune, color = Color(0xFF43321F).copy(alpha = 0.64f))
 
-            // Muted candlelight wind-carved sand ripple lines
-            listOf(-26f, 2f, 30f).forEach { ry ->
+            // Wind-carved sand ripple lines across the twilight dunes
+            listOf(-26f, 2f, 28f, 40f).forEachIndexed { idx, ry ->
                 val ripple = Path().apply {
                     moveTo(cx - 46f, cy + ry)
-                    quadraticTo(cx - 12f * mirror, cy + ry - 8f, cx + 18f * mirror, cy + ry + 3f)
-                    quadraticTo(cx + 38f * mirror, cy + ry + 7f, cx + 48f, cy + ry - 2f)
+                    quadraticTo(cx - 12f * mirror, cy + ry - 7.5f, cx + 18f * mirror, cy + ry + 3f)
+                    quadraticTo(cx + 38f * mirror, cy + ry + 6.5f, cx + 48f, cy + ry - 2f)
                 }
                 drawPath(
                     ripple,
-                    color = Color(0xFFB09872).copy(alpha = 0.42f),
-                    style = Stroke(width = 1.4f, cap = StrokeCap.Round)
+                    color = Color(0xFFB59B72).copy(alpha = if (idx % 2 == 0) 0.38f else 0.28f),
+                    style = Stroke(width = if (idx == 1) 1.5f else 1.2f, cap = StrokeCap.Round)
                 )
+            }
+
+            // Tiny desert stones & dry scrub tufts tucked near the outer rim
+            listOf(
+                Triple(-34f * mirror, -24f, 3.0f),
+                Triple(32f * mirror, -20f, 2.4f),
+                Triple(-30f * mirror, 26f, 2.8f),
+                Triple(28f * mirror, 24f, 2.2f)
+            ).forEach { (sx, sy, sr) ->
+                drawCircle(color = Color(0xFF2B2014).copy(alpha = 0.65f), radius = sr + 0.8f, center = Offset(cx + sx + 0.8f, cy + sy + 1.0f))
+                drawCircle(color = Color(0xFF7B6343).copy(alpha = 0.72f), radius = sr, center = Offset(cx + sx, cy + sy))
             }
         }
 
         TerrainType.GOLD -> {
-            // Winding twilight teal-slate river curving through smoked burnished-gold hills
+            // Terraced ochre & burnished-gold canyon ledges flanking the placer river
+            val upperBank = Path().apply {
+                moveTo(cx - 60f, cy - 36f)
+                quadraticTo(cx - 10f * mirror, cy - 50f, cx + 52f, cy - 26f)
+                lineTo(cx + 60f, cy - 6f)
+                lineTo(cx - 60f, cy - 12f)
+                close()
+            }
+            drawPath(upperBank, color = Color(0xFF5C431C).copy(alpha = 0.50f))
+            val lowerBank = Path().apply {
+                moveTo(cx - 60f, cy + 20f)
+                quadraticTo(cx + 12f * mirror, cy + 8f, cx + 60f, cy + 28f)
+                lineTo(cx + 60f, cy + 60f)
+                lineTo(cx - 60f, cy + 60f)
+                close()
+            }
+            drawPath(lowerBank, color = Color(0xFF3E2B10).copy(alpha = 0.56f))
+
+            // Winding twilight teal-slate river curving through burnished-gold gravel bars
             val river = Path().apply {
                 moveTo(cx - 44f * mirror, cy - 42f)
                 cubicTo(
@@ -418,57 +472,71 @@ fun DrawScope.drawClassicCatanTerrainArt(
                     cx - 38f * mirror, cy + 48f
                 )
             }
-            drawPath(river, color = Color(0xFF124559).copy(alpha = 0.85f), style = Stroke(width = 12.5f, cap = StrokeCap.Round))
-            drawPath(river, color = Color(0xFF2E7996).copy(alpha = 0.82f), style = Stroke(width = 7.0f, cap = StrokeCap.Round))
-            drawPath(river, color = Color(0xFF7EBAD1).copy(alpha = 0.50f), style = Stroke(width = 1.8f, cap = StrokeCap.Round))
+            drawPath(river, color = Color(0xFF2B2012).copy(alpha = 0.72f), style = Stroke(width = 16.5f, cap = StrokeCap.Round))
+            drawPath(river, color = Color(0xFF103E50).copy(alpha = 0.90f), style = Stroke(width = 12.2f, cap = StrokeCap.Round))
+            drawPath(river, color = Color(0xFF2B7591).copy(alpha = 0.84f), style = Stroke(width = 6.8f, cap = StrokeCap.Round))
+            drawPath(river, color = Color(0xFF91C9DE).copy(alpha = 0.55f), style = Stroke(width = 1.7f, cap = StrokeCap.Round))
 
-            // Warm candlelight gold nugget glints along the riverbanks
+            // Warm candlelight gold nugget glints & ore facets along the riverbanks
             listOf(
                 Offset(cx - 28f * mirror, cy - 22f),
                 Offset(cx + 26f * mirror, cy - 24f),
                 Offset(cx - 34f * mirror, cy + 10f),
                 Offset(cx + 32f * mirror, cy + 16f),
-                Offset(cx + 18f * mirror, cy + 34f)
+                Offset(cx + 18f * mirror, cy + 34f),
+                Offset(cx - 16f * mirror, cy + 36f)
             ).forEach { g ->
-                drawCircle(color = Color(0xFFE6C56E), radius = 2.8f, center = g)
-                drawLine(Color(0xFFF0D992).copy(alpha = 0.85f), Offset(g.x - 4.6f, g.y), Offset(g.x + 4.6f, g.y), strokeWidth = 1.0f, cap = StrokeCap.Round)
-                drawLine(Color(0xFFF0D992).copy(alpha = 0.85f), Offset(g.x, g.y - 4.6f), Offset(g.x, g.y + 4.6f), strokeWidth = 1.0f, cap = StrokeCap.Round)
+                drawCircle(color = Color(0x44F2C55C), radius = 5.6f, center = g)
+                drawCircle(color = Color(0xFFEBC86C), radius = 2.7f, center = g)
+                drawLine(Color(0xFFF7E4A6).copy(alpha = 0.85f), Offset(g.x - 4.8f, g.y), Offset(g.x + 4.8f, g.y), strokeWidth = 1.0f, cap = StrokeCap.Round)
+                drawLine(Color(0xFFF7E4A6).copy(alpha = 0.85f), Offset(g.x, g.y - 4.8f), Offset(g.x, g.y + 4.8f), strokeWidth = 1.0f, cap = StrokeCap.Round)
             }
         }
 
         TerrainType.LAKE -> {
-            // Moonlit deep-cerulean alpine water ripples
+            // Layered alpine lake depth rings + dark shoreline boulders around outer hex perimeter
             drawCircle(
-                color = Color(0xFF3E7E99).copy(alpha = 0.28f),
+                color = Color(0xFF0A2433).copy(alpha = 0.55f),
+                radius = 45f,
+                center = Offset(cx, cy)
+            )
+            drawCircle(
+                color = Color(0xFF2E6B85).copy(alpha = 0.34f),
                 radius = 40f,
                 center = Offset(cx, cy),
-                style = Stroke(width = 1.9f)
+                style = Stroke(width = 2.4f)
             )
             drawCircle(
-                color = Color(0xFF6DA6BF).copy(alpha = 0.34f),
-                radius = 31f,
+                color = Color(0xFF6DA6BF).copy(alpha = 0.36f),
+                radius = 32f,
                 center = Offset(cx, cy),
-                style = Stroke(width = 1.3f)
+                style = Stroke(width = 1.4f)
             )
+            // Small dark mossy shoreline stones tucked at the hex rim
+            listOf(-38f to -24f, 36f to -22f, -40f to 22f, 38f to 24f, 0f to -46f, 4f to 46f).forEach { (rx, ry) ->
+                drawCircle(color = Color(0xFF1A2229).copy(alpha = 0.72f), radius = 5.4f, center = Offset(cx + rx, cy + ry))
+                drawCircle(color = Color(0xFF4F606B).copy(alpha = 0.52f), radius = 3.2f, center = Offset(cx + rx - 1.0f, cy + ry - 1.0f))
+            }
             listOf(-26f to -28f, 24f to -26f, -28f to 26f, 26f to 28f).forEach { (wx, wy) ->
                 val wave = Path().apply {
                     moveTo(cx + wx - 11f, cy + wy)
                     quadraticTo(cx + wx - 5.5f, cy + wy - 3.2f, cx + wx, cy + wy)
                     quadraticTo(cx + wx + 5.5f, cy + wy - 3.2f, cx + wx + 11f, cy + wy)
                 }
-                drawPath(wave, color = Color(0xFF7FB3C9).copy(alpha = 0.40f), style = Stroke(width = 1.4f, cap = StrokeCap.Round))
+                drawPath(wave, color = Color(0xFF8CC0D6).copy(alpha = 0.44f), style = Stroke(width = 1.4f, cap = StrokeCap.Round))
             }
         }
 
         TerrainType.SEA -> {
-            // Quiet candlelit midnight-navy ocean wave crests
-            listOf(-18f to -16f, 16f to -8f, -10f to 16f, 18f to 22f).forEach { (wx, wy) ->
+            // Layered twilight ocean swells with faint moonlit foam highlights
+            listOf(-18f to -18f, 16f to -8f, -12f to 16f, 18f to 22f).forEach { (wx, wy) ->
                 val wave = Path().apply {
-                    moveTo(cx + wx - 14f, cy + wy)
-                    quadraticTo(cx + wx - 7f, cy + wy - 3.6f, cx + wx, cy + wy)
-                    quadraticTo(cx + wx + 7f, cy + wy - 3.6f, cx + wx + 14f, cy + wy)
+                    moveTo(cx + wx - 15f, cy + wy)
+                    quadraticTo(cx + wx - 7.5f, cy + wy - 3.8f, cx + wx, cy + wy)
+                    quadraticTo(cx + wx + 7.5f, cy + wy - 3.8f, cx + wx + 15f, cy + wy)
                 }
-                drawPath(wave, color = Color(0xFF4C7A9C).copy(alpha = 0.25f), style = Stroke(width = 1.4f, cap = StrokeCap.Round))
+                drawPath(wave, color = Color(0xFF3E6C8F).copy(alpha = 0.28f), style = Stroke(width = 1.5f, cap = StrokeCap.Round))
+                drawPath(wave, color = Color(0xFF8CB4D4).copy(alpha = 0.16f), style = Stroke(width = 0.8f, cap = StrokeCap.Round))
             }
         }
     }

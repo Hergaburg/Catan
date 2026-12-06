@@ -67,6 +67,7 @@ import com.example.ui.theme.Rose950
 import com.example.ui.theme.Slate100
 import com.example.ui.theme.Slate200
 import com.example.ui.theme.Violet400
+import com.example.ui.theme.Violet800
 import com.example.ui.theme.Violet900
 
 /**
@@ -97,7 +98,7 @@ fun OpponentCardAlertOverlay(
         ProgressCardDeck.TRADE -> Color(0xFF6B3A08)
         ProgressCardDeck.POLITICS -> Color(0xFF103F66)
         ProgressCardDeck.SCIENCE -> Color(0xFF0A523B)
-        null -> Color(0xFF3B1D6A)
+        null -> Violet800
     }
     val cardMidColor = alert.progressDeck?.bgColor ?: Violet900
     val categoryLabel = alert.progressDeck?.let { deck ->
@@ -109,9 +110,9 @@ fun OpponentCardAlertOverlay(
             .fillMaxSize()
             .background(
                 Brush.radialGradient(
-                    0.0f to Color(0xFF1B070B).copy(alpha = 0.78f),
-                    0.75f to Color(0xFF090607).copy(alpha = 0.84f),
-                    1.0f to Color(0xFF3B0913).copy(alpha = 0.88f)
+                    0.0f to Color(0xFF17110D).copy(alpha = 0.80f),
+                    0.75f to Color(0xFF0B0807).copy(alpha = 0.86f),
+                    1.0f to Color(0xFF241214).copy(alpha = 0.90f)
                 )
             )
             .clickable(

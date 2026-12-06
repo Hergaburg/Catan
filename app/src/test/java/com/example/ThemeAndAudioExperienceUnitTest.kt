@@ -153,6 +153,11 @@ class ThemeAndAudioExperienceUnitTest {
 
         assertTrue("Classic Catan hero banner resource must exist", R.drawable.img_menu_hero_banner != 0)
         assertTrue("Classic Catan app icon resource must exist", R.drawable.img_catan_app_icon != 0)
+        assertTrue("Painted Forest hex drawable must exist", R.drawable.img_hex_forest != 0)
+        assertTrue("Painted Hills hex drawable must exist", R.drawable.img_hex_hills != 0)
+        assertTrue("Painted Pasture hex drawable must exist", R.drawable.img_hex_pasture != 0)
+        assertTrue("Painted Fields hex drawable must exist", R.drawable.img_hex_fields != 0)
+        assertTrue("Painted Mountains hex drawable must exist", R.drawable.img_hex_mountains != 0)
 
         TerrainType.entries.forEach { terrain ->
             assertTrue("Every terrain must have an opaque accent color", gothicTerrainAccent(terrain).alpha == 1f)

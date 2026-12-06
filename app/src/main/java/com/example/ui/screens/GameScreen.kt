@@ -138,6 +138,9 @@ import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.Rose400
 import com.example.ui.theme.Rose600
 import com.example.ui.theme.Rose950
+import com.example.ui.theme.Sky200
+import com.example.ui.theme.Sky400
+import com.example.ui.theme.Sky800
 import com.example.ui.theme.Slate100
 import com.example.ui.theme.Slate200
 import com.example.ui.theme.Slate300
@@ -146,6 +149,7 @@ import com.example.ui.theme.Slate950
 import com.example.ui.theme.TerracottaBronze
 import com.example.ui.theme.TerracottaDark
 import com.example.ui.theme.Violet400
+import com.example.ui.theme.Violet800
 import com.example.ui.theme.Violet900
 import com.example.viewmodel.AppUiState
 import com.example.viewmodel.GameViewModel
@@ -2182,8 +2186,8 @@ private fun BottomPlayerDock(
                             borderColor = Violet400.copy(alpha = 0.55f),
                             glyphTint = Violet400,
                             badgeText = "$devCount",
-                            badgeBgColor = Color(0xFF3B1D6A),
-                            badgeTextColor = Color(0xFFF3E8FF),
+                            badgeBgColor = Violet800,
+                            badgeTextColor = Slate100,
                             badgeBorderColor = Violet400,
                             contentDescriptionOverride = stringResource(R.string.dev_cards_dock_cd, devCount),
                             height = layoutProfile.primaryCtaHeight,
@@ -2456,8 +2460,8 @@ private fun BottomPlayerDock(
                                 borderColor = if (overHandLimit) Amber400 else Violet400.copy(alpha = 0.55f),
                                 glyphTint = if (overHandLimit) Amber300 else Violet400,
                                 badgeText = stringResource(R.string.progress_cards_dock_count_badge, ordinaryCount),
-                                badgeBgColor = if (overHandLimit) Amber400 else Color(0xFF3B1D6A),
-                                badgeTextColor = if (overHandLimit) Slate950 else Color(0xFFF3E8FF),
+                                badgeBgColor = if (overHandLimit) Amber400 else Violet800,
+                                badgeTextColor = if (overHandLimit) Slate950 else Slate100,
                                 badgeBorderColor = if (overHandLimit) BronzeGoldTrim else Violet400,
                                 contentDescriptionOverride = stringResource(R.string.progress_cards_dock_cd, ordinaryCount),
                                 height = layoutProfile.actionButtonHeight,
@@ -2478,8 +2482,8 @@ private fun BottomPlayerDock(
                                 borderColor = Violet400.copy(alpha = 0.55f),
                                 glyphTint = Violet400,
                                 badgeText = "$devCount",
-                                badgeBgColor = Color(0xFF3B1D6A),
-                                badgeTextColor = Color(0xFFF3E8FF),
+                                badgeBgColor = Violet800,
+                                badgeTextColor = Slate100,
                                 badgeBorderColor = Violet400,
                                 contentDescriptionOverride = stringResource(R.string.dev_cards_dock_cd, devCount),
                                 height = layoutProfile.actionButtonHeight,
@@ -2555,12 +2559,12 @@ private fun BottomPlayerDock(
                                     enabled = canOpenKnights,
                                     highlighted = knightModeActive || hasSmithUpgradePending,
                                     bgColor = if (myKnightsCount > 0) ObsidianMatteSelected else ObsidianMatteRaised,
-                                    borderColor = if (knightModeActive || hasSmithUpgradePending) Color(0xFF60A5FA) else BronzeHairline,
-                                    glyphTint = Color(0xFF60A5FA),
+                                    borderColor = if (knightModeActive || hasSmithUpgradePending) Sky400 else BronzeHairline,
+                                    glyphTint = Sky400,
                                     badgeText = if (myKnightsCount > 0) "$myKnightsCount" else null,
-                                    badgeBgColor = Color(0xFF0F2942),
-                                    badgeTextColor = Color(0xFFE0F2FE),
-                                    badgeBorderColor = Color(0xFF60A5FA),
+                                    badgeBgColor = Sky800,
+                                    badgeTextColor = Sky200,
+                                    badgeBorderColor = Sky400,
                                     contentDescriptionOverride = if (myKnightsCount > 0) {
                                         stringResource(R.string.knights_dock_cd, myKnightsCount)
                                     } else {
