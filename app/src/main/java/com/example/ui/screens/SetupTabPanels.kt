@@ -390,7 +390,7 @@ internal fun ExpansionsSetupTabContent(
                     .testTag("toggle_harbormaster")
             )
             TradersVariantToggleCard(
-                title = "Event Cards",
+                title = "Catan Event Cards",
                 subtitle = "36-card 2d6 deck + New Year reshuffle · Events resolve before production",
                 glyph = AncientGlyph.EVENT_CARD,
                 active = state.tradersConfig.enableEventCards,
@@ -401,7 +401,7 @@ internal fun ExpansionsSetupTabContent(
                     .testTag("toggle_event_cards")
             )
             TradersVariantToggleCard(
-                title = "Fishermen of the Coast",
+                title = "Fishermen of Catan",
                 subtitle = "Lake (2,3,11,12) + 6 coastal Fishing Grounds · Discrete tokens & Old Boot",
                 glyph = AncientGlyph.FISH,
                 active = state.tradersConfig.enableFishermen,

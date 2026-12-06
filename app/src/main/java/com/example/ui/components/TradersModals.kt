@@ -104,25 +104,10 @@ fun FishMarketModalContent(
             .background(ObsidianMatteDeep)
             .border(1.dp, SeaTeal800, AncientShapes.Panel)
     ) {
-        Image(
-            painter = painterResource(id = gothicLakeArtDrawable()),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .matchParentSize()
-                .alpha(0.32f)
-        )
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            ObsidianMatteDeep.copy(alpha = 0.62f),
-                            ObsidianMatteDeep.copy(alpha = 0.90f)
-                        )
-                    )
-                )
+                .background(classicLakeBannerBrush())
         )
         Column(
             modifier = Modifier

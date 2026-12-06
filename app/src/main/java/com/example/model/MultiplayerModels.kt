@@ -184,7 +184,7 @@ data class DiscoveredLanGame(
     val hostName: String,
     val hostAddress: String,
     val port: Int,
-    val expansionLabel: String = "Base Game",
+    val expansionLabel: String = "Base Catan",
     val humanCount: Int = 1,
     val maxPlayers: Int = 4
 )

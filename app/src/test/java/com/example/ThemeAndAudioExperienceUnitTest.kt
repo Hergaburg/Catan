@@ -4,11 +4,12 @@ import com.example.audio.SoundSynthesizer
 import com.example.model.CommodityType
 import com.example.model.ResourceType
 import com.example.model.TerrainType
-import com.example.ui.components.gothicCommodityArtDrawable
-import com.example.ui.components.gothicFogArtDrawable
-import com.example.ui.components.gothicResourceArtDrawable
+import com.example.ui.components.classicCommodityCardBrush
+import com.example.ui.components.classicGoldBannerBrush
+import com.example.ui.components.classicLakeBannerBrush
+import com.example.ui.components.classicResourceCardBrush
+import com.example.ui.components.classicTerrainGradientColors
 import com.example.ui.components.gothicTerrainAccent
-import com.example.ui.components.gothicTerrainArtDrawable
 import com.example.ui.theme.ObsidianMatteDeep
 import com.example.ui.theme.ObsidianMattePanel
 import com.example.ui.theme.Rose600
@@ -89,44 +90,55 @@ class ThemeAndAudioExperienceUnitTest {
     }
 
     @Test
-    fun gothicArtworkMappings_coverAllResourcesCommoditiesAndExpansionTerrains() {
-        val resourceDrawables = ResourceType.entries.map { gothicResourceArtDrawable(it) }
-        assertEquals("All 5 resources should map to distinct gothic oil paintings", 5, resourceDrawables.toSet().size)
-        assertTrue("All resource drawable IDs must be non-zero", resourceDrawables.all { it != 0 })
+    fun classicCatanArtworkMappings_coverAllResourcesCommoditiesAndExpansionTerrains() {
+        fun luma(c: androidx.compose.ui.graphics.Color): Float =
+            0.2126f * c.red + 0.7152f * c.green + 0.0722f * c.blue
 
-        val commodityDrawables = CommodityType.entries.map { gothicCommodityArtDrawable(it) }
-        assertEquals("All 3 commodities should map to distinct gothic oil paintings", 3, commodityDrawables.toSet().size)
-        assertTrue("All commodity drawable IDs must be non-zero", commodityDrawables.all { it != 0 })
-        assertTrue("Commodity paintings should be distinct from resource paintings", commodityDrawables.none { it in resourceDrawables })
-
-        val paintedTerrains = listOf(
-            TerrainType.FOREST,
-            TerrainType.HILLS,
-            TerrainType.PASTURE,
-            TerrainType.FIELDS,
-            TerrainType.MOUNTAINS,
-            TerrainType.DESERT,
-            TerrainType.GOLD,
-            TerrainType.LAKE
-        )
-        val terrainDrawables = paintedTerrains.map { terrain ->
-            val resId = gothicTerrainArtDrawable(terrain)
-            assertNotNull("$terrain must map to a gothic oil painting", resId)
-            resId!!
+        val gradients = TerrainType.entries.map { terrain ->
+            val colors = classicTerrainGradientColors(terrain)
+            assertEquals("$terrain must provide 3 classic gradient stops", 3, colors.size)
+            assertTrue("$terrain gradient stops must be opaque", colors.all { it.alpha == 1f })
+            val midLuma = luma(colors[1])
+            assertTrue(
+                "$terrain midtone ($midLuma) must stay in low-glare Candlelit Tavern twilight range (< 0.36)",
+                midLuma < 0.36f
+            )
+            colors
         }
-        assertEquals("All 8 classic + expansion terrains should map to distinct gothic oil paintings", 8, terrainDrawables.toSet().size)
-        assertEquals(gothicResourceArtDrawable(ResourceType.LUMBER), gothicTerrainArtDrawable(TerrainType.FOREST))
-        assertEquals(gothicResourceArtDrawable(ResourceType.BRICK), gothicTerrainArtDrawable(TerrainType.HILLS))
-        assertEquals(gothicResourceArtDrawable(ResourceType.WOOL), gothicTerrainArtDrawable(TerrainType.PASTURE))
-        assertEquals(gothicResourceArtDrawable(ResourceType.GRAIN), gothicTerrainArtDrawable(TerrainType.FIELDS))
-        assertEquals(gothicResourceArtDrawable(ResourceType.ORE), gothicTerrainArtDrawable(TerrainType.MOUNTAINS))
+        assertEquals(
+            "All 9 classic + expansion terrains must have distinct color palettes",
+            TerrainType.entries.size,
+            gradients.toSet().size
+        )
 
-        val fogDrawable = gothicFogArtDrawable()
-        assertTrue("Fog painting must be non-zero and distinct", fogDrawable != 0 && fogDrawable !in terrainDrawables)
-        assertNull(gothicTerrainArtDrawable(TerrainType.SEA))
+        // Ensure Dusk Moss-Olive Pasture stays clearly brighter & warmer than Deep Pine Forest
+        val forestMid = classicTerrainGradientColors(TerrainType.FOREST)[1]
+        val pastureMid = classicTerrainGradientColors(TerrainType.PASTURE)[1]
+        val forestLuma = luma(forestMid)
+        val pastureLuma = luma(pastureMid)
+        assertTrue(
+            "Pasture ($pastureLuma) must remain visibly brighter than Forest ($forestLuma) for instant readability",
+            pastureLuma > forestLuma + 0.08f
+        )
+        assertTrue(
+            "Pasture should carry warmer olive-meadow tones than cool pine Forest",
+            pastureMid.red > forestMid.red + 0.08f
+        )
+
+        ResourceType.entries.forEach { res ->
+            assertNotNull("$res must provide a classic card brush", classicResourceCardBrush(res))
+        }
+        CommodityType.entries.forEach { comm ->
+            assertNotNull("$comm must provide a classic card brush", classicCommodityCardBrush(comm))
+        }
+        assertNotNull(classicGoldBannerBrush())
+        assertNotNull(classicLakeBannerBrush())
+
+        assertTrue("Classic Catan hero banner resource must exist", R.drawable.img_menu_hero_banner != 0)
+        assertTrue("Classic Catan app icon resource must exist", R.drawable.img_catan_app_icon != 0)
 
         TerrainType.entries.forEach { terrain ->
-            assertTrue("Every terrain must have an opaque gothic accent color", gothicTerrainAccent(terrain).alpha == 1f)
+            assertTrue("Every terrain must have an opaque accent color", gothicTerrainAccent(terrain).alpha == 1f)
         }
     }
 }

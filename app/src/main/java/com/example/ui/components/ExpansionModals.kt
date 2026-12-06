@@ -103,26 +103,10 @@ fun GoldPickerModalContent(
             .background(ObsidianMatteDeep)
             .border(1.dp, BronzeGoldTrim.copy(alpha = 0.65f), AncientShapes.Panel)
     ) {
-        Image(
-            painter = painterResource(id = gothicGoldArtDrawable()),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier
-                .matchParentSize()
-                .alpha(0.38f)
-        )
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(
-                            ObsidianMatteDeep.copy(alpha = 0.86f),
-                            ObsidianMatteDeep.copy(alpha = 0.62f),
-                            ObsidianMatteDeep.copy(alpha = 0.86f)
-                        )
-                    )
-                )
+                .background(classicGoldBannerBrush())
         )
         Text(
             text = "$reason — choose $remainingPicks resource${if (remainingPicks > 1) "s" else ""} from the bank:",
@@ -153,23 +137,10 @@ fun GoldPickerModalContent(
                     .testTag("gold_pick_${res.name.lowercase()}"),
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    painter = painterResource(id = gothicResourceArtDrawable(res)),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize()
-                )
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color(0xFF0A080C).copy(alpha = 0.56f),
-                                    Color(0xFF0A080C).copy(alpha = 0.78f)
-                                )
-                            )
-                        )
+                        .background(classicResourceCardBrush(res))
                 )
                 Column(
                     modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
@@ -1193,25 +1164,11 @@ fun ProgressCardsModalContent(
                     .border(1.2.dp, Amber400.copy(alpha = 0.85f), AncientShapes.Panel)
                     .testTag("faceup_vp_progress_card_$vpIdx")
             ) {
-                Image(
-                    painter = painterResource(id = gothicCommodityArtDrawable(card.deck.track.commodity)),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .alpha(0.30f)
-                )
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(
-                            Brush.horizontalGradient(
-                                listOf(
-                                    ObsidianMatteSelected.copy(alpha = 0.72f),
-                                    ObsidianMatteDeep.copy(alpha = 0.88f)
-                                )
-                            )
-                        )
+                        .alpha(0.45f)
+                        .background(classicCommodityCardBrush(card.deck.track.commodity))
                 )
                 Row(
                     modifier = Modifier
@@ -1323,25 +1280,11 @@ fun ProgressCardsModalContent(
                 .background(ObsidianMatteDeep)
                 .border(1.dp, card.deck.accentColor.copy(alpha = 0.65f), AncientShapes.Panel)
         ) {
-            Image(
-                painter = painterResource(id = gothicCommodityArtDrawable(card.deck.track.commodity)),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .matchParentSize()
-                    .alpha(0.28f)
-            )
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                ObsidianMatteDeep.copy(alpha = 0.68f),
-                                ObsidianMatteDeep.copy(alpha = 0.90f)
-                            )
-                        )
-                    )
+                    .alpha(0.38f)
+                    .background(classicCommodityCardBrush(card.deck.track.commodity))
             )
             Row(
                 modifier = Modifier
@@ -1478,25 +1421,11 @@ fun ProgressCardOverflowModalContent(
                 )
                 .testTag("overflow_card_row_$idx")
         ) {
-            Image(
-                painter = painterResource(id = gothicCommodityArtDrawable(card.deck.track.commodity)),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .matchParentSize()
-                    .alpha(0.26f)
-            )
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                (if (isNewlyDrawn) ObsidianMatteSelected else ObsidianMatteDeep).copy(alpha = 0.72f),
-                                ObsidianMatteDeep.copy(alpha = 0.92f)
-                            )
-                        )
-                    )
+                    .alpha(0.36f)
+                    .background(classicCommodityCardBrush(card.deck.track.commodity))
             )
             Column(
                 modifier = Modifier
@@ -1765,7 +1694,7 @@ fun BarbarianPillageModalContent(
 ) {
     val haptics = rememberAncientHaptics()
     Text(
-        text = "The Barbarians overwhelmed the realm! Because you contributed the fewest active Knights, choose one of your Cities to be reduced to a Settlement:",
+        text = "The Barbarians overwhelmed Catan! Because you contributed the fewest active Knights, choose one of your Cities to be reduced to a Settlement:",
         color = Rose400,
         fontSize = 12.5.sp,
         fontWeight = FontWeight.Bold,
@@ -2075,11 +2004,11 @@ fun BarbarianRewardDeckPickerModalContent(
                 glyph = AncientGlyph.SHIELD,
                 tint = Emerald400,
                 size = 20.dp,
-                contentDescription = "Realm defended"
+                contentDescription = "Catan defended"
             )
             Column {
                 Text(
-                    text = "REALM DEFENDED ($knightStrength vs $barbarianStrength)!",
+                    text = "CATAN DEFENDED ($knightStrength vs $barbarianStrength)!",
                     color = Emerald400,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Black,
@@ -2094,7 +2023,7 @@ fun BarbarianRewardDeckPickerModalContent(
             }
         }
         Text(
-            text = "Because defenders tied for the highest active Knight strength, no Defender of the Realm VP is awarded. Instead, choose which Progress Card deck to draw from:",
+            text = "Because defenders tied for the highest active Knight strength, no Defender of Catan VP is awarded. Instead, choose which Progress Card deck to draw from:",
             color = Slate200,
             fontSize = 11.5.sp,
             lineHeight = 16.sp

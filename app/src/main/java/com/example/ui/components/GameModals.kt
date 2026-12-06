@@ -190,7 +190,7 @@ fun GameModalHost(
         is ActiveModal.StealPicker -> "Steal a Resource"
         is ActiveModal.Details -> "Settler Almanac & Building Costs"
         is ActiveModal.VictoryPoints -> "Victory Points Summary"
-        is ActiveModal.Rules -> "How to Play Hexbound"
+        is ActiveModal.Rules -> "How to Play Catan"
         is ActiveModal.Log -> "Activity Log"
         is ActiveModal.Menu -> "Game Menu"
         is ActiveModal.SaveLoad -> "Local Saves & Auto-Save"
@@ -2757,23 +2757,10 @@ private fun YearOfPlentyModalContent(
                     .clickable { viewModel.pickYearOfPlentyResource(r) },
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    painter = painterResource(id = gothicResourceArtDrawable(r)),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize()
-                )
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color(0xFF0A080C).copy(alpha = 0.56f),
-                                    Color(0xFF0A080C).copy(alpha = 0.80f)
-                                )
-                            )
-                        )
+                        .background(classicResourceCardBrush(r))
                 )
                 Column(
                     modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
@@ -2819,23 +2806,10 @@ private fun MonopolyModalContent(
                     .clickable { viewModel.pickMonopolyResource(r) },
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    painter = painterResource(id = gothicResourceArtDrawable(r)),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize()
-                )
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color(0xFF0A080C).copy(alpha = 0.56f),
-                                    Color(0xFF0A080C).copy(alpha = 0.80f)
-                                )
-                            )
-                        )
+                        .background(classicResourceCardBrush(r))
                 )
                 Column(
                     modifier = Modifier.padding(vertical = 10.dp, horizontal = 4.dp),
@@ -3294,7 +3268,7 @@ private fun RulesModalContent() {
         "Barbarian Raid: Every Barbarian Ship on the Event Die advances the fleet. At step 7, compare Total Active Knight Strength vs Total Cities on the board — defenders win +1 VP; otherwise the weakest defender loses a City.",
         "Traders & Barbarians — Harbormaster: +1 VP target. Count 1 Harbor Point per Settlement and 2 per City on ports. First to 3+ earns +2 VP; strictly more (>) Harbor Points steals it (recalculated after builds, upgrades, and Barbarian pillages).",
         "Traders & Barbarians — Event Cards: 36-card 2d6 deck with New Year above the untouched bottom 5 cards. Resolve the Event first, then Production. Earthquake damages 1 road per player (repair for 1 Lumber + 1 Brick before building new roads).",
-        "Traders & Barbarians — Fishermen of the Coast: Lake (2, 3, 11, 12) replaces Desert + 6 coastal Fishing Grounds (4–6, 8–10). Discrete 1–3 Fish tokens (max 7; no change) buy actions (2–7 fish). Old Boot raises only its holder's VP goal by +1 and can be passed to any player with >= visible VP.",
+        "Traders & Barbarians — Fishermen of Catan: Lake (2, 3, 11, 12) replaces Desert + 6 coastal Fishing Grounds (4–6, 8–10). Discrete 1–3 Fish tokens (max 7; no change) buy actions (2–7 fish). Old Boot raises only its holder's VP goal by +1 and can be passed to any player with >= visible VP.",
         "Traders & Barbarians — Friendly Robber: The Robber and Pirate cannot be placed next to an opponent with ≤ 2 visible VP (≤ 3 visible VP in Cities & Knights). If no legal hex is available, the Robber stays where it was and no one is robbed. Hidden VP dev cards don't remove protection, and 7-roll hand-limit discards still apply normally.",
         "Navigation: Pinch with two fingers (or tap + / -) to zoom in, and drag to pan smoothly around the archipelago."
     )
@@ -3759,7 +3733,7 @@ private fun VictoryModalContent(
             )
             Text(
                 text = if (winner.id == state.localSeatId) {
-                    "Congratulations! ${winner.name} conquered and ruled the Realm of Hexbound!"
+                    "Congratulations! ${winner.name} settled and ruled the Island of Catan!"
                 } else {
                     "${winner.name} reached $winnerGoal Victory Points."
                 },

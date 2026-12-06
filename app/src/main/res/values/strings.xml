@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">Hexbound</string>
+    <string name="app_name">Catan</string>
     <string name="commodities_section_label">COMMODITIES</string>
     <string name="commodities_held_count">%1$d held</string>
     <string name="commodities_tap_to_upgrade">Tap to upgrade</string>

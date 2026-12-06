@@ -341,7 +341,7 @@ private fun SetupCrestBanner(
 
             Image(
                 painter = painterResource(id = R.drawable.img_menu_hero_banner),
-                contentDescription = "Gothic island citadel panorama",
+                contentDescription = "Classic Catan island panorama",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize()
             )
@@ -452,7 +452,7 @@ private fun SetupCrestBanner(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "HEXBOUND",
+                            text = "CATAN",
                             fontFamily = CinzelFontFamily,
                             fontWeight = FontWeight.Black,
                             fontSize = titleFontSize,
@@ -463,7 +463,7 @@ private fun SetupCrestBanner(
                         )
                         if (!compact) {
                             Text(
-                                text = "Trade • Build • Conquer the Realm",
+                                text = "Trade • Build • Settle the Island",
                                 fontFamily = LoraFontFamily,
                                 color = Color(0xFFDCCFC0),
                                 fontSize = 11.sp,
@@ -504,7 +504,7 @@ private fun SetupCrestBanner(
                                 .padding(end = 8.dp)
                         ) {
                             Text(
-                                text = "HEXBOUND",
+                                text = "CATAN",
                                 fontFamily = CinzelFontFamily,
                                 fontWeight = FontWeight.Black,
                                 fontSize = titleFontSize,
@@ -515,7 +515,7 @@ private fun SetupCrestBanner(
                             )
                             if (!compact) {
                                 Text(
-                                    text = "Trade • Build • Conquer the Realm",
+                                    text = "Trade • Build • Settle the Island",
                                     fontFamily = LoraFontFamily,
                                     color = Color(0xFFDCCFC0),
                                     fontSize = 11.sp,

@@ -12,9 +12,9 @@ enum class ExpansionMode(
     val glyph: AncientGlyph
 ) {
     BASE(
-        title = "Base Game",
+        title = "Base Catan",
         shortLabel = "Base",
-        subtitle = "Classic 19-hex island",
+        subtitle = "Classic 19-hex Catan island",
         defaultVp = 10,
         hasSeafarers = false,
         hasCitiesAndKnights = false,

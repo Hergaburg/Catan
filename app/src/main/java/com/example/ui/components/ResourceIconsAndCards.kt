@@ -368,37 +368,22 @@ fun ResourceHandCard(
                 .testTag("res_card_${resource.name.lowercase()}"),
             contentAlignment = Alignment.Center
         ) {
-            // Full-bleed gothic dark oil-painted biome artwork
-            Image(
-                painter = painterResource(id = gothicResourceArtDrawable(resource)),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize()
+            // Clean color-coded classic Catan tabletop card face
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(classicResourceCardBrush(resource))
             )
-            // Smoked-obsidian vertical vignette scrim preserving painted richness while keeping text crisp
+            // Subtle top warm highlight sheen
             Box(
                 modifier = Modifier
                     .matchParentSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color(0x5209070D),
-                                Color(0x8809070D),
-                                Color(0xD809070D)
-                            )
-                        )
-                    )
-            )
-            // Subtle resource-toned gothic glaze
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                resource.fillColor.copy(alpha = if (isGlowing) 0.24f else 0.11f),
+                                gothicResourceAccent(resource).copy(alpha = if (isGlowing) 0.28f else 0.14f),
                                 Color.Transparent,
-                                resource.gradBottom.copy(alpha = 0.22f)
+                                Color(0x5508060B)
                             )
                         )
                     )
@@ -1795,24 +1780,10 @@ private fun FlyingResourceCardItem(
                 .border(1.6.dp, commAccent.copy(alpha = 0.90f), AncientShapes.Button),
             contentAlignment = Alignment.Center
         ) {
-            Image(
-                painter = painterResource(id = gothicCommodityArtDrawable(comm)),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize()
-            )
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0x5809070D),
-                                Color(0xA409070D),
-                                Color(0xDA09070D)
-                            )
-                        )
-                    )
+                    .background(classicCommodityCardBrush(comm))
             )
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1861,24 +1832,10 @@ private fun FlyingResourceCardItem(
                 .border(1.5.dp, res.gradTop.copy(alpha = 0.85f), AncientShapes.Button),
             contentAlignment = Alignment.Center
         ) {
-            Image(
-                painter = painterResource(id = gothicResourceArtDrawable(res)),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize()
-            )
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0x5509070D),
-                                Color(0x9E09070D),
-                                Color(0xD209070D)
-                            )
-                        )
-                    )
+                    .background(classicResourceCardBrush(res))
             )
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1946,24 +1903,10 @@ private fun FlyingStealCardItem(
         contentAlignment = Alignment.Center
     ) {
         if (showResourceFront) {
-            Image(
-                painter = painterResource(id = gothicResourceArtDrawable(anim.resource)),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize()
-            )
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0x5209070D),
-                                Color(0x9C09070D),
-                                Color(0xD609070D)
-                            )
-                        )
-                    )
+                    .background(classicResourceCardBrush(anim.resource))
             )
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 ResourceEmblem(resource = anim.resource, size = 32.dp)
@@ -2076,24 +2019,10 @@ private fun DiscardCardFanItem(
                 .border(1.3.dp, res.gradTop.copy(alpha = 0.82f), AncientShapes.Button),
             contentAlignment = Alignment.Center
         ) {
-            Image(
-                painter = painterResource(id = gothicResourceArtDrawable(res)),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.matchParentSize()
-            )
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(
-                                Color(0x5A09070D),
-                                Color(0xA409070D),
-                                Color(0xD809070D)
-                            )
-                        )
-                    )
+                    .background(classicResourceCardBrush(res))
             )
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 ResourceEmblem(resource = res, size = 24.dp)

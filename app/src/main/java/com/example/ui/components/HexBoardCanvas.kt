@@ -616,11 +616,9 @@ private fun StaticBoardTerrainLayer(
     val bMinY = board.minY
     val bWUnits = (board.maxX - board.minX).coerceAtLeast(1f)
     val bHUnits = (board.maxY - board.minY).coerceAtLeast(1f)
-    val boardArt = rememberGothicBoardArtCache()
 
-    // Render static cartography, oil-painted hexes, coastlines, and iron harbors at 1.0x inside a GPU RenderNode.
-    // Zoom, pan, and shake are applied purely on the GPU layer transform (TransformOrigin.Center),
-    // matching DynamicBoardOverlayLayer exactly while staying strictly clipped by the parent Box.
+    // Render static cartography, vector-painted classic Catan hexes, coastlines, and harbors at 1.0x
+    // inside a GPU RenderNode. Zoom, pan, and shake are applied purely on the GPU layer transform.
     Canvas(
         modifier = Modifier
             .fillMaxSize()
@@ -654,9 +652,7 @@ private fun StaticBoardTerrainLayer(
                             hex = hex,
                             isRobbed = false,
                             tokenLift = 0f,
-                            numberPaint = numberPaint,
-                            terrainArtBitmaps = boardArt.terrainBitmaps,
-                            fogArtBitmap = boardArt.fogBitmap
+                            numberPaint = numberPaint
                         )
                     }
                 }
@@ -668,12 +664,10 @@ private fun StaticBoardTerrainLayer(
                     hex = hex,
                     isRobbed = false,
                     tokenLift = 0f,
-                    numberPaint = numberPaint,
-                    terrainArtBitmaps = boardArt.terrainBitmaps,
-                    fogArtBitmap = boardArt.fogBitmap
+                    numberPaint = numberPaint
                 )
             }
-            drawHarbors(board, labelPaint, boardArt.resourceBitmaps)
+            drawHarbors(board, labelPaint)
             if (board.fishingGrounds.isNotEmpty()) {
                 drawFishingGrounds(board, numberPaint, labelPaint)
             }
@@ -1672,8 +1666,7 @@ private fun DrawScope.drawIslandCoastShorelines(board: GameBoard) {
 
 private fun DrawScope.drawHarbors(
     board: GameBoard,
-    labelPaint: Paint,
-    resourceArtBitmaps: Map<ResourceType, ImageBitmap> = emptyMap()
+    labelPaint: Paint
 ) {
     val isSea = board.expansionMode.hasSeafarers
     val badgeScale = if (isSea) 0.88f else 1.0f
@@ -1775,57 +1768,40 @@ private fun DrawScope.drawHarbors(
                 )
             }
             val res = hb.type.resource
-            val paintedArt = res?.let { resourceArtBitmaps[it] }
-            val sealRingColor = res?.let { gothicResourceAccent(it) } ?: Color(0xFFB8293A)
+            val sealRingColor = res?.let { gothicResourceAccent(it) } ?: Color(0xFFB58940)
 
-            // Deep obsidian shadow under iron harbor medallion
+            // Deep obsidian shadow under harbor medallion
             drawCircle(
                 color = Color.Black.copy(alpha = 0.72f),
                 radius = radius + 1.4f,
                 center = Offset(hb.dx + 1.6f, hb.dy + 3.2f)
             )
 
-            // Medallion interior: painted gothic biome artwork for 2:1 harbors, crimson gothic compass seal for 3:1
+            // Medallion interior: moody twilight biome seal for 2:1 harbors, candlelit navy compass for 3:1
             clipPath(medallionPath) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF2C2433), Color(0xFF17121D), Color(0xFF0A080E)),
-                        center = Offset(hb.dx - 4f, hb.dy - 5f),
-                        radius = radius + 3f
-                    ),
-                    radius = radius,
-                    center = Offset(hb.dx, hb.dy)
-                )
-
-                if (paintedArt != null) {
-                    val artSide = (radius * 2f).roundToInt()
-                    drawImage(
-                        image = paintedArt,
-                        srcOffset = IntOffset.Zero,
-                        srcSize = IntSize(paintedArt.width, paintedArt.height),
-                        dstOffset = IntOffset((hb.dx - radius).roundToInt(), (hb.dy - radius).roundToInt()),
-                        dstSize = IntSize(artSide, artSide),
-                        alpha = 0.88f,
-                        filterQuality = FilterQuality.Medium
-                    )
-                    // Smoked obsidian top-to-bottom vignette so the dark galleon, Catan icon & ratio text pop effortlessly
-                    drawRect(
-                        brush = Brush.verticalGradient(
-                            0.0f to Color(0x4C09070D),
-                            0.46f to Color(0x6E0A080F),
-                            0.60f to Color(0xCE09070D),
-                            1.0f to Color(0xEC08060B),
-                            startY = hb.dy - radius,
-                            endY = hb.dy + radius
-                        ),
-                        topLeft = Offset(hb.dx - radius, hb.dy - radius),
-                        size = Size(radius * 2f, radius * 2f)
-                    )
-                } else {
-                    // 3:1 Gothic crimson-wax & compass starburst crest
+                if (res != null) {
+                    val resTerrain = when (res) {
+                        ResourceType.LUMBER -> TerrainType.FOREST
+                        ResourceType.BRICK -> TerrainType.HILLS
+                        ResourceType.WOOL -> TerrainType.PASTURE
+                        ResourceType.GRAIN -> TerrainType.FIELDS
+                        ResourceType.ORE -> TerrainType.MOUNTAINS
+                    }
+                    val biomeColors = classicTerrainGradientColors(resTerrain)
                     drawCircle(
                         brush = Brush.radialGradient(
-                            colors = listOf(Color(0xFF5A1622), Color(0xFF280B12), Color(0xFF0E0911)),
+                            colors = listOf(biomeColors[0], biomeColors[1], biomeColors[2]),
+                            center = Offset(hb.dx - 4f, hb.dy - 6f),
+                            radius = radius + 4f
+                        ),
+                        radius = radius,
+                        center = Offset(hb.dx, hb.dy)
+                    )
+                } else {
+                    // 3:1 candlelit midnight-navy & antique-brass compass starburst crest
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colors = listOf(Color(0xFF1B314A), Color(0xFF0F1D2E), Color(0xFF080F1A)),
                             center = Offset(hb.dx, hb.dy - 3f),
                             radius = radius
                         ),
@@ -1837,7 +1813,7 @@ private fun DrawScope.drawHarbors(
                         val innerR = 4.5f
                         val outerR = if (deg % 90 == 0) 17.5f else 12.5f
                         drawLine(
-                            color = Color(0xFFD4A04A).copy(alpha = if (deg % 90 == 0) 0.36f else 0.22f),
+                            color = Color(0xFFB58940).copy(alpha = if (deg % 90 == 0) 0.42f else 0.24f),
                             start = Offset(hb.dx + cos(rad).toFloat() * innerR, hb.dy + sin(rad).toFloat() * innerR),
                             end = Offset(hb.dx + cos(rad).toFloat() * outerR, hb.dy + sin(rad).toFloat() * outerR),
                             strokeWidth = if (deg % 90 == 0) 1.3f else 0.9f
@@ -1911,17 +1887,17 @@ private fun DrawScope.drawHarbors(
                 lineTo(hb.dx - 0.5f, hb.dy - 16.7f)
                 close()
             }
-            drawPath(pennant, color = Color(0xFFD93B4E))
-            // Billowing shadowed ash-parchment main square sail
+            drawPath(pennant, color = Color(0xFFB83242))
+            // Billowing smoked-canvas main square sail
             val mainSail = Path().apply {
                 moveTo(hb.dx - 0.5f, hb.dy - 17.8f)
                 quadraticTo(hb.dx + 7.2f, hb.dy - 13.6f, hb.dx + 5.8f, hb.dy - 9.2f)
                 lineTo(hb.dx - 0.8f, hb.dy - 9.2f)
                 close()
             }
-            drawPath(mainSail, color = Color(0xFFD6CBC0))
-            drawPath(mainSail, color = Color(0xFF1F1824), style = Stroke(width = 0.85f, join = StrokeJoin.Round))
-            // Dark billowing fore-jib sail tinted with resource/crimson heraldry
+            drawPath(mainSail, color = Color(0xFFA89A88))
+            drawPath(mainSail, color = Color(0xFF1B151F), style = Stroke(width = 0.85f, join = StrokeJoin.Round))
+            // Dark billowing fore-jib sail tinted with resource/bronze heraldry
             val jibSail = Path().apply {
                 moveTo(hb.dx - 1.4f, hb.dy - 16.5f)
                 quadraticTo(hb.dx - 6.8f, hb.dy - 12.8f, hb.dx - 9.0f, hb.dy - 9.3f)
@@ -1930,7 +1906,7 @@ private fun DrawScope.drawHarbors(
             }
             drawPath(jibSail, color = sailAccent)
             drawPath(jibSail, color = Color(0xFF140F18), style = Stroke(width = 0.8f, join = StrokeJoin.Round))
-            // High-sterned dark gothic caravel hull with iron trim & stern castle
+            // High-sterned dark caravel hull with iron trim & stern castle
             val boatHull = Path().apply {
                 moveTo(hb.dx - 11.2f, hb.dy - 9.0f)
                 lineTo(hb.dx - 8.2f, hb.dy - 8.4f)
@@ -1942,9 +1918,9 @@ private fun DrawScope.drawHarbors(
                 close()
             }
             drawPath(boatHull, color = Color(0xFF1B1520))
-            drawPath(boatHull, color = Color(0xFF9C8D9E), style = Stroke(width = 0.9f, join = StrokeJoin.Round))
-            // Tiny amber stern lantern dot on the gothic ship
-            drawCircle(color = Color(0xFFF3C27A), radius = 1.0f, center = Offset(hb.dx + 8.6f, hb.dy - 8.7f))
+            drawPath(boatHull, color = Color(0xFF8C7E8F), style = Stroke(width = 0.9f, join = StrokeJoin.Round))
+            // Tiny warm candlelit stern lantern dot
+            drawCircle(color = Color(0xFFE0AE66), radius = 1.0f, center = Offset(hb.dx + 8.6f, hb.dy - 8.7f))
 
             if (res != null) {
                 // Crisp forged-iron classic Catan resource seal on left of nameplate + 2:1 ratio on right
@@ -1955,21 +1931,21 @@ private fun DrawScope.drawHarbors(
                 drawGothicResourceSilhouette(resource = res, cx = iconCx, cy = iconCy, radius = 5.4f)
 
                 drawContext.canvas.nativeCanvas.apply {
-                    labelPaint.color = android.graphics.Color.rgb(245, 237, 227)
+                    labelPaint.color = android.graphics.Color.rgb(235, 224, 206)
                     labelPaint.textSize = 10.8f
                     drawText(hb.type.ratioLabel, hb.dx + 7.4f, hb.dy + 7.6f, labelPaint)
 
-                    labelPaint.color = android.graphics.Color.rgb(232, 196, 128)
+                    labelPaint.color = android.graphics.Color.rgb(212, 178, 114)
                     labelPaint.textSize = 6.6f
                     drawText(res.shortCode, hb.dx + 7.4f, hb.dy + 15.6f, labelPaint)
                 }
             } else {
                 drawContext.canvas.nativeCanvas.apply {
-                    labelPaint.color = android.graphics.Color.rgb(245, 237, 227)
+                    labelPaint.color = android.graphics.Color.rgb(235, 224, 206)
                     labelPaint.textSize = 11.4f
                     drawText(hb.type.ratioLabel, hb.dx, hb.dy + 6.4f, labelPaint)
 
-                    labelPaint.color = android.graphics.Color.rgb(240, 100, 116)
+                    labelPaint.color = android.graphics.Color.rgb(218, 178, 108)
                     labelPaint.textSize = 10.6f
                     drawText(hb.type.subLabel, hb.dx, hb.dy + 16.2f, labelPaint)
                 }
@@ -2091,103 +2067,33 @@ private fun DrawScope.drawPainterlyHex(
     hex: HexTile,
     isRobbed: Boolean,
     tokenLift: Float = 0f,
-    numberPaint: Paint,
-    terrainArtBitmaps: Map<TerrainType, ImageBitmap> = emptyMap(),
-    fogArtBitmap: ImageBitmap? = null
+    numberPaint: Paint
 ) {
     val hexPath = buildPolygonPath(hex.corners)
     val cx = hex.cx
     val cy = hex.cy
 
-    fun computeHexImageBounds(): Pair<IntOffset, IntSize> {
-        var minX = Float.MAX_VALUE
-        var maxX = -Float.MAX_VALUE
-        var minY = Float.MAX_VALUE
-        var maxY = -Float.MAX_VALUE
-        for (pt in hex.corners) {
-            if (pt.x < minX) minX = pt.x
-            if (pt.x > maxX) maxX = pt.x
-            if (pt.y < minY) minY = pt.y
-            if (pt.y > maxY) maxY = pt.y
-        }
-        val pad = 4f
-        val dstLeft = (minX - pad).roundToInt()
-        val dstTop = (minY - pad).roundToInt()
-        val dstW = ((maxX - minX) + pad * 2f).roundToInt().coerceAtLeast(1)
-        val dstH = ((maxY - minY) + pad * 2f).roundToInt().coerceAtLeast(1)
-        return IntOffset(dstLeft, dstTop) to IntSize(dstW, dstH)
-    }
-
-    fun drawClippedBitmapWithVariation(bmp: ImageBitmap) {
-        val (dstOffset, dstSize) = computeHexImageBounds()
-        val bw = bmp.width
-        val bh = bmp.height
-        val cropInsetX = ((hex.id * 7) % 3) * (bw / 32)
-        val cropInsetY = ((hex.id * 5) % 3) * (bh / 32)
-        val srcW = (bw - bw / 14).coerceAtLeast(1)
-        val srcH = (bh - bh / 14).coerceAtLeast(1)
-        val srcX = cropInsetX.coerceIn(0, (bw - srcW).coerceAtLeast(0))
-        val srcY = cropInsetY.coerceIn(0, (bh - srcH).coerceAtLeast(0))
-        val flipX = (hex.id % 2 == 1)
-
-        if (flipX) {
-            withTransform({
-                scale(scaleX = -1f, scaleY = 1f, pivot = Offset(cx, cy))
-            }) {
-                drawImage(
-                    image = bmp,
-                    srcOffset = IntOffset(srcX, srcY),
-                    srcSize = IntSize(srcW, srcH),
-                    dstOffset = dstOffset,
-                    dstSize = dstSize,
-                    filterQuality = FilterQuality.Medium
-                )
-            }
-        } else {
-            drawImage(
-                image = bmp,
-                srcOffset = IntOffset(srcX, srcY),
-                srcSize = IntSize(srcW, srcH),
-                dstOffset = dstOffset,
-                dstSize = dstSize,
-                filterQuality = FilterQuality.Medium
-            )
-        }
-    }
-
-    // Uncharted Fog Islands hex: oil-painted storm mist shroud + forged-iron compass ? seal
+    // Uncharted Fog Islands hex: shadowed storm mist clouds + brass compass ? seal
     if (hex.isFog) {
         clipPath(hexPath) {
             drawPath(
                 path = hexPath,
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF283142), Color(0xFF171E2B), Color(0xFF0B0F17)),
+                    colors = listOf(Color(0xFF323E4F), Color(0xFF222B38), Color(0xFF151B24)),
                     center = Offset(cx - 8f, cy - 10f),
                     radius = 64f
                 )
             )
-            if (fogArtBitmap != null) {
-                drawClippedBitmapWithVariation(fogArtBitmap)
-                drawPath(
-                    path = hexPath,
-                    brush = Brush.radialGradient(
-                        0.0f to Color(0x360A0912),
-                        0.68f to Color(0x280A0912),
-                        1.0f to Color(0x7408070E),
-                        center = Offset(cx, cy),
-                        radius = 64f
-                    )
-                )
-            }
-            // Forged-iron compass seal for uncharted fog
+            drawClassicCatanFogArt(cx = cx, cy = cy, hexSeed = hex.id)
+            // Compass seal for uncharted fog
             drawCircle(
-                color = Color.Black.copy(alpha = 0.62f),
+                color = Color.Black.copy(alpha = 0.58f),
                 radius = 18.5f,
                 center = Offset(cx + 1.2f, cy + 2.4f)
             )
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF2C2538), Color(0xFF15111D), Color(0xFF0B0910)),
+                    colors = listOf(Color(0xFF252D3B), Color(0xFF151A24), Color(0xFF0C0F16)),
                     center = Offset(cx - 3f, cy - 4f),
                     radius = 20f
                 ),
@@ -2195,26 +2101,26 @@ private fun DrawScope.drawPainterlyHex(
                 center = Offset(cx, cy)
             )
             drawCircle(
-                color = Color(0xFF8C7BA8),
+                color = Color(0xFF6B8199),
                 radius = 17.5f,
                 center = Offset(cx, cy),
                 style = Stroke(width = 2.0f)
             )
             drawCircle(
-                color = Color(0xFFD4B57E).copy(alpha = 0.65f),
+                color = Color(0xFFB5945E).copy(alpha = 0.68f),
                 radius = 14.5f,
                 center = Offset(cx, cy),
                 style = Stroke(width = 1.0f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.5f, 2.5f), 0f))
             )
             drawContext.canvas.nativeCanvas.apply {
-                numberPaint.color = android.graphics.Color.rgb(240, 228, 206)
+                numberPaint.color = android.graphics.Color.rgb(232, 222, 204)
                 numberPaint.textSize = 19.5f
                 drawText("?", cx, cy + 6.8f, numberPaint)
             }
         }
         drawPath(
             path = hexPath,
-            color = Color(0xFF7B6F99).copy(alpha = 0.60f),
+            color = Color(0xFF697E96).copy(alpha = 0.58f),
             style = Stroke(
                 width = 2.2f,
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f), 0f)
@@ -2223,27 +2129,15 @@ private fun DrawScope.drawPainterlyHex(
         return
     }
 
-    // Soft directional shadow beneath land & lake hex tiles so tiles feel seated on the gothic board
+    // Soft directional shadow beneath land & lake hex tiles so tiles feel seated on the obsidian tabletop
     if (hex.terrain != TerrainType.SEA) {
         withTransform({ translate(left = 2.0f, top = 3.2f) }) {
             drawPath(path = hexPath, color = Color.Black.copy(alpha = 0.34f))
         }
     }
 
-    // Brooding nocturnal Gothic Dark Fantasy terrain palettes (fallback & biome harmony)
-    val gradColors = when (hex.terrain) {
-        TerrainType.FOREST -> listOf(Color(0xFF1F402C), Color(0xFF13291C), Color(0xFF0A1710))
-        TerrainType.HILLS -> listOf(Color(0xFF703329), Color(0xFF4E211B), Color(0xFF31130F))
-        TerrainType.PASTURE -> listOf(Color(0xFF43592D), Color(0xFF2D3E1E), Color(0xFF1B2611))
-        TerrainType.FIELDS -> listOf(Color(0xFF826528), Color(0xFF5D4619), Color(0xFF3A2A0D))
-        TerrainType.MOUNTAINS -> listOf(Color(0xFF434A59), Color(0xFF292E38), Color(0xFF161921))
-        TerrainType.DESERT -> listOf(Color(0xFF5C5042), Color(0xFF40372C), Color(0xFF28221B))
-        TerrainType.GOLD -> listOf(Color(0xFF6B4F16), Color(0xFF42300E), Color(0xFF211708))
-        TerrainType.SEA -> listOf(Color(0xFF132233), Color(0xFF0A131F), Color(0xFF050A12))
-        TerrainType.LAKE -> listOf(Color(0xFF163542), Color(0xFF0D212B), Color(0xFF07131A))
-    }
-
-    val paintedBitmap = terrainArtBitmaps[hex.terrain]
+    // Unmistakable classic Catan vector-painted terrain gradients & handcrafted landscape motifs
+    val gradColors = classicTerrainGradientColors(hex.terrain)
     val terrainAccent = gothicTerrainAccent(hex.terrain)
 
     clipPath(hexPath) {
@@ -2256,114 +2150,92 @@ private fun DrawScope.drawPainterlyHex(
             )
         )
 
-        if (paintedBitmap != null) {
-            drawClippedBitmapWithVariation(paintedBitmap)
+        drawClassicCatanTerrainArt(
+            terrain = hex.terrain,
+            cx = cx,
+            cy = cy,
+            hexSeed = hex.id
+        )
 
-            // Signature biome color harmony glaze so classic Catan terrain colors read instantaneously
-            val biomeTint = when (hex.terrain) {
-                TerrainType.FOREST -> Color(0xFF16522E).copy(alpha = 0.20f)
-                TerrainType.HILLS -> Color(0xFFA63422).copy(alpha = 0.19f)
-                TerrainType.PASTURE -> Color(0xFF567D2C).copy(alpha = 0.21f)
-                TerrainType.FIELDS -> Color(0xFFBA8B1E).copy(alpha = 0.18f)
-                TerrainType.MOUNTAINS -> Color(0xFF3A465C).copy(alpha = 0.16f)
-                TerrainType.DESERT -> Color(0xFF6B5A42).copy(alpha = 0.16f)
-                TerrainType.GOLD -> Color(0xFFC9921C).copy(alpha = 0.18f)
-                TerrainType.LAKE -> Color(0xFF174A5E).copy(alpha = 0.16f)
-                TerrainType.SEA -> Color.Transparent
-            }
-            if (biomeTint != Color.Transparent) {
-                drawPath(path = hexPath, color = biomeTint)
-            }
-
-            // Subtle gothic obsidian radial vignette so number coins, roads & pieces stay razor sharp
+        // Warm candlelit edge shading so hex tiles feel recessed into a dark walnut tabletop
+        if (hex.terrain != TerrainType.SEA) {
             drawPath(
                 path = hexPath,
                 brush = Brush.radialGradient(
-                    0.0f to Color(0x3A07060B),
-                    0.36f to Color(0x1C07060B),
-                    0.74f to Color(0x2807060B),
-                    1.0f to Color(0x6E07060B),
+                    0.0f to Color.Transparent,
+                    0.62f to Color(0x160A0609),
+                    1.0f to Color(0x5807050A),
                     center = Offset(cx, cy),
                     radius = 64f
                 )
             )
-
-            // Lake medallion overlay displaying 2 • 3 • 11 • 12 + silver leaping fish on top of the painted gothic lake
-            if (hex.terrain == TerrainType.LAKE) {
-                drawCircle(color = Color.Black.copy(alpha = 0.62f), radius = 24.5f, center = Offset(cx + 1.2f, cy + 2.4f))
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xFF20323D), Color(0xFF111C24), Color(0xFF0A0F14)),
-                        center = Offset(cx - 4f, cy - 5f),
-                        radius = 25f
-                    ),
-                    radius = 23.2f,
-                    center = Offset(cx, cy)
-                )
-                drawCircle(color = Color(0xFF62B8CC), radius = 23.2f, center = Offset(cx, cy), style = Stroke(width = 2.1f))
-                drawCircle(color = Color(0xFFD4A04A).copy(alpha = 0.55f), radius = 20.0f, center = Offset(cx, cy), style = Stroke(width = 0.9f))
-                drawContext.canvas.nativeCanvas.apply {
-                    numberPaint.color = android.graphics.Color.rgb(242, 234, 224)
-                    numberPaint.textSize = 9.8f
-                    drawText("2 • 3", cx, cy - 7.0f, numberPaint)
-                    drawText("11 • 12", cx, cy + 15.8f, numberPaint)
-                }
-                drawGothicTerrainSilhouette(TerrainType.LAKE, cx, cy + 2.5f, radius = 8.2f)
-            }
-        } else if (hex.terrain == TerrainType.SEA) {
-            // Ghostly pale silver-moonlit wave crests over storm-black sea
-            listOf(-18f to -16f, 16f to -8f, -10f to 16f, 18f to 22f).forEach { (wx, wy) ->
-                val wave = Path().apply {
-                    moveTo(cx + wx - 14f, cy + wy)
-                    quadraticTo(cx + wx - 7f, cy + wy - 3.6f, cx + wx, cy + wy)
-                    quadraticTo(cx + wx + 7f, cy + wy - 3.6f, cx + wx + 14f, cy + wy)
-                }
-                drawPath(wave, color = Color(0xFF9EB4CC).copy(alpha = 0.22f), style = Stroke(width = 1.4f, cap = StrokeCap.Round))
-            }
         }
 
-        // Biome-accented gothic forged-iron inner bevel so every terrain reads instantly at any zoom
+        // Lake medallion overlay displaying 2 • 3 • 11 • 12 + leaping fish
+        if (hex.terrain == TerrainType.LAKE) {
+            drawCircle(color = Color.Black.copy(alpha = 0.60f), radius = 24.5f, center = Offset(cx + 1.2f, cy + 2.4f))
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(Color(0xFF1B2E3B), Color(0xFF101D26), Color(0xFF091117)),
+                    center = Offset(cx - 4f, cy - 5f),
+                    radius = 25f
+                ),
+                radius = 23.2f,
+                center = Offset(cx, cy)
+            )
+            drawCircle(color = Color(0xFF4395B5), radius = 23.2f, center = Offset(cx, cy), style = Stroke(width = 2.1f))
+            drawCircle(color = Color(0xFFB58940).copy(alpha = 0.62f), radius = 20.0f, center = Offset(cx, cy), style = Stroke(width = 0.9f))
+            drawContext.canvas.nativeCanvas.apply {
+                numberPaint.color = android.graphics.Color.rgb(235, 226, 210)
+                numberPaint.textSize = 9.8f
+                drawText("2 • 3", cx, cy - 7.0f, numberPaint)
+                drawText("11 • 12", cx, cy + 15.8f, numberPaint)
+            }
+            drawGothicTerrainSilhouette(TerrainType.LAKE, cx, cy + 2.5f, radius = 8.2f)
+        }
+
+        // Soft antique-bronze inner bevel framing each twilight hex
         drawPath(
             path = hexPath,
             color = if (hex.terrain == TerrainType.SEA) {
-                Color(0xFF4E6B8A).copy(alpha = 0.22f)
+                Color(0xFF467396).copy(alpha = 0.22f)
             } else {
-                terrainAccent.copy(alpha = 0.64f)
+                Color(0xFFB8925A).copy(alpha = 0.24f)
             },
-            style = Stroke(width = if (hex.terrain == TerrainType.SEA) 1.3f else 3.2f)
+            style = Stroke(width = if (hex.terrain == TerrainType.SEA) 1.2f else 2.2f)
         )
     }
 
-    // Deep pitch-obsidian tile seam between hexes
+    // Crisp dark walnut-obsidian tile seam separating physical cardboard hexes
     drawPath(
         path = hexPath,
-        color = if (hex.terrain == TerrainType.SEA) Color(0xFF0A1421).copy(alpha = 0.68f) else Color(0xFF09070C),
-        style = Stroke(width = if (hex.terrain == TerrainType.SEA) 1.3f else 2.2f)
+        color = if (hex.terrain == TerrainType.SEA) Color(0xFF081220).copy(alpha = 0.72f) else Color(0xFF100C13),
+        style = Stroke(width = if (hex.terrain == TerrainType.SEA) 1.3f else 2.4f)
     )
 
     // Persistent blood-crimson hazard tint on robbed hex
     if (isRobbed) {
         drawPath(
             path = hexPath,
-            color = Color(0xFF9E1C2B).copy(alpha = 0.32f)
+            color = Color(0xFF9E1C2B).copy(alpha = 0.34f)
         )
         drawPath(
             path = hexPath,
-            color = Color(0xFFE85664),
+            color = Color(0xFFE05260),
             style = Stroke(width = 3.5f)
         )
     }
 
-    // Desert hex without a number chit: subtle recessed gothic desert seal at lower center for instant clarity
+    // Desert hex without a number chit: subtle recessed tavern desert seal at lower center
     if (hex.terrain == TerrainType.DESERT && hex.number == null) {
         val sealY = cy + 24f
-        drawCircle(color = Color.Black.copy(alpha = 0.55f), radius = 10.2f, center = Offset(cx + 1f, sealY + 1.5f))
-        drawCircle(color = Color(0xFF141019), radius = 9.6f, center = Offset(cx, sealY))
-        drawCircle(color = terrainAccent.copy(alpha = 0.85f), radius = 9.6f, center = Offset(cx, sealY), style = Stroke(width = 1.5f))
+        drawCircle(color = Color.Black.copy(alpha = 0.58f), radius = 10.2f, center = Offset(cx + 1f, sealY + 1.5f))
+        drawCircle(color = Color(0xFF161110), radius = 9.6f, center = Offset(cx, sealY))
+        drawCircle(color = terrainAccent.copy(alpha = 0.82f), radius = 9.6f, center = Offset(cx, sealY), style = Stroke(width = 1.5f))
         drawGothicTerrainSilhouette(TerrainType.DESERT, cx, sealY, radius = 6.6f)
     }
 
-    // Burnished Bone-Ivory & Forged-Iron Gothic Number Coin + Stamped Classic Catan Terrain Micro-Seal
+    // Smoked-Walnut & Antique-Bronze Tavern Number Chit + Stamped Classic Catan Terrain Micro-Seal
     val num = hex.number
     if (num != null) {
         val isHot = num == 6 || num == 8
@@ -2373,23 +2245,23 @@ private fun DrawScope.drawPainterlyHex(
 
         // Grounded coin drop shadow
         drawCircle(
-            color = Color.Black.copy(alpha = (0.72f - tokenLift * 0.16f).coerceIn(0.32f, 0.74f)),
+            color = Color.Black.copy(alpha = (0.74f - tokenLift * 0.16f).coerceIn(0.32f, 0.76f)),
             radius = tokenR + 2.2f + tokenLift * 1.6f,
             center = Offset(cx + 1.8f + tokenLift * 1.6f, cy + 1.4f + tokenLift * 2.2f)
         )
 
         // Outer dark forged-iron coin collar
         drawCircle(
-            color = Color(0xFF17121E),
+            color = Color(0xFF120E14),
             radius = tokenR + 1.4f,
             center = Offset(cx, tokenCy)
         )
 
-        // Inner burnished bone-ivory metallic face (high contrast against dark oil-painted hexes)
+        // Smoked-walnut tavern chit face (low glare at rest, warm firelight amber glow when rolled)
         if (isRobbed) {
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0xFF4A1822), Color(0xFF2B0E15), Color(0xFF19070B)),
+                    colors = listOf(Color(0xFF45141D), Color(0xFF260B11), Color(0xFF160609)),
                     center = Offset(cx - 4f, tokenCy - 4f),
                     radius = tokenR + 4f
                 ),
@@ -2400,9 +2272,9 @@ private fun DrawScope.drawPainterlyHex(
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = if (tokenLift > 0.05f) {
-                        listOf(Color(0xFFFBF3E2), Color(0xFFE7D7BA), Color(0xFFC5AE89))
+                        listOf(Color(0xFF4C3620), Color(0xFF302113), Color(0xFF1B120A))
                     } else {
-                        listOf(Color(0xFFEFE6D6), Color(0xFFD6C7AE), Color(0xFFAE9C82))
+                        listOf(Color(0xFF2C221A), Color(0xFF1B1510), Color(0xFF110D0A))
                     },
                     center = Offset(cx - 5.5f, tokenCy - 6.0f),
                     radius = tokenR + 5f
@@ -2412,12 +2284,12 @@ private fun DrawScope.drawPainterlyHex(
             )
         }
 
-        // Forged metallic rim & engraved inner ring
+        // Antique-bronze / ember-crimson rim & engraved inner ring
         val ringStroke = when {
-            isRobbed -> Color(0xFFE85664)
+            isRobbed -> Color(0xFFE05260)
             tokenLift > 0.05f -> Color(0xFFE2B454)
-            isHot -> Color(0xFFBA2436)
-            else -> Color(0xFF5D5069)
+            isHot -> Color(0xFFCF3B4A)
+            else -> Color(0xFFA8844C)
         }
         drawCircle(
             color = ringStroke,
@@ -2426,28 +2298,32 @@ private fun DrawScope.drawPainterlyHex(
             style = Stroke(width = if (isRobbed || tokenLift > 0.05f) 2.7f else 2.2f)
         )
         drawCircle(
-            color = if (isRobbed) Color(0x55FF8896) else Color(0xFF3E3347).copy(alpha = 0.55f),
+            color = if (isRobbed) Color(0x55FF8896) else ringStroke.copy(alpha = 0.36f),
             radius = tokenR - 3.0f,
             center = Offset(cx, tokenCy),
             style = Stroke(width = 0.9f)
         )
-        // Four tiny forged iron compass rivets around the gothic coin rim
+        // Four tiny antique-brass rivets around the tavern coin rim
         for (i in 0 until 4) {
             val angle = i * (PI / 2.0) + (PI / 4.0)
             val rx = cx + cos(angle).toFloat() * (tokenR - 0.1f)
             val ry = tokenCy + sin(angle).toFloat() * (tokenR - 0.1f)
-            drawCircle(color = Color(0xFFE2D4C0).copy(alpha = 0.78f), radius = 0.85f, center = Offset(rx, ry))
+            drawCircle(color = Color(0xFFC7A56B).copy(alpha = 0.80f), radius = 0.85f, center = Offset(rx, ry))
         }
 
         val tokenLetter = TOKEN_LETTER[num] ?: ""
         drawContext.canvas.nativeCanvas.apply {
             val inkColor = when {
-                isRobbed -> android.graphics.Color.rgb(252, 132, 144)
-                isHot -> android.graphics.Color.rgb(176, 22, 40)
-                else -> android.graphics.Color.rgb(22, 17, 28)
+                isRobbed -> android.graphics.Color.rgb(245, 130, 142)
+                isHot -> android.graphics.Color.rgb(244, 96, 108)
+                else -> android.graphics.Color.rgb(239, 226, 202)
             }
             if (tokenLetter.isNotEmpty()) {
-                numberPaint.color = inkColor
+                numberPaint.color = if (isHot) {
+                    android.graphics.Color.rgb(228, 128, 136)
+                } else {
+                    android.graphics.Color.rgb(186, 158, 114)
+                }
                 numberPaint.textSize = 6.4f
                 drawText(tokenLetter, cx, tokenCy - 10.6f, numberPaint)
             }
@@ -2456,14 +2332,14 @@ private fun DrawScope.drawPainterlyHex(
             drawText(num.toString(), cx, tokenCy + 4.8f, numberPaint)
         }
 
-        // Probability pips
+        // Probability pips (glowing ember-red on 6/8, warm antique-gold on standard)
         val pipCount = PIPS[num] ?: 0
         val spacing = 4.3f
         val startX = cx - ((pipCount - 1) * spacing) / 2f
         val pipColor = when {
-            isRobbed -> Color(0xFFFC8490)
-            isHot -> Color(0xFFB01628)
-            else -> Color(0xFF362D3E)
+            isRobbed -> Color(0xFFF5828E)
+            isHot -> Color(0xFFF4606C)
+            else -> Color(0xFFC7A670)
         }
         for (p in 0 until pipCount) {
             drawCircle(
@@ -2477,13 +2353,13 @@ private fun DrawScope.drawPainterlyHex(
         val sealR = 8.4f
         val sealCy = tokenCy + tokenR + 2.8f
         drawCircle(
-            color = Color.Black.copy(alpha = 0.64f),
+            color = Color.Black.copy(alpha = 0.66f),
             radius = sealR + 1.0f,
             center = Offset(cx + 0.8f, sealCy + 1.5f)
         )
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color(0xFF241E2C), Color(0xFF100C15)),
+                colors = listOf(Color(0xFF221A15), Color(0xFF0E0B0B)),
                 center = Offset(cx - 2f, sealCy - 2f),
                 radius = sealR + 2f
             ),

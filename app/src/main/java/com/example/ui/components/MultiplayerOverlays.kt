@@ -1034,7 +1034,7 @@ fun LanLobbySection(
                         if (lan.discoveredGames.isEmpty()) {
                             Text(
                                 text = if (lan.status == LanStatus.SCANNING) {
-                                    "Scanning local Wi-Fi for Hexbound lobbies..."
+                                    "Scanning local Wi-Fi for Catan lobbies..."
                                 } else {
                                     "No lobbies found yet. Tap Scan Wi-Fi or enter Host IP below."
                                 },

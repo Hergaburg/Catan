@@ -694,7 +694,7 @@ enum class AwardType(
         glyph = AncientGlyph.METROPOLIS
     ),
     DEFENDER_OF_CATAN(
-        title = "DEFENDER OF THE REALM",
+        title = "DEFENDER OF CATAN",
         glyph = AncientGlyph.SHIELD,
         vpBonus = 1
     ),

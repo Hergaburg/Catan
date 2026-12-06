@@ -364,13 +364,10 @@ fun ProgressCardRevealOverlay(
                     .background(ObsidianMatteDeep)
                     .border(1.6.dp, BronzeGoldTrim, AncientShapes.Button)
             ) {
-                Image(
-                    painter = painterResource(id = gothicCommodityArtDrawable(track.commodity)),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .alpha(0.56f)
+                        .background(classicCommodityCardBrush(track.commodity))
                 )
                 Box(
                     modifier = Modifier
@@ -378,9 +375,9 @@ fun ProgressCardRevealOverlay(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    cardTopColor.copy(alpha = 0.54f),
-                                    Color(0xBB0A0810),
-                                    Color(0xEC09070D)
+                                    cardTopColor.copy(alpha = 0.28f),
+                                    Color(0x550A0810),
+                                    Color(0xB809070D)
                                 )
                             )
                         )
@@ -1044,7 +1041,6 @@ private fun CommodityHandCard(
             },
         contentAlignment = Alignment.TopCenter
     ) {
-        val commArtId = gothicCommodityArtDrawable(commodity)
         val commAccent = gothicCommodityAccent(commodity)
         if (compact) {
             Box(
@@ -1062,26 +1058,11 @@ private fun CommodityHandCard(
                     .clickable(onClick = onClick)
                     .testTag("comm_chip_${commodity.name.lowercase()}")
             ) {
-                Image(
-                    painter = painterResource(id = commArtId),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .alpha(if (count == 0 && !isGlowing) 0.48f else 0.90f)
-                )
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0x6C09070D),
-                                    Color(0x9E09070D),
-                                    Color(0xDD09070D)
-                                )
-                            )
-                        )
+                        .alpha(if (count == 0 && !isGlowing) 0.50f else 1f)
+                        .background(classicCommodityCardBrush(commodity))
                 )
                 Box(
                     modifier = Modifier
@@ -1240,26 +1221,11 @@ private fun CommodityHandCard(
                     .clickable(onClick = onClick)
                     .testTag("comm_chip_${commodity.name.lowercase()}")
             ) {
-                Image(
-                    painter = painterResource(id = commArtId),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .alpha(if (count == 0 && !isGlowing) 0.48f else 0.92f)
-                )
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                colors = listOf(
-                                    Color(0x6409070D),
-                                    Color(0x9C09070D),
-                                    Color(0xDC09070D)
-                                )
-                            )
-                        )
+                        .alpha(if (count == 0 && !isGlowing) 0.50f else 1f)
+                        .background(classicCommodityCardBrush(commodity))
                 )
                 Box(
                     modifier = Modifier
@@ -1668,25 +1634,11 @@ fun CityImprovementFlipchartModalContent(
                     .testTag("flipchart_tab_${track.name.lowercase()}"),
                 contentAlignment = Alignment.Center
             ) {
-                Image(
-                    painter = painterResource(id = gothicCommodityArtDrawable(track.commodity)),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .matchParentSize()
-                        .alpha(if (isSelected) 0.34f else 0.18f)
-                )
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    ObsidianMatteDeep.copy(alpha = if (isSelected) 0.54f else 0.74f),
-                                    ObsidianMatteDeep.copy(alpha = if (isSelected) 0.78f else 0.90f)
-                                )
-                            )
-                        )
+                        .alpha(if (isSelected) 0.65f else 0.30f)
+                        .background(classicCommodityCardBrush(track.commodity))
                 )
                 Column(
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 7.dp),

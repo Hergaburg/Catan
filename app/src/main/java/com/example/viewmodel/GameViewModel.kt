@@ -157,7 +157,7 @@ data class AppUiState(
     val lastRoll: Pair<Int, Int>? = null,
     val busy: Boolean = false,
     val log: List<LogEntry> = emptyList(),
-    val eventTicker: String = "Welcome to Hexbound!",
+    val eventTicker: String = "Welcome to Settlers of Catan!",
     val eventTickerGlyph: AncientGlyph? = AncientGlyph.TEMPLE,
     // Modal & Animation states
     val activeModal: ActiveModal? = null,
@@ -4003,7 +4003,7 @@ class GameViewModel : ViewModel() {
             _state.update { it.copy(barbarianPosition = nextPos) }
             if (nextPos >= 7) {
                 resolveBarbarianRaid()
-                return "Barbarian Fleet struck the realm!"
+                return "Barbarian Fleet struck Catan!"
             } else {
                 SoundSynthesizer.sfxBarbarianAdvance()
                 addLog("Barbarian Fleet advances to step $nextPos / 7!", AncientGlyph.BARBARIAN)
@@ -4330,7 +4330,7 @@ class GameViewModel : ViewModel() {
                     previousOwnerId = null,
                     metricValue = topStr
                 )
-                "Knights ($knightStrength) repelled the Barbarians ($barbStrength)! $heroName earns +1 Defender of the Realm VP."
+                "Knights ($knightStrength) repelled the Barbarians ($barbStrength)! $heroName earns +1 Defender of Catan VP."
             } else if (topPlayers.size > 1) {
                 val names = topPlayers.map { s.players[it].name }.joinToString(" & ")
                 val rollerAtStart = _state.value.currentPlayer
@@ -4701,9 +4701,9 @@ class GameViewModel : ViewModel() {
                 SoundSynthesizer.sfxDevCard(hushed = !isLocalHudPlayer(actorPid, _state.value))
                 if (card.isVictoryPoint) {
                     spawnHudVpDelta(actorPid, +1, "+1 VP", card.glyph)
-                    addLog("${actorLabel(actorPid)} drew ${card.displayName} (+1 VP) for defending the realm!", card.glyph)
+                    addLog("${actorLabel(actorPid)} drew ${card.displayName} (+1 VP) for defending Catan!", card.glyph)
                 } else {
-                    addLog("${actorLabel(actorPid)} drew a ${card.deck.displayName} Progress Card for defending the realm.", card.glyph)
+                    addLog("${actorLabel(actorPid)} drew a ${card.deck.displayName} Progress Card for defending Catan.", card.glyph)
                 }
             }
             if (!s.playMode.isLan) autoSaveNow()

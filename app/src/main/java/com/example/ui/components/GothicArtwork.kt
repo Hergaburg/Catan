@@ -1,84 +1,37 @@
 package com.example.ui.components
 
-import android.graphics.BitmapFactory
-import androidx.annotation.DrawableRes
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
-import androidx.compose.ui.platform.LocalContext
-import com.example.R
 import com.example.model.CommodityType
 import com.example.model.ResourceType
 import com.example.model.TerrainType
 
 /**
- * Shared Gothic Dark Fantasy oil-painting artwork mappings and high-contrast gothic-engraved
- * classic Catan silhouettes for base + expansion hexes, harbor medallions, hand cards, and modals.
- */
-@DrawableRes
-fun gothicResourceArtDrawable(resource: ResourceType): Int = when (resource) {
-    ResourceType.LUMBER -> R.drawable.img_gothic_lumber
-    ResourceType.BRICK -> R.drawable.img_gothic_brick
-    ResourceType.WOOL -> R.drawable.img_gothic_wool
-    ResourceType.GRAIN -> R.drawable.img_gothic_grain
-    ResourceType.ORE -> R.drawable.img_gothic_ore
-}
-
-@DrawableRes
-fun gothicCommodityArtDrawable(commodity: CommodityType): Int = when (commodity) {
-    CommodityType.CLOTH -> R.drawable.img_gothic_cloth
-    CommodityType.COIN -> R.drawable.img_gothic_coin
-    CommodityType.PAPER -> R.drawable.img_gothic_paper
-}
-
-@DrawableRes
-fun gothicTerrainArtDrawable(terrain: TerrainType): Int? = when (terrain) {
-    TerrainType.FOREST -> R.drawable.img_gothic_lumber
-    TerrainType.HILLS -> R.drawable.img_gothic_brick
-    TerrainType.PASTURE -> R.drawable.img_gothic_wool
-    TerrainType.FIELDS -> R.drawable.img_gothic_grain
-    TerrainType.MOUNTAINS -> R.drawable.img_gothic_ore
-    TerrainType.DESERT -> R.drawable.img_gothic_desert
-    TerrainType.GOLD -> R.drawable.img_gothic_gold
-    TerrainType.LAKE -> R.drawable.img_gothic_lake
-    TerrainType.SEA -> null
-}
-
-@DrawableRes
-fun gothicFogArtDrawable(): Int = R.drawable.img_gothic_fog
-
-@DrawableRes
-fun gothicGoldArtDrawable(): Int = R.drawable.img_gothic_gold
-
-@DrawableRes
-fun gothicLakeArtDrawable(): Int = R.drawable.img_gothic_lake
-
-/**
- * High-contrast gothic biome signature accents aligned with classic Catan color recognition.
+ * Shared Candlelit Tavern Catan color palettes, card gradients, and crisp handcrafted vector
+ * landscape painters for base + expansion hexes, harbor medallions, hand cards, and modals.
+ * Tuned for moody twilight low-glare tabletop play with unmistakable terrain separation.
  */
 fun gothicResourceAccent(resource: ResourceType): Color = when (resource) {
-    ResourceType.LUMBER -> Color(0xFF48AD6E)
-    ResourceType.BRICK -> Color(0xFFDC6244)
-    ResourceType.WOOL -> Color(0xFF9EC762)
-    ResourceType.GRAIN -> Color(0xFFEEC34F)
-    ResourceType.ORE -> Color(0xFFAEBBD0)
+    ResourceType.LUMBER -> Color(0xFF3A8A54)
+    ResourceType.BRICK -> Color(0xFFC25B3C)
+    ResourceType.WOOL -> Color(0xFF82B34B)
+    ResourceType.GRAIN -> Color(0xFFD1A43E)
+    ResourceType.ORE -> Color(0xFF899BB0)
 }
 
 fun gothicCommodityAccent(commodity: CommodityType): Color = when (commodity) {
-    CommodityType.CLOTH -> Color(0xFFE4AA4F)
-    CommodityType.COIN -> Color(0xFF8BC4EA)
-    CommodityType.PAPER -> Color(0xFF64C8A2)
+    CommodityType.CLOTH -> Color(0xFFC99640)
+    CommodityType.COIN -> Color(0xFF69A4CC)
+    CommodityType.PAPER -> Color(0xFF4BA884)
 }
 
 fun gothicTerrainAccent(terrain: TerrainType): Color = when (terrain) {
@@ -87,51 +40,467 @@ fun gothicTerrainAccent(terrain: TerrainType): Color = when (terrain) {
     TerrainType.PASTURE -> gothicResourceAccent(ResourceType.WOOL)
     TerrainType.FIELDS -> gothicResourceAccent(ResourceType.GRAIN)
     TerrainType.MOUNTAINS -> gothicResourceAccent(ResourceType.ORE)
-    TerrainType.DESERT -> Color(0xFFC2AE8E)
-    TerrainType.GOLD -> Color(0xFFF5CA52)
-    TerrainType.LAKE -> Color(0xFF62B8CC)
-    TerrainType.SEA -> Color(0xFF4E6B8A)
+    TerrainType.DESERT -> Color(0xFFB59B70)
+    TerrainType.GOLD -> Color(0xFFD9AE43)
+    TerrainType.LAKE -> Color(0xFF4395B5)
+    TerrainType.SEA -> Color(0xFF4D799E)
 }
 
-data class GothicBoardArtCache(
-    val terrainBitmaps: Map<TerrainType, ImageBitmap>,
-    val resourceBitmaps: Map<ResourceType, ImageBitmap>,
-    val fogBitmap: ImageBitmap? = null
+/**
+ * Candlelit Tavern Catan twilight hex gradient palettes (top-lit -> mid -> shadow):
+ * low-glare dark-tabletop luminance with clear hue separation across all 9 biomes.
+ */
+fun classicTerrainGradientColors(terrain: TerrainType): List<Color> = when (terrain) {
+    TerrainType.FOREST -> listOf(Color(0xFF1C4529), Color(0xFF12301C), Color(0xFF0B1F12))
+    TerrainType.HILLS -> listOf(Color(0xFF7D3420), Color(0xFF5E2314), Color(0xFF3E150B))
+    TerrainType.PASTURE -> listOf(Color(0xFF4C6B28), Color(0xFF364F1B), Color(0xFF223411))
+    TerrainType.FIELDS -> listOf(Color(0xFF916B1C), Color(0xFF6E4E12), Color(0xFF4A330A))
+    TerrainType.MOUNTAINS -> listOf(Color(0xFF4A5566), Color(0xFF343D4B), Color(0xFF212732))
+    TerrainType.DESERT -> listOf(Color(0xFF7D6748), Color(0xFF604D34), Color(0xFF423422))
+    TerrainType.GOLD -> listOf(Color(0xFF96701B), Color(0xFF705011), Color(0xFF4A3309))
+    TerrainType.LAKE -> listOf(Color(0xFF1B5670), Color(0xFF123D52), Color(0xFF0B2838))
+    TerrainType.SEA -> listOf(Color(0xFF12263C), Color(0xFF0B1A2B), Color(0xFF07111E))
+}
+
+/**
+ * Smoked-lacquer Candlelit Tavern card face brushes framed by the dark obsidian UI.
+ */
+fun classicResourceCardBrush(resource: ResourceType): Brush = when (resource) {
+    ResourceType.LUMBER -> Brush.verticalGradient(
+        listOf(Color(0xFF1A4227), Color(0xFF102B19), Color(0xFF0A1B10))
+    )
+    ResourceType.BRICK -> Brush.verticalGradient(
+        listOf(Color(0xFF6E2A18), Color(0xFF4B1B0F), Color(0xFF2B0E08))
+    )
+    ResourceType.WOOL -> Brush.verticalGradient(
+        listOf(Color(0xFF3C571E), Color(0xFF283C13), Color(0xFF17240B))
+    )
+    ResourceType.GRAIN -> Brush.verticalGradient(
+        listOf(Color(0xFF7A5915), Color(0xFF543C0D), Color(0xFF302207))
+    )
+    ResourceType.ORE -> Brush.verticalGradient(
+        listOf(Color(0xFF3A4454), Color(0xFF262D38), Color(0xFF161A22))
+    )
+}
+
+fun classicCommodityCardBrush(commodity: CommodityType): Brush = when (commodity) {
+    CommodityType.CLOTH -> Brush.verticalGradient(
+        listOf(Color(0xFF5E202E), Color(0xFF3D131D), Color(0xFF210A10))
+    )
+    CommodityType.COIN -> Brush.verticalGradient(
+        listOf(Color(0xFF1B3B59), Color(0xFF11273D), Color(0xFF0A1726))
+    )
+    CommodityType.PAPER -> Brush.verticalGradient(
+        listOf(Color(0xFF164737), Color(0xFF0E3025), Color(0xFF081C16))
+    )
+}
+
+fun classicGoldBannerBrush(): Brush = Brush.horizontalGradient(
+    listOf(Color(0xFF1F170A), Color(0xFF3D2D0E), Color(0xFF1F170A))
 )
 
-@Composable
-fun rememberGothicBoardArtCache(): GothicBoardArtCache {
-    val resources = LocalContext.current.resources
-    return remember(resources) {
-        val decodedByResId = HashMap<Int, ImageBitmap>(10)
-        fun decode(@DrawableRes resId: Int): ImageBitmap? {
-            decodedByResId[resId]?.let { return it }
-            val opts = BitmapFactory.Options().apply {
-                inScaled = false
+fun classicLakeBannerBrush(): Brush = Brush.horizontalGradient(
+    listOf(Color(0xFF0A1B24), Color(0xFF123345), Color(0xFF0A1B24))
+)
+
+/**
+ * Draws handcrafted vector-painted Candlelit Tavern Catan terrain artwork inside a clipped hex tile,
+ * framed around the outer ring so the smoked-bronze center token stays razor-sharp at every zoom.
+ */
+fun DrawScope.drawClassicCatanTerrainArt(
+    terrain: TerrainType,
+    cx: Float,
+    cy: Float,
+    hexSeed: Int
+) {
+    val mirror = if (hexSeed % 2 == 1) -1f else 1f
+    when (terrain) {
+        TerrainType.FOREST -> {
+            // Subtle twilight mossy floor dapple
+            drawCircle(
+                color = Color(0xFF255936).copy(alpha = 0.28f),
+                radius = 38f,
+                center = Offset(cx - 10f * mirror, cy - 12f)
+            )
+            // Perimeter cluster of classic layered evergreen pines framing the center token
+            val trees = listOf(
+                Triple(-27f * mirror, -24f, 11.5f),
+                Triple(25f * mirror, -26f, 10.5f),
+                Triple(-34f * mirror, 4f, 11.0f),
+                Triple(33f * mirror, 6f, 11.8f),
+                Triple(-19f * mirror, 30f, 10.5f),
+                Triple(22f * mirror, 29f, 10.8f),
+                Triple(0f, -36f, 9.8f)
+            )
+            trees.forEach { (dx, dy, s) ->
+                val tx = cx + dx
+                val ty = cy + dy
+                // Ground shadow
+                drawOval(
+                    color = Color(0xFF06150B).copy(alpha = 0.62f),
+                    topLeft = Offset(tx - s * 0.72f, ty + s * 0.42f),
+                    size = Size(s * 1.44f, s * 0.42f)
+                )
+                // Trunk
+                drawRect(
+                    color = Color(0xFF3B2616),
+                    topLeft = Offset(tx - s * 0.14f, ty + s * 0.30f),
+                    size = Size(s * 0.28f, s * 0.36f)
+                )
+                // Lower pine bough
+                val lower = Path().apply {
+                    moveTo(tx, ty - s * 0.26f)
+                    lineTo(tx - s * 0.74f, ty + s * 0.46f)
+                    lineTo(tx + s * 0.74f, ty + s * 0.46f)
+                    close()
+                }
+                drawPath(lower, color = Color(0xFF0D2D17))
+                // Upper twilight pine canopy
+                val upper = Path().apply {
+                    moveTo(tx, ty - s * 0.84f)
+                    lineTo(tx - s * 0.56f, ty + s * 0.08f)
+                    lineTo(tx + s * 0.56f, ty + s * 0.08f)
+                    close()
+                }
+                drawPath(upper, color = Color(0xFF235E36))
+                // Soft warm-lit left pine rim highlight
+                drawLine(
+                    color = Color(0xFF4A8A5E).copy(alpha = 0.58f),
+                    start = Offset(tx, ty - s * 0.80f),
+                    end = Offset(tx - s * 0.44f, ty + s * 0.04f),
+                    strokeWidth = 1.1f,
+                    cap = StrokeCap.Round
+                )
             }
-            val bmp = runCatching {
-                BitmapFactory.decodeResource(resources, resId, opts)?.asImageBitmap()
-            }.getOrNull()
-            if (bmp != null) decodedByResId[resId] = bmp
-            return bmp
         }
 
-        val terrainMap = buildMap<TerrainType, ImageBitmap> {
-            TerrainType.entries.forEach { terrain ->
-                val resId = gothicTerrainArtDrawable(terrain) ?: return@forEach
-                decode(resId)?.let { put(terrain, it) }
+        TerrainType.HILLS -> {
+            // Rolling burnt rust-terracotta clay hills across upper and lower flanks
+            val backRidge = Path().apply {
+                moveTo(cx - 60f, cy - 12f)
+                quadraticTo(cx - 26f * mirror, cy - 42f, cx + 6f * mirror, cy - 22f)
+                quadraticTo(cx + 34f * mirror, cy - 40f, cx + 60f, cy - 10f)
+                lineTo(cx + 60f, cy + 8f)
+                lineTo(cx - 60f, cy + 8f)
+                close()
+            }
+            drawPath(backRidge, color = Color(0xFF8F3E27).copy(alpha = 0.45f))
+
+            val lowerRidge = Path().apply {
+                moveTo(cx - 60f, cy + 28f)
+                quadraticTo(cx - 22f * mirror, cy + 8f, cx + 10f * mirror, cy + 26f)
+                quadraticTo(cx + 34f * mirror, cy + 12f, cx + 60f, cy + 30f)
+                lineTo(cx + 60f, cy + 62f)
+                lineTo(cx - 60f, cy + 62f)
+                close()
+            }
+            drawPath(lowerRidge, color = Color(0xFF4A190C).copy(alpha = 0.65f))
+
+            // Terraced clay ridge highlight strokes
+            listOf(
+                Triple(-42f, -24f, 22f),
+                Triple(18f, -28f, 24f),
+                Triple(-34f, 26f, 26f),
+                Triple(14f, 28f, 24f)
+            ).forEach { (sx, sy, w) ->
+                val ridge = Path().apply {
+                    moveTo(cx + sx * mirror, cy + sy)
+                    quadraticTo(cx + (sx + w * 0.5f) * mirror, cy + sy - 7.5f, cx + (sx + w) * mirror, cy + sy)
+                }
+                drawPath(
+                    ridge,
+                    color = Color(0xFFBA6548).copy(alpha = 0.48f),
+                    style = Stroke(width = 1.5f, cap = StrokeCap.Round)
+                )
+            }
+            // Matte kiln-fired clay bricks on flanks for unmistakable Brick read
+            listOf(-33f * mirror to -8f, 30f * mirror to -10f, -26f * mirror to 34f, 26f * mirror to 32f).forEach { (bx, by) ->
+                drawRoundRect(
+                    color = Color(0xFF331007).copy(alpha = 0.72f),
+                    topLeft = Offset(cx + bx - 6.5f, cy + by - 3.2f),
+                    size = Size(13f, 6.4f),
+                    cornerRadius = CornerRadius(1.4f, 1.4f)
+                )
+                drawRoundRect(
+                    color = Color(0xFFA84D33).copy(alpha = 0.85f),
+                    topLeft = Offset(cx + bx - 5.8f, cy + by - 2.6f),
+                    size = Size(11.6f, 5.2f),
+                    cornerRadius = CornerRadius(1.2f, 1.2f)
+                )
             }
         }
-        val resourceMap = buildMap<ResourceType, ImageBitmap> {
-            ResourceType.entries.forEach { res ->
-                decode(gothicResourceArtDrawable(res))?.let { put(res, it) }
+
+        TerrainType.PASTURE -> {
+            // Dusk moss-olive rolling meadow contours
+            val upperMeadow = Path().apply {
+                moveTo(cx - 60f, cy - 16f)
+                quadraticTo(cx - 16f * mirror, cy - 38f, cx + 20f * mirror, cy - 22f)
+                quadraticTo(cx + 42f * mirror, cy - 30f, cx + 60f, cy - 14f)
+                lineTo(cx + 60f, cy + 4f)
+                lineTo(cx - 60f, cy + 4f)
+                close()
+            }
+            drawPath(upperMeadow, color = Color(0xFF5D8032).copy(alpha = 0.42f))
+
+            val lowerMeadow = Path().apply {
+                moveTo(cx - 60f, cy + 22f)
+                quadraticTo(cx, cy + 6f, cx + 60f, cy + 24f)
+                lineTo(cx + 60f, cy + 60f)
+                lineTo(cx - 60f, cy + 60f)
+                close()
+            }
+            drawPath(lowerMeadow, color = Color(0xFF233810).copy(alpha = 0.50f))
+
+            // Warm cream-ivory grazing sheep silhouettes dotted around the meadow rim
+            val sheepSpots = listOf(
+                Offset(cx - 28f * mirror, cy - 24f),
+                Offset(cx + 27f * mirror, cy - 20f),
+                Offset(cx - 32f * mirror, cy + 12f),
+                Offset(cx + 30f * mirror, cy + 14f),
+                Offset(cx + 18f * mirror, cy + 34f)
+            )
+            sheepSpots.forEach { pos ->
+                // Soft meadow shadow
+                drawOval(
+                    color = Color(0xFF172609).copy(alpha = 0.56f),
+                    topLeft = Offset(pos.x - 6.2f, pos.y + 2.4f),
+                    size = Size(12.4f, 3.6f)
+                )
+                // Warm candlelit wool body (toned down from glaring white)
+                drawCircle(color = Color(0xFFD8CEBC), radius = 3.6f, center = Offset(pos.x - 2.2f, pos.y))
+                drawCircle(color = Color(0xFFD8CEBC), radius = 4.0f, center = Offset(pos.x + 1.4f, pos.y - 0.8f))
+                drawCircle(color = Color(0xFFC2B7A3), radius = 3.3f, center = Offset(pos.x + 4.0f, pos.y + 0.5f))
+                // Dark sheep face
+                drawCircle(color = Color(0xFF1E1918), radius = 2.0f, center = Offset(pos.x - 5.4f, pos.y - 0.6f))
             }
         }
-        val fogBmp = decode(gothicFogArtDrawable())
-        GothicBoardArtCache(
-            terrainBitmaps = terrainMap,
-            resourceBitmaps = resourceMap,
-            fogBitmap = fogBmp
+
+        TerrainType.FIELDS -> {
+            // Burnished harvest-ochre wheat field furrows sweeping gently across the hex
+            for (i in -4..4) {
+                val fy = cy + i * 11.5f
+                val furrow = Path().apply {
+                    moveTo(cx - 58f, fy + 4f * mirror)
+                    quadraticTo(cx, fy - 4.5f * mirror, cx + 58f, fy + 4f * mirror)
+                }
+                drawPath(
+                    furrow,
+                    color = if (i % 2 == 0) Color(0xFFB88D32).copy(alpha = 0.42f) else Color(0xFF523708).copy(alpha = 0.45f),
+                    style = Stroke(width = if (i % 2 == 0) 2.1f else 1.8f, cap = StrokeCap.Round)
+                )
+            }
+            // Candlelit golden-straw wheat-ear tufts along the outer flanks
+            listOf(
+                Offset(cx - 32f * mirror, cy - 22f),
+                Offset(cx + 30f * mirror, cy - 22f),
+                Offset(cx - 35f * mirror, cy + 8f),
+                Offset(cx + 34f * mirror, cy + 10f),
+                Offset(cx - 20f * mirror, cy + 32f),
+                Offset(cx + 22f * mirror, cy + 31f)
+            ).forEach { stalk ->
+                drawLine(
+                    color = Color(0xFF473007).copy(alpha = 0.78f),
+                    start = Offset(stalk.x, stalk.y + 6.5f),
+                    end = Offset(stalk.x, stalk.y - 6.5f),
+                    strokeWidth = 1.5f,
+                    cap = StrokeCap.Round
+                )
+                drawOval(
+                    color = Color(0xFFD1A94D).copy(alpha = 0.86f),
+                    topLeft = Offset(stalk.x - 3.6f, stalk.y - 5.8f),
+                    size = Size(3.2f, 5.4f)
+                )
+                drawOval(
+                    color = Color(0xFFD1A94D).copy(alpha = 0.86f),
+                    topLeft = Offset(stalk.x + 0.5f, stalk.y - 3.6f),
+                    size = Size(3.2f, 5.4f)
+                )
+            }
+        }
+
+        TerrainType.MOUNTAINS -> {
+            // Charcoal alpine granite peaks with cool moonlit pewter snow caps framing the center
+            val peaks = listOf(
+                Triple(-24f * mirror, -12f, 24f),
+                Triple(24f * mirror, -10f, 22f),
+                Triple(0f, -24f, 22f),
+                Triple(-28f * mirror, 24f, 20f),
+                Triple(28f * mirror, 26f, 19f)
+            )
+            peaks.forEach { (px, py, size) ->
+                val mx = cx + px
+                val my = cy + py
+                // Moonlit left mountain facet
+                val leftFace = Path().apply {
+                    moveTo(mx, my - size * 0.92f)
+                    lineTo(mx - size * 0.88f, my + size * 0.65f)
+                    lineTo(mx, my + size * 0.65f)
+                    close()
+                }
+                // Shaded right mountain facet
+                val rightFace = Path().apply {
+                    moveTo(mx, my - size * 0.92f)
+                    lineTo(mx, my + size * 0.65f)
+                    lineTo(mx + size * 0.88f, my + size * 0.65f)
+                    close()
+                }
+                drawPath(leftFace, color = Color(0xFF5E6B7E))
+                drawPath(rightFace, color = Color(0xFF28303D))
+                // Toned moonlit-pewter snow cap (no harsh white glare)
+                val snowCap = Path().apply {
+                    moveTo(mx, my - size * 0.92f)
+                    lineTo(mx - size * 0.34f, my - size * 0.30f)
+                    lineTo(mx - size * 0.08f, my - size * 0.40f)
+                    lineTo(mx + size * 0.12f, my - size * 0.24f)
+                    lineTo(mx + size * 0.34f, my - size * 0.30f)
+                    close()
+                }
+                drawPath(snowCap, color = Color(0xFFA9B6C6).copy(alpha = 0.88f))
+                // Subtle ridge outline
+                drawLine(
+                    color = Color(0xFF151A22).copy(alpha = 0.65f),
+                    start = Offset(mx, my - size * 0.92f),
+                    end = Offset(mx + size * 0.88f, my + size * 0.65f),
+                    strokeWidth = 1.1f
+                )
+            }
+        }
+
+        TerrainType.DESERT -> {
+            // Sweeping shadowed tavern-sand dunes
+            val upperDune = Path().apply {
+                moveTo(cx - 60f, cy - 12f)
+                quadraticTo(cx - 18f * mirror, cy - 36f, cx + 14f * mirror, cy - 16f)
+                quadraticTo(cx + 38f * mirror, cy - 28f, cx + 60f, cy - 10f)
+                lineTo(cx + 60f, cy + 4f)
+                lineTo(cx - 60f, cy + 4f)
+                close()
+            }
+            drawPath(upperDune, color = Color(0xFF8F7754).copy(alpha = 0.48f))
+
+            val lowerDune = Path().apply {
+                moveTo(cx - 60f, cy + 16f)
+                quadraticTo(cx - 14f * mirror, cy - 2f, cx + 24f * mirror, cy + 18f)
+                quadraticTo(cx + 42f * mirror, cy + 26f, cx + 60f, cy + 16f)
+                lineTo(cx + 60f, cy + 60f)
+                lineTo(cx - 60f, cy + 60f)
+                close()
+            }
+            drawPath(lowerDune, color = Color(0xFF4C3B26).copy(alpha = 0.56f))
+
+            // Muted candlelight wind-carved sand ripple lines
+            listOf(-26f, 2f, 30f).forEach { ry ->
+                val ripple = Path().apply {
+                    moveTo(cx - 46f, cy + ry)
+                    quadraticTo(cx - 12f * mirror, cy + ry - 8f, cx + 18f * mirror, cy + ry + 3f)
+                    quadraticTo(cx + 38f * mirror, cy + ry + 7f, cx + 48f, cy + ry - 2f)
+                }
+                drawPath(
+                    ripple,
+                    color = Color(0xFFB09872).copy(alpha = 0.42f),
+                    style = Stroke(width = 1.4f, cap = StrokeCap.Round)
+                )
+            }
+        }
+
+        TerrainType.GOLD -> {
+            // Winding twilight teal-slate river curving through smoked burnished-gold hills
+            val river = Path().apply {
+                moveTo(cx - 44f * mirror, cy - 42f)
+                cubicTo(
+                    cx - 12f * mirror, cy - 22f,
+                    cx + 38f * mirror, cy - 18f,
+                    cx + 32f * mirror, cy + 4f
+                )
+                cubicTo(
+                    cx + 26f * mirror, cy + 26f,
+                    cx - 32f * mirror, cy + 24f,
+                    cx - 38f * mirror, cy + 48f
+                )
+            }
+            drawPath(river, color = Color(0xFF124559).copy(alpha = 0.85f), style = Stroke(width = 12.5f, cap = StrokeCap.Round))
+            drawPath(river, color = Color(0xFF2E7996).copy(alpha = 0.82f), style = Stroke(width = 7.0f, cap = StrokeCap.Round))
+            drawPath(river, color = Color(0xFF7EBAD1).copy(alpha = 0.50f), style = Stroke(width = 1.8f, cap = StrokeCap.Round))
+
+            // Warm candlelight gold nugget glints along the riverbanks
+            listOf(
+                Offset(cx - 28f * mirror, cy - 22f),
+                Offset(cx + 26f * mirror, cy - 24f),
+                Offset(cx - 34f * mirror, cy + 10f),
+                Offset(cx + 32f * mirror, cy + 16f),
+                Offset(cx + 18f * mirror, cy + 34f)
+            ).forEach { g ->
+                drawCircle(color = Color(0xFFE6C56E), radius = 2.8f, center = g)
+                drawLine(Color(0xFFF0D992).copy(alpha = 0.85f), Offset(g.x - 4.6f, g.y), Offset(g.x + 4.6f, g.y), strokeWidth = 1.0f, cap = StrokeCap.Round)
+                drawLine(Color(0xFFF0D992).copy(alpha = 0.85f), Offset(g.x, g.y - 4.6f), Offset(g.x, g.y + 4.6f), strokeWidth = 1.0f, cap = StrokeCap.Round)
+            }
+        }
+
+        TerrainType.LAKE -> {
+            // Moonlit deep-cerulean alpine water ripples
+            drawCircle(
+                color = Color(0xFF3E7E99).copy(alpha = 0.28f),
+                radius = 40f,
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.9f)
+            )
+            drawCircle(
+                color = Color(0xFF6DA6BF).copy(alpha = 0.34f),
+                radius = 31f,
+                center = Offset(cx, cy),
+                style = Stroke(width = 1.3f)
+            )
+            listOf(-26f to -28f, 24f to -26f, -28f to 26f, 26f to 28f).forEach { (wx, wy) ->
+                val wave = Path().apply {
+                    moveTo(cx + wx - 11f, cy + wy)
+                    quadraticTo(cx + wx - 5.5f, cy + wy - 3.2f, cx + wx, cy + wy)
+                    quadraticTo(cx + wx + 5.5f, cy + wy - 3.2f, cx + wx + 11f, cy + wy)
+                }
+                drawPath(wave, color = Color(0xFF7FB3C9).copy(alpha = 0.40f), style = Stroke(width = 1.4f, cap = StrokeCap.Round))
+            }
+        }
+
+        TerrainType.SEA -> {
+            // Quiet candlelit midnight-navy ocean wave crests
+            listOf(-18f to -16f, 16f to -8f, -10f to 16f, 18f to 22f).forEach { (wx, wy) ->
+                val wave = Path().apply {
+                    moveTo(cx + wx - 14f, cy + wy)
+                    quadraticTo(cx + wx - 7f, cy + wy - 3.6f, cx + wx, cy + wy)
+                    quadraticTo(cx + wx + 7f, cy + wy - 3.6f, cx + wx + 14f, cy + wy)
+                }
+                drawPath(wave, color = Color(0xFF4C7A9C).copy(alpha = 0.25f), style = Stroke(width = 1.4f, cap = StrokeCap.Round))
+            }
+        }
+    }
+}
+
+/**
+ * Draws clean layered twilight storm mist inside an uncharted Seafarers Fog hex.
+ */
+fun DrawScope.drawClassicCatanFogArt(
+    cx: Float,
+    cy: Float,
+    hexSeed: Int
+) {
+    val mirror = if (hexSeed % 2 == 1) -1f else 1f
+    val clouds = listOf(
+        Triple(-26f * mirror, -24f, 19f),
+        Triple(24f * mirror, -20f, 17f),
+        Triple(-30f * mirror, 16f, 18f),
+        Triple(26f * mirror, 20f, 20f),
+        Triple(0f, -34f, 16f),
+        Triple(4f * mirror, 34f, 17f)
+    )
+    clouds.forEach { (dx, dy, r) ->
+        drawCircle(
+            color = Color(0xFF5C6F87).copy(alpha = 0.22f),
+            radius = r,
+            center = Offset(cx + dx, cy + dy)
+        )
+        drawCircle(
+            color = Color(0xFF8EA1B8).copy(alpha = 0.14f),
+            radius = r * 0.62f,
+            center = Offset(cx + dx - 3f, cy + dy - 3f)
         )
     }
 }
@@ -557,17 +926,17 @@ fun DrawScope.drawGothicTerrainSilhouette(
         }
 
         TerrainType.DESERT -> {
-            // Iconic desert dune & crescent moon silhouette
+            // Iconic classic Catan sunlit desert dune & warm sun disc
             val dune = Path().apply {
                 moveTo(cx - r * 0.80f, cy + r * 0.56f)
-                quadraticTo(cx - r * 0.18f, cy - r * 0.16f, cx + r * 0.80f, cy + r * 0.56f)
+                quadraticTo(cx - r * 0.16f, cy - r * 0.16f, cx + r * 0.80f, cy + r * 0.56f)
                 close()
             }
             drawPath(dune, color = outlineColor, style = Stroke(width = strokeW * 1.2f, join = StrokeJoin.Round))
-            drawPath(dune, color = Color(0xFFC2AE8E))
-            // Crescent moon above dune
-            drawCircle(color = Color(0xFFEBE0CE), radius = r * 0.32f, center = Offset(cx + r * 0.18f, cy - r * 0.34f))
-            drawCircle(color = Color(0xFF1A1520), radius = r * 0.27f, center = Offset(cx + r * 0.30f, cy - r * 0.40f))
+            drawPath(dune, color = Color(0xFFE0C38E))
+            // Warm desert sun disc above dune
+            drawCircle(color = outlineColor, radius = r * 0.31f + strokeW * 0.4f, center = Offset(cx + r * 0.22f, cy - r * 0.34f))
+            drawCircle(color = Color(0xFFF6CE54), radius = r * 0.30f, center = Offset(cx + r * 0.22f, cy - r * 0.34f))
         }
 
         TerrainType.LAKE -> {
