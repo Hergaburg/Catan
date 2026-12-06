@@ -616,7 +616,7 @@ class CitiesAndKnightsRulebookAuditTest {
     fun alchemistConsumesCardAndLocksModal_saboteurDropsHalfCombinedCards_andVpCardsExemptFromLimit() {
         val vm = GameViewModel()
         vm.setExpansionMode(ExpansionMode.CITIES_AND_KNIGHTS)
-        vm.startNewMatch(usePreviewBoard = false)
+        vm.startNewMatch(usePreviewBoard = false, turnOrderOverride = listOf(0, 1, 2, 3))
 
         val decks = ExpansionRulesEngine.createProgressDecks()
         val initialSciSize = decks[ProgressCardDeck.SCIENCE]!!.size

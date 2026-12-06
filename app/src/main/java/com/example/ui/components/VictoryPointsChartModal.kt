@@ -73,8 +73,8 @@ private val ColorCities = Color(0xFF6B8EA8)      // Weathered Lapis Stone
 private val ColorLongestRoad = Color(0xFFE0A43B) // Burnished Gold
 private val ColorLargestArmy = Color(0xFFD14942) // Imperial Vermilion
 private val ColorMetropolis = Color(0xFF7CB4CE)  // Metropolis Moonlit Steel
-private val ColorExpansionBonus = Color(0xFF34D399) // Emerald Discovery / Defender / Merchant
-private val ColorHarbormaster = Color(0xFF14B8A6) // Sea-Glass Teal
+private val ColorExpansionBonus = Color(0xFF4BA884) // Sage Emerald Discovery / Defender / Merchant
+private val ColorHarbormaster = Color(0xFF3A9E9C) // Twilight Sea-Glass Teal
 private val ColorSecretVp = Color(0xFFA668A3)    // Tyrian Purple
 
 private data class PlayerVpBreakdown(

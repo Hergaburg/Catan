@@ -782,16 +782,16 @@ private fun HarvestFishPill(tokens: List<Int>) {
     Row(
         modifier = Modifier
             .clip(AncientShapes.Micro)
-            .background(Color(0xFF0A3A40))
-            .border(1.dp, Color(0xFF14B8A6), AncientShapes.Micro)
+            .background(Color(0xFF0E3036))
+            .border(1.dp, Color(0xFF3A9E9C), AncientShapes.Micro)
             .padding(horizontal = 5.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        AncientGlyphIcon(glyph = AncientGlyph.FISH, tint = Color(0xFF5EEAD4), size = 12.dp)
+        AncientGlyphIcon(glyph = AncientGlyph.FISH, tint = Color(0xFF6EC4C2), size = 12.dp)
         Text(
             text = label,
-            color = Color(0xFFCCFBF1),
+            color = Color(0xFFD6ECEB),
             fontSize = 9.5.sp,
             fontWeight = FontWeight.Black
         )

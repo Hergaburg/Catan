@@ -109,24 +109,24 @@ enum class CommodityType(
         displayName = "Cloth",
         shortCode = "CLT",
         sourceTerrain = TerrainType.PASTURE,
-        accentColor = Color(0xFFEAB308),
-        bgColor = Color(0xFF422006),
+        accentColor = Color(0xFFC99640),
+        bgColor = Color(0xFF3B240C),
         glyph = AncientGlyph.CLOTH
     ),
     COIN(
         displayName = "Coin",
         shortCode = "COI",
         sourceTerrain = TerrainType.MOUNTAINS,
-        accentColor = Color(0xFF38BDF8),
-        bgColor = Color(0xFF0C2D48),
+        accentColor = Color(0xFF69A4CC),
+        bgColor = Color(0xFF0E293E),
         glyph = AncientGlyph.GOLD_COIN
     ),
     PAPER(
         displayName = "Paper",
         shortCode = "PAP",
         sourceTerrain = TerrainType.FOREST,
-        accentColor = Color(0xFF34D399),
-        bgColor = Color(0xFF063729),
+        accentColor = Color(0xFF4BA884),
+        bgColor = Color(0xFF0B3024),
         glyph = AncientGlyph.PAPER
     );
 
@@ -164,7 +164,7 @@ enum class CityImprovementTrack(
         shortCode = "TRD",
         commodity = CommodityType.CLOTH,
         commoditySourceDesc = "Cities on Pasture produce 1 Wool + 1 Cloth.",
-        accentColor = Color(0xFFEAB308),
+        accentColor = Color(0xFFC99640),
         lv3PowerName = "Merchant Fleet",
         lv3PowerDesc = "Trade any commodity with the bank at 2:1.",
         glyph = AncientGlyph.TRADE_SHIP,
@@ -209,7 +209,7 @@ enum class CityImprovementTrack(
         shortCode = "POL",
         commodity = CommodityType.COIN,
         commoditySourceDesc = "Cities on Mountains produce 1 Ore + 1 Coin.",
-        accentColor = Color(0xFF38BDF8),
+        accentColor = Color(0xFF69A4CC),
         lv3PowerName = "Mighty Knights",
         lv3PowerDesc = "Promote Strong Knights to Strength-3 Mighty Knights.",
         glyph = AncientGlyph.POLITICS_PILLAR,
@@ -254,7 +254,7 @@ enum class CityImprovementTrack(
         shortCode = "SCI",
         commodity = CommodityType.PAPER,
         commoditySourceDesc = "Cities on Forest produce 1 Lumber + 1 Paper.",
-        accentColor = Color(0xFF34D399),
+        accentColor = Color(0xFF4BA884),
         lv3PowerName = "Aqueduct",
         lv3PowerDesc = "Gain 1 chosen resource whenever a non-7 roll gives you nothing.",
         glyph = AncientGlyph.SCIENCE_GEAR,
@@ -310,28 +310,28 @@ enum class EventDieFace(
     BARBARIAN_SHIP(
         displayName = "Barbarian Ship",
         shortLabel = "BARB",
-        accentColor = Color(0xFFFB7185),
+        accentColor = Color(0xFFD66070),
         track = null,
         glyph = AncientGlyph.BARBARIAN
     ),
     TRADE_GATE(
         displayName = "Trade Gate",
         shortLabel = "TRD",
-        accentColor = Color(0xFFEAB308),
+        accentColor = Color(0xFFC99640),
         track = CityImprovementTrack.TRADE,
         glyph = AncientGlyph.TRADE_SHIP
     ),
     POLITICS_GATE(
         displayName = "Politics Gate",
         shortLabel = "POL",
-        accentColor = Color(0xFF38BDF8),
+        accentColor = Color(0xFF69A4CC),
         track = CityImprovementTrack.POLITICS,
         glyph = AncientGlyph.POLITICS_PILLAR
     ),
     SCIENCE_GATE(
         displayName = "Science Gate",
         shortLabel = "SCI",
-        accentColor = Color(0xFF34D399),
+        accentColor = Color(0xFF4BA884),
         track = CityImprovementTrack.SCIENCE,
         glyph = AncientGlyph.SCIENCE_GEAR
     )
@@ -387,20 +387,20 @@ enum class ProgressCardDeck(
 ) {
     TRADE(
         displayName = "Trade",
-        accentColor = Color(0xFFEAB308),
-        bgColor = Color(0xFF3B2606),
+        accentColor = Color(0xFFC99640),
+        bgColor = Color(0xFF38240A),
         track = CityImprovementTrack.TRADE
     ),
     POLITICS(
         displayName = "Politics",
-        accentColor = Color(0xFF38BDF8),
-        bgColor = Color(0xFF0A2842),
+        accentColor = Color(0xFF69A4CC),
+        bgColor = Color(0xFF0E273D),
         track = CityImprovementTrack.POLITICS
     ),
     SCIENCE(
         displayName = "Science",
-        accentColor = Color(0xFF34D399),
-        bgColor = Color(0xFF063326),
+        accentColor = Color(0xFF4BA884),
+        bgColor = Color(0xFF0A2E23),
         track = CityImprovementTrack.SCIENCE
     )
 }

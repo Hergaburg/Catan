@@ -3691,7 +3691,7 @@ private fun VictoryModalContent(
     val winnerGoal = com.example.domain.TradersRulesEngine.effectiveVpTarget(
         state.vpTarget, winner.id, state.oldBootHolderId
     )
-    // Illustrated Gothic Island Citadel Victory Banner
+    // Illustrated Classic Catan Victory Banner
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -3701,7 +3701,7 @@ private fun VictoryModalContent(
     ) {
         Image(
             painter = painterResource(id = R.drawable.img_dev_card_victory),
-            contentDescription = "Gothic island citadel victory banner",
+            contentDescription = "Classic Catan victory banner",
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )

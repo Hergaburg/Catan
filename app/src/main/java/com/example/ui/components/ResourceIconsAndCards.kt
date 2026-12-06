@@ -541,16 +541,16 @@ fun DieFaceCanvas(
     val dieShape = RoundedCornerShape(size * 0.16f)
     val bgBrush = if (isRed) {
         Brush.linearGradient(
-            colors = listOf(Color(0xFF9C1B30), Color(0xFF731020), Color(0xFF4B0914))
+            colors = listOf(Color(0xFF942032), Color(0xFF6B1220), Color(0xFF470B14))
         )
     } else {
         Brush.linearGradient(
-            colors = listOf(Color(0xFFE7DEC9), Color(0xFFD2C5AB), Color(0xFFB7A689))
+            colors = listOf(Color(0xFFCFC2A6), Color(0xFFB5A486), Color(0xFF968364))
         )
     }
-    val borderColor = if (isRed) Color(0xFFC06875) else Color(0xFF6B5F51)
-    val pipColor = if (isRed) Color(0xFFF2E8D5) else Color(0xFF191412)
-    val pipRimColor = if (isRed) Color(0xFF3B060F) else Color(0xFFF3EBDC)
+    val borderColor = if (isRed) Color(0xFFB56470) else Color(0xFF6B5D4B)
+    val pipColor = if (isRed) Color(0xFFEFE4CE) else Color(0xFF191412)
+    val pipRimColor = if (isRed) Color(0xFF3B060F) else Color(0xFFE5DAC2)
 
     Box(
         modifier = modifier
@@ -787,8 +787,8 @@ fun WalnutDiceTrayOverlay(
                                         if (hasEventDie) {
                                             Modifier
                                                 .clip(RoundedCornerShape(10.dp))
-                                                .background(Color(0xFF7F1D1D).copy(alpha = 0.42f))
-                                                .border(1.4.dp, Color(0xFFF87171), RoundedCornerShape(10.dp))
+                                                .background(Color(0xFF5C161D).copy(alpha = 0.45f))
+                                                .border(1.4.dp, Color(0xFFD96472), RoundedCornerShape(10.dp))
                                                 .padding(3.dp)
                                         } else {
                                             Modifier
@@ -1299,9 +1299,9 @@ private fun AwardClaimOverlayItem(
                             .background(
                                 Brush.radialGradient(
                                     colors = if (isRoad) {
-                                        listOf(Color(0xFFF4C4AB), Color(0xFFCC7147), Color(0xFF6B321C))
+                                        listOf(Color(0xFFE0AF8E), Color(0xFFB5663E), Color(0xFF5C2B17))
                                     } else {
-                                        listOf(Color(0xFFFECDD3), Color(0xFFE11D48), Color(0xFF881337))
+                                        listOf(Color(0xFFE8B4BC), Color(0xFFB83546), Color(0xFF6B1424))
                                     }
                                 )
                             )

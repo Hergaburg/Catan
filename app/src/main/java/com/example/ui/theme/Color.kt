@@ -3,21 +3,21 @@ package com.example.ui.theme
 import androidx.compose.ui.graphics.Color
 
 // =============================================================================
-// GOTHIC DARK FANTASY PALETTE (OBSIDIAN, BLOOD-CRIMSON, TARNISHED IRON)
+// CANDLELIT TAVERN CATAN PALETTE (OBSIDIAN, ANTIQUE BRONZE, SMOKED WALNUT)
 // =============================================================================
 
-// Forged Iron & Darkened Ebony Frame Tokens (preserves symbol names for canvas/UI)
-val TableOakDark = Color(0xFF0A090D)       // Blackened forged-iron outer rail
-val TableOakMid = Color(0xFF17141C)        // Brushed dark wrought-iron frame
-val TableOakLight = Color(0xFF2B2433)      // Tarnished iron bevel highlight
-val TableOakTrim = Color(0xFF7B222F)       // Blood-crimson iron inlay trim
+// Darkened Walnut & Obsidian Frame Tokens (preserves symbol names for canvas/UI)
+val TableOakDark = Color(0xFF0A090D)       // Blackened outer tabletop rail
+val TableOakMid = Color(0xFF17141C)        // Brushed dark obsidian frame
+val TableOakLight = Color(0xFF2C251F)      // Warm aged-bronze bevel highlight
+val TableOakTrim = Color(0xFF7A5A2B)       // Antique tavern bronze inlay trim
 
 // Smoked Vellum & Obsidian Slate Card Tokens
 val ParchmentIvory = Color(0xFF1F1A24)     // Raised smoked-obsidian cardstock
 val ParchmentCream = Color(0xFF141118)     // Primary obsidian stone folio
 val ParchmentWarm = Color(0xFF0D0B10)      // Recessed pitch-charcoal mat
-val ParchmentSelected = Color(0xFF2E141C)  // Deep oxblood-crimson selected slab
-val ParchmentBorder = Color(0xFF473D4F)    // Tarnished iron ruling line
+val ParchmentSelected = Color(0xFF271F18)  // Warm smoked-walnut selected slab
+val ParchmentBorder = Color(0xFF524538)    // Antique bronze ruling line
 
 // High-Contrast Bone Ivory & Pewter Ink Tokens (on dark obsidian surfaces)
 val InkEspresso = Color(0xFFF0E8DC)        // Bone ivory primary text
@@ -88,9 +88,9 @@ val Violet800 = Color(0xFF281938)
 val Violet900 = Color(0xFF1B1126)
 
 // Darkened Aged Cartography Tokens (Number Chits & Harbor Plaques)
-val ParchmentLight = Color(0xFF2B2429)
-val ParchmentMid = Color(0xFF1E191E)
-val ParchmentAged = Color(0xFF141015)
+val ParchmentLight = Color(0xFF2B241E)
+val ParchmentMid = Color(0xFF1E1915)
+val ParchmentAged = Color(0xFF14110E)
 val ParchmentInk = Color(0xFFEBE2D5)
 
 // Abyssal Sea-Glass Teal Scale (Fishermen Lake, Fishing Grounds & Harbormaster)

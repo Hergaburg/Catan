@@ -194,6 +194,8 @@ fun GameScreen(
         )
         if (state.opponentCardAlert != null) {
             viewModel.dismissOpponentCardAlert()
+        } else if (state.activeEventOverlay != null) {
+            viewModel.dismissEventCardOverlay()
         } else if (state.activeModal != null) {
             viewModel.closeModal()
         } else if (state.progressCardReveal != null) {

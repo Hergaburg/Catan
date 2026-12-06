@@ -5,11 +5,11 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 
-private val GothicDarkFantasyColorScheme = darkColorScheme(
+private val CandlelitTavernColorScheme = darkColorScheme(
     primary = Amber400,
     onPrimary = Slate950,
-    secondary = Rose600,
-    onSecondary = Slate100,
+    secondary = BronzeGoldTrim,
+    onSecondary = Slate950,
     tertiary = TerracottaBronze,
     onTertiary = Slate100,
     background = ObsidianVoid,
@@ -28,7 +28,7 @@ fun HexIslandFrontierTheme(
     content: @Composable () -> Unit
 ) {
     MaterialTheme(
-        colorScheme = GothicDarkFantasyColorScheme,
+        colorScheme = CandlelitTavernColorScheme,
         typography = Typography,
         content = content
     )

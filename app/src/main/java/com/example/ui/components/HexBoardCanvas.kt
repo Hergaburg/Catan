@@ -825,8 +825,8 @@ private fun DynamicBoardOverlayLayer(
                         }
                         close()
                     }
-                    drawPath(path = hPath, color = Color(0xFFE11D48).copy(alpha = 0.24f))
-                    drawPath(path = hPath, color = Color(0xFFFB7185), style = Stroke(width = 3.5f))
+                    drawPath(path = hPath, color = Color(0xFFBA3848).copy(alpha = 0.22f))
+                    drawPath(path = hPath, color = Color(0xFFD96472), style = Stroke(width = 3.2f))
                 }
             }
 
@@ -1108,9 +1108,9 @@ private fun DynamicBoardOverlayLayer(
                 UiMode.DESERTER_PICK_KNIGHT -> {
                     val ringCol = when (uiMode) {
                         UiMode.PLACE_KNIGHT, UiMode.MOVE_KNIGHT_DEST -> Color(0xFF7CB4CE)
-                        UiMode.BUILD_CITY_WALL -> Color(0xFF34D399)
-                        UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT -> Color(0xFFFB7185)
-                        else -> Color(0xFFE6BE67)
+                        UiMode.BUILD_CITY_WALL -> Color(0xFF4BA884)
+                        UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT -> Color(0xFFD96472)
+                        else -> Color(0xFFD4A754)
                     }
                     val fillCol = ringCol.copy(alpha = 0.32f * pulseAlpha)
                     validVertices.forEach { vid ->
@@ -1138,16 +1138,16 @@ private fun DynamicBoardOverlayLayer(
                     val isRemoveHighlight = uiMode == UiMode.DIPLOMAT_REMOVE_ROAD || uiMode == UiMode.EARTHQUAKE_DAMAGE_ROAD
                     val isRepairHighlight = uiMode == UiMode.REPAIR_DAMAGED_ROAD
                     val edgeCol = when {
-                        isRemoveHighlight -> Color(0xFFFB7185)
-                        isRepairHighlight -> Color(0xFF34D399)
+                        isRemoveHighlight -> Color(0xFFD96472)
+                        isRepairHighlight -> Color(0xFF4BA884)
                         isRouteShipHighlight -> Color(0xFF7CB4CE)
-                        else -> Color(0xFFE6BE67)
+                        else -> Color(0xFFD4A754)
                     }
                     val dotCol = when {
-                        isRemoveHighlight -> Color(0xFFE11D48)
-                        isRepairHighlight -> Color(0xFF10B981)
+                        isRemoveHighlight -> Color(0xFFBA3848)
+                        isRepairHighlight -> Color(0xFF2F8564)
                         isRouteShipHighlight -> Color(0xFF4A7D96)
-                        else -> Color(0xFFC99A3E)
+                        else -> Color(0xFFB58638)
                     }
                     validEdges.forEach { eid ->
                         val e = board.edges[eid]
@@ -1201,10 +1201,10 @@ private fun DynamicBoardOverlayLayer(
                     validHexes.forEach { hid ->
                         val h = board.hexes[hid]
                         val hexRingColor = when {
-                            uiMode == UiMode.PLACE_MERCHANT -> Color(0xFFD9A648)
-                            uiMode == UiMode.INVENTOR_PICK_HEX_1 || uiMode == UiMode.INVENTOR_PICK_HEX_2 -> Color(0xFF34D399)
+                            uiMode == UiMode.PLACE_MERCHANT -> Color(0xFFD4A048)
+                            uiMode == UiMode.INVENTOR_PICK_HEX_1 || uiMode == UiMode.INVENTOR_PICK_HEX_2 -> Color(0xFF4BA884)
                             h.terrain == TerrainType.SEA -> Color(0xFF7CB4CE)
-                            else -> Color(0xFFFDA4AF)
+                            else -> Color(0xFFD96472)
                         }
                         drawCircle(
                             color = hexRingColor.copy(alpha = 0.28f * pulseAlpha),
@@ -1228,8 +1228,8 @@ private fun DynamicBoardOverlayLayer(
                     val h = board.hexes[hid]
                     val isBlocked = rolledHighlight.blockedHexIds.contains(hid)
                     val hexPath = buildPolygonPath(h.corners)
-                    val tintColor = if (isBlocked) Color(0xFF881337) else Color(0xFFEAB308)
-                    val strokeColor = if (isBlocked) Color(0xFFFDA4AF) else Color(0xFFFDE68A)
+                    val tintColor = if (isBlocked) Color(0xFF7A1D2B) else Color(0xFFC9923C)
+                    val strokeColor = if (isBlocked) Color(0xFFE07A86) else Color(0xFFE8C87A)
 
                     drawPath(
                         path = hexPath,
@@ -1407,11 +1407,12 @@ private fun DrawScope.drawAncientCartographyAndRealmBorder(
     drawShorelines: Boolean = true
 ) {
     val seaChartInk = Color(0xFF6B819C)
-    val ironFrameOuter = Color(0xFF1B1721)
-    val ironFrameHighlight = Color(0xFF4F4559)
-    val crimsonInlay = Color(0xFFA62434)
+    val ironFrameOuter = Color(0xFF1A1614)
+    val ironFrameHighlight = Color(0xFF56493C)
+    val bronzeInlay = Color(0xFFA87D3C)
+    val compassNorthTint = Color(0xFF9C3535)
     val candlelightGold = Color(0xFFC9923C)
-    val obsidianDisc = Color(0xFF18141E)
+    val obsidianDisc = Color(0xFF171412)
 
     // 1. Faint ghostly silver nautical rhumb lines over storm-black midnight sea
     for (i in 0 until 12) {
@@ -1481,8 +1482,8 @@ private fun DrawScope.drawAncientCartographyAndRealmBorder(
         }
         drawPath(
             path = bracket,
-            color = crimsonInlay.copy(alpha = 0.92f),
-            style = Stroke(width = 2.4f, cap = StrokeCap.Square)
+            color = bronzeInlay.copy(alpha = 0.88f),
+            style = Stroke(width = 2.2f, cap = StrokeCap.Square)
         )
         drawCircle(
             color = candlelightGold.copy(alpha = 0.85f),
@@ -1519,7 +1520,7 @@ private fun DrawScope.drawAncientCartographyAndRealmBorder(
         )
     }
 
-    // Obsidian, Tarnished Iron & Blood-Crimson Gothic Compass Rose in bottom-left storm sea
+    // Smoked Obsidian & Antique Brass Tavern Compass Rose in bottom-left midnight sea
     val cx = 78f
     val cy = 614f
     drawCircle(
@@ -1529,7 +1530,7 @@ private fun DrawScope.drawAncientCartographyAndRealmBorder(
     )
     drawCircle(
         brush = Brush.radialGradient(
-            colors = listOf(Color(0xFF282230), obsidianDisc, Color(0xFF0C090F)),
+            colors = listOf(Color(0xFF28221D), obsidianDisc, Color(0xFF0C0A09)),
             center = Offset(cx - 5f, cy - 5f),
             radius = 32f
         ),
@@ -1543,7 +1544,7 @@ private fun DrawScope.drawAncientCartographyAndRealmBorder(
         style = Stroke(width = 2.4f)
     )
     drawCircle(
-        color = crimsonInlay.copy(alpha = 0.78f),
+        color = bronzeInlay.copy(alpha = 0.78f),
         radius = 25f,
         center = Offset(cx, cy),
         style = Stroke(width = 1.1f)
@@ -1572,7 +1573,7 @@ private fun DrawScope.drawAncientCartographyAndRealmBorder(
         lineTo(cx - inner, cy)
         close()
     }
-    drawPath(diagStar, color = Color(0xFF564B61))
+    drawPath(diagStar, color = Color(0xFF5B4E40))
     val star = Path().apply {
         moveTo(cx, cy - 31f)
         lineTo(cx + 6.0f, cy - 6.0f)
@@ -1591,7 +1592,7 @@ private fun DrawScope.drawAncientCartographyAndRealmBorder(
         lineTo(cx, cy)
         close()
     }
-    drawPath(northHalf, color = crimsonInlay)
+    drawPath(northHalf, color = compassNorthTint)
     drawCircle(
         color = candlelightGold,
         radius = 3.6f,
@@ -1609,8 +1610,8 @@ private fun DrawScope.drawAncientCartographyAndRealmBorder(
 }
 
 private fun DrawScope.drawIslandCoastShorelines(board: GameBoard) {
-    val basaltShore = Color(0xFF28232E)
-    val ironCoastTrim = Color(0xFF5A4E63)
+    val basaltShore = Color(0xFF28221D)
+    val ironCoastTrim = Color(0xFF5E5142)
     val loopsToDraw = if (board.islandCoastLoops.isNotEmpty()) {
         board.islandCoastLoops
     } else if (board.coastLoop.isNotEmpty()) {
@@ -1708,7 +1709,7 @@ private fun DrawScope.drawHarbors(
                 cap = StrokeCap.Round
             )
             drawLine(
-                color = Color(0xFF473D50),
+                color = Color(0xFF4A3D31),
                 start = Offset(hb.dx - nx * railOffset, hb.dy - ny * railOffset),
                 end = Offset(v.x - nx * railOffset, v.y - ny * railOffset),
                 strokeWidth = 1.15f,
@@ -1716,19 +1717,19 @@ private fun DrawScope.drawHarbors(
             )
             // Timber plank cross-ties across the trestle
             drawLine(
-                color = Color(0xFF83738D).copy(alpha = 0.62f),
+                color = Color(0xFF7D6B59).copy(alpha = 0.62f),
                 start = Offset(hb.dx, hb.dy),
                 end = Offset(v.x, v.y),
                 strokeWidth = if (isSea) 2.5f else 3.0f,
                 cap = StrokeCap.Butt,
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(2.4f, 4.0f), 0f)
             )
-            // Coastal iron mooring bollard + warm crimson dock lantern beacon
+            // Coastal timber mooring bollard + warm candlelit amber dock lantern beacon
             val lanternX = hb.dx + dx * 0.78f
             val lanternY = hb.dy + dy * 0.78f
             drawCircle(
                 brush = Brush.radialGradient(
-                    colors = listOf(Color(0x99D93B4E), Color(0x33A62434), Color.Transparent),
+                    colors = listOf(Color(0x99E0A44B), Color(0x33A87024), Color.Transparent),
                     center = Offset(lanternX, lanternY),
                     radius = 7.5f
                 ),
@@ -1736,12 +1737,12 @@ private fun DrawScope.drawHarbors(
                 center = Offset(lanternX, lanternY)
             )
             drawCircle(
-                color = Color(0xFF28212E),
+                color = Color(0xFF29211B),
                 radius = 2.7f,
                 center = Offset(lanternX, lanternY)
             )
             drawCircle(
-                color = Color(0xFF8F7F99),
+                color = Color(0xFF8C7A68),
                 radius = 2.7f,
                 center = Offset(lanternX, lanternY),
                 style = Stroke(width = 0.7f)
@@ -1880,14 +1881,14 @@ private fun DrawScope.drawHarbors(
                 strokeWidth = 1.05f,
                 cap = StrokeCap.Round
             )
-            // Masthead gothic crimson pennant
+            // Masthead antique brass pennant
             val pennant = Path().apply {
                 moveTo(hb.dx - 0.5f, hb.dy - 19.2f)
                 lineTo(hb.dx - 5.2f, hb.dy - 17.8f)
                 lineTo(hb.dx - 0.5f, hb.dy - 16.7f)
                 close()
             }
-            drawPath(pennant, color = Color(0xFFB83242))
+            drawPath(pennant, color = Color(0xFFC49240))
             // Billowing smoked-canvas main square sail
             val mainSail = Path().apply {
                 moveTo(hb.dx - 0.5f, hb.dy - 17.8f)

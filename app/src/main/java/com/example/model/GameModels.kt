@@ -22,52 +22,52 @@ enum class ResourceType(
     BRICK(
         displayName = "Brick",
         shortCode = "BRK",
-        gradTop = Color(0xFFC2410C),
-        gradMid = Color(0xFF92400E),
-        gradBottom = Color(0xFF450A0A),
-        borderColor = Color(0xB3FB923C),
-        badgeBg = Color(0xFFC2410C),
-        fillColor = Color(0xFFEA580C)
+        gradTop = Color(0xFF8C4128),
+        gradMid = Color(0xFF6B2F1D),
+        gradBottom = Color(0xFF3B180E),
+        borderColor = Color(0xB3C2704D),
+        badgeBg = Color(0xFF7D3822),
+        fillColor = Color(0xFFB05A3B)
     ),
     LUMBER(
         displayName = "Lumber",
         shortCode = "LMB",
-        gradTop = Color(0xFF047857),
-        gradMid = Color(0xFF166534),
-        gradBottom = Color(0xFF042F2E),
-        borderColor = Color(0xB334D399),
-        badgeBg = Color(0xFF15803D),
-        fillColor = Color(0xFF16A34A)
+        gradTop = Color(0xFF28573E),
+        gradMid = Color(0xFF1B3E2C),
+        gradBottom = Color(0xFF0D2117),
+        borderColor = Color(0xB34FA378),
+        badgeBg = Color(0xFF214A35),
+        fillColor = Color(0xFF3D8560)
     ),
     WOOL(
         displayName = "Wool",
         shortCode = "WOL",
-        gradTop = Color(0xFF65A30D),
-        gradMid = Color(0xFF15803D),
-        gradBottom = Color(0xFF022C22),
-        borderColor = Color(0xB3BEF264),
-        badgeBg = Color(0xFF4D7C0F),
-        fillColor = Color(0xFF84CC16)
+        gradTop = Color(0xFF556E34),
+        gradMid = Color(0xFF3B4F24),
+        gradBottom = Color(0xFF1D2912),
+        borderColor = Color(0xB39BB85C),
+        badgeBg = Color(0xFF465E2A),
+        fillColor = Color(0xFF84A14B)
     ),
     GRAIN(
         displayName = "Grain",
         shortCode = "GRN",
-        gradTop = Color(0xFFF59E0B),
-        gradMid = Color(0xFFA16207),
-        gradBottom = Color(0xFF451A03),
-        borderColor = Color(0xCCFCD34D),
-        badgeBg = Color(0xFFB45309),
-        fillColor = Color(0xFFEAB308)
+        gradTop = Color(0xFFA67B28),
+        gradMid = Color(0xFF7A561A),
+        gradBottom = Color(0xFF3D290A),
+        borderColor = Color(0xCCD1A54B),
+        badgeBg = Color(0xFF8C641F),
+        fillColor = Color(0xFFC2953A)
     ),
     ORE(
         displayName = "Ore",
         shortCode = "ORE",
-        gradTop = Color(0xFF64748B),
-        gradMid = Color(0xFF334155),
-        gradBottom = Color(0xFF020617),
-        borderColor = Color(0xB3CBD5E1),
-        badgeBg = Color(0xFF475569),
-        fillColor = Color(0xFF94A3B8)
+        gradTop = Color(0xFF56606E),
+        gradMid = Color(0xFF38404D),
+        gradBottom = Color(0xFF181D24),
+        borderColor = Color(0xB39DA8B8),
+        badgeBg = Color(0xFF46505E),
+        fillColor = Color(0xFF8491A3)
     )
 }
 

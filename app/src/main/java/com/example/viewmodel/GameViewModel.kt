@@ -492,6 +492,7 @@ class GameViewModel : ViewModel() {
         SoundSynthesizer.sfxBronzeLatch()
         emitHaptic(TactilePulse.STONE_TAP)
         _state.update { it.copy(handoffCurtain = null) }
+        syncTurnTimerWithState(_state.value)
     }
 
     private sealed class HumanTableTradeDecision {

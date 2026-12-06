@@ -10,10 +10,13 @@ import com.example.ui.components.classicLakeBannerBrush
 import com.example.ui.components.classicResourceCardBrush
 import com.example.ui.components.classicTerrainGradientColors
 import com.example.ui.components.gothicTerrainAccent
+import com.example.ui.theme.BronzeHairlineBright
 import com.example.ui.theme.ObsidianMatteDeep
 import com.example.ui.theme.ObsidianMattePanel
+import com.example.ui.theme.ObsidianMatteSelected
 import com.example.ui.theme.Rose600
 import com.example.ui.theme.Slate100
+import com.example.ui.theme.TableOakTrim
 import com.example.viewmodel.GameViewModel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -87,6 +90,20 @@ class ThemeAndAudioExperienceUnitTest {
         assertTrue("ObsidianMattePanel should be dark obsidian (luma=$panelLuma)", panelLuma < 0.14f)
         assertTrue("Bone-ivory Slate100 ink should have strong contrast on obsidian (luma=$inkLuma)", inkLuma > 0.78f)
         assertTrue("Blood-crimson Rose600 should be red-dominant", Rose600.red > Rose600.green * 2.5f && Rose600.red > Rose600.blue * 2.0f)
+
+        // Candlelit Tavern Catan bronze chrome & warm smoked-walnut selection surfaces (no blood-crimson modal frames)
+        assertTrue(
+            "BronzeHairlineBright should be warm antique bronze (green > blue * 1.4)",
+            BronzeHairlineBright.red > BronzeHairlineBright.green && BronzeHairlineBright.green > BronzeHairlineBright.blue * 1.4f
+        )
+        assertTrue(
+            "TableOakTrim should be aged tavern bronze (green > blue * 1.5)",
+            TableOakTrim.red > TableOakTrim.green && TableOakTrim.green > TableOakTrim.blue * 1.5f
+        )
+        assertTrue(
+            "ObsidianMatteSelected should stay dark smoked walnut (green >= blue)",
+            ObsidianMatteSelected.green >= ObsidianMatteSelected.blue
+        )
     }
 
     @Test

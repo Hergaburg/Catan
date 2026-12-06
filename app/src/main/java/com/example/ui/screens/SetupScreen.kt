@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -102,6 +103,13 @@ fun SetupScreen(
 
     var selectedTab by rememberSaveable { mutableStateOf(SetupTab.PLAY) }
     var isPreviewExpanded by rememberSaveable { mutableStateOf(false) }
+
+    BackHandler(enabled = state.activeModal != null || isPreviewExpanded) {
+        when {
+            state.activeModal != null -> viewModel.closeModal()
+            isPreviewExpanded -> isPreviewExpanded = false
+        }
+    }
 
     // Remote LAN guests follow the Host's expansion/rules config — lock cleanly onto the Play tab
     LaunchedEffect(state.playMode.isRemoteClient) {
@@ -313,7 +321,7 @@ private fun SetupCrestBanner(
 ) {
     val showSavesPill = state.savedSlots.isNotEmpty() && !state.playMode.isRemoteClient
 
-    // Gothic Dark Fantasy Island Citadel Hero Banner with Carved Serif Title & Obsidian Controls
+    // Candlelit Tavern Catan Hero Banner with Carved Serif Title & Obsidian Controls
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = AncientShapes.Modal,
