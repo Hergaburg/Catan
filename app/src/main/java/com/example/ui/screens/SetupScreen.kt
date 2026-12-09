@@ -424,6 +424,33 @@ private fun SetupCrestBanner(
                         .clip(AncientShapes.Button)
                         .background(ObsidianMatteRaised.copy(alpha = 0.94f))
                         .border(1.dp, BronzeHairlineBright, AncientShapes.Button)
+                        .clickable { viewModel.openModal(ActiveModal.CareerStats) }
+                        .testTag("setup_career_stats_button")
+                        .padding(horizontal = 9.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    AncientGlyphIcon(
+                        glyph = AncientGlyph.TROPHY,
+                        tint = BronzeGoldTrim,
+                        size = 14.dp,
+                        contentDescription = "Career Stats"
+                    )
+                    Text(
+                        text = "Stats",
+                        color = Amber200,
+                        fontSize = if (compact) 10.sp else 11.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = controlHeight)
+                        .clip(AncientShapes.Button)
+                        .background(ObsidianMatteRaised.copy(alpha = 0.94f))
+                        .border(1.dp, BronzeHairlineBright, AncientShapes.Button)
                         .clickable { viewModel.openModal(ActiveModal.Rules) }
                         .testTag("setup_rules_button")
                         .padding(horizontal = 9.dp, vertical = 6.dp),

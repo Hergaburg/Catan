@@ -353,7 +353,7 @@ private fun LandscapeLeftTelemetryRail(
                     player = player,
                     state = state,
                     layoutProfile = layoutProfile,
-                    onClick = { viewModel.openModal(ActiveModal.VictoryPoints) },
+                    onClick = { viewModel.togglePlayerSpotlight(player.id) },
                     onPositionedCenter = { center -> onPlayerChipPositioned(player.id, center) },
                     modifier = Modifier
                         .fillMaxWidth()

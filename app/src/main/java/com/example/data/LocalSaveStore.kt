@@ -28,6 +28,7 @@ import com.example.model.MetropolisClaim
 import com.example.model.HumanTradeDecision
 import com.example.model.HumanTradeOffer
 import com.example.model.PlayMode
+import com.example.model.PlayerMatchStats
 import com.example.model.PlayerState
 import com.example.model.ProgressCardDeck
 import com.example.model.ProgressCardType
@@ -121,7 +122,9 @@ data class SavedMatchPayload(
     val freeShipsFishLeft: Int = 0,
     // Multiplayer dynamic turn timer state (v5 backward-compatible)
     val turnTimerPreset: TurnTimerPreset = TurnTimerPreset.OFF,
-    val turnTimer: TurnTimerState = TurnTimerState()
+    val turnTimer: TurnTimerState = TurnTimerState(),
+    // Match telemetry ledger (v6 backward-compatible)
+    val playerMatchStats: Map<Int, PlayerMatchStats> = emptyMap()
 )
 
 /**
@@ -461,7 +464,20 @@ internal object SaveJsonCodec {
                     "contextLabel" to state.turnTimer.contextLabel,
                     "lastBonusEventId" to state.turnTimer.lastBonusEventId,
                     "lastBonusSec" to state.turnTimer.lastBonusSec
-                )
+                ),
+                "playerMatchStats" to state.playerMatchStats.entries.associate { (pid, st) ->
+                    pid.toString() to linkedMapOf(
+                        "resourcesHarvested" to st.resourcesHarvested,
+                        "commoditiesHarvested" to st.commoditiesHarvested,
+                        "robberBlockedCards" to st.robberBlockedCards,
+                        "cardsStolenByMe" to st.cardsStolenByMe,
+                        "cardsStolenFromMe" to st.cardsStolenFromMe,
+                        "cardsDiscardedOnSeven" to st.cardsDiscardedOnSeven,
+                        "tradesCompleted" to st.tradesCompleted,
+                        "robberMoves" to st.robberMoves,
+                        "devCardsPlayed" to st.devCardsPlayed
+                    )
+                }
             )
         )
         return root
@@ -1125,7 +1141,22 @@ internal object SaveJsonCodec {
                     lastBonusEventId = ttObj.longOr("lastBonusEventId", 0L),
                     lastBonusSec = ttObj.intOr("lastBonusSec", 0)
                 )
-            }
+            },
+            playerMatchStats = (matchObj["playerMatchStats"] as? Map<String, Any?>)?.entries?.mapNotNull { (k, v) ->
+                val pid = k.toIntOrNull() ?: return@mapNotNull null
+                val sObj = v as? Map<String, Any?> ?: return@mapNotNull null
+                pid to PlayerMatchStats(
+                    resourcesHarvested = sObj.intOr("resourcesHarvested", 0),
+                    commoditiesHarvested = sObj.intOr("commoditiesHarvested", 0),
+                    robberBlockedCards = sObj.intOr("robberBlockedCards", 0),
+                    cardsStolenByMe = sObj.intOr("cardsStolenByMe", 0),
+                    cardsStolenFromMe = sObj.intOr("cardsStolenFromMe", 0),
+                    cardsDiscardedOnSeven = sObj.intOr("cardsDiscardedOnSeven", 0),
+                    tradesCompleted = sObj.intOr("tradesCompleted", 0),
+                    robberMoves = sObj.intOr("robberMoves", 0),
+                    devCardsPlayed = sObj.intOr("devCardsPlayed", 0)
+                )
+            }?.toMap() ?: emptyMap()
         )
     }
 

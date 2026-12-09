@@ -170,6 +170,7 @@ fun GameModalHost(
         is ActiveModal.FishStealPicker -> AncientGlyph.FISH
         is ActiveModal.FishFreeRoadOrShipPicker -> AncientGlyph.FISH
         is ActiveModal.FishProgressDeckPicker -> AncientGlyph.FISH
+        is ActiveModal.CareerStats -> AncientGlyph.TROPHY
     }
 
     val title = when (modal) {
@@ -216,6 +217,7 @@ fun GameModalHost(
         is ActiveModal.FishStealPicker -> "Fish Market — Steal a Card"
         is ActiveModal.FishFreeRoadOrShipPicker -> "Fish Market — Free Road or Ship"
         is ActiveModal.FishProgressDeckPicker -> "Fish Market — Choose Progress Deck"
+        is ActiveModal.CareerStats -> "Local Career Stats"
     }
 
     BoxWithConstraints(
@@ -391,6 +393,7 @@ fun GameModalHost(
                         is ActiveModal.FishStealPicker -> FishStealPickerModalContent(state, modal.targets, viewModel)
                         is ActiveModal.FishFreeRoadOrShipPicker -> FishFreeRoadOrShipModalContent(viewModel)
                         is ActiveModal.FishProgressDeckPicker -> FishProgressDeckModalContent(state, viewModel)
+                        is ActiveModal.CareerStats -> CareerStatsModalContent(state, viewModel)
                     }
                 }
             }
@@ -3396,6 +3399,27 @@ private fun MenuModalContent(
             fontSize = 10.5.sp
         )
         Button(
+            onClick = { viewModel.openModal(ActiveModal.CareerStats) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .testTag("menu_career_stats_button"),
+            shape = AncientShapes.Button,
+            border = BorderStroke(1.dp, BronzeGoldTrim),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = ObsidianMatteSelected,
+                contentColor = Amber200
+            )
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AncientGlyphIcon(AncientGlyph.TROPHY, tint = BronzeGoldTrim, size = 15.dp)
+                Text("Career Stats", fontWeight = FontWeight.Black, fontSize = 12.5.sp)
+            }
+        }
+        Button(
             onClick = { viewModel.openModal(ActiveModal.Rules) },
             modifier = Modifier
                 .fillMaxWidth()
@@ -3744,6 +3768,8 @@ private fun VictoryModalContent(
             )
         }
     }
+
+    PostGameAwardsSection(state = state)
 
     VictoryPointsModalContent(state = state, showHeaderSubtitle = false)
 

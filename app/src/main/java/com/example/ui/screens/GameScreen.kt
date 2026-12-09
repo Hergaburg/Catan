@@ -96,7 +96,10 @@ import com.example.model.ResourceType
 import com.example.model.UiMode
 import com.example.model.paletteFor
 import com.example.ui.components.AncientGlyphIcon
+import com.example.ui.components.BoardInspectCard
 import com.example.ui.components.BoardViewportTransform
+import com.example.ui.components.PlayerSpotlightBanner
+import com.example.ui.components.SettlementPreviewCard
 import com.example.ui.components.CityImprovementTrackDockStrip
 import com.example.ui.components.CommodityEmblem
 import com.example.ui.components.CompactAiTradeOfferBar
@@ -525,14 +528,20 @@ internal fun GameBoardStage(
             highlightedRoadEdges = state.highlightedRoadEdges,
             highlightedArmyOwner = state.highlightedArmyOwner,
             highlightedKnightVertex = state.highlightedKnightVertex,
+            previewedVertexId = state.previewedVertexId,
+            inspectTarget = state.inspectTarget,
+            spotlightPlayerId = state.spotlightPlayerId,
             zoomScale = zoomScale,
             panOffset = panOffset,
             shakeOffsetPx = Offset.Zero,
             onTransformGesture = onTransformGesture,
             onViewportChanged = onViewportChanged,
-            onVertexTap = { viewModel.onVertexTapped(it) },
+            onVertexTap = { viewModel.onBoardVertexTapInteractive(it) },
             onEdgeTap = { viewModel.onEdgeTapped(it) },
             onHexTap = { viewModel.onHexTapped(it) },
+            onInspectHex = { viewModel.inspectHex(it) },
+            onInspectHarbor = { viewModel.inspectHarbor(it) },
+            onClearInspection = { viewModel.clearBoardInspection() },
             onDoubleTapBoard = onToggleFitFill,
             modifier = Modifier.testTag("game_board_canvas")
         )
@@ -816,7 +825,47 @@ internal fun GameBoardStage(
                             )
                         }
                     }
+                } else if (state.spotlightPlayerId != null && state.activeModal == null) {
+                    PlayerSpotlightBanner(
+                        state = state,
+                        playerId = state.spotlightPlayerId,
+                        onOpenVpChart = {
+                            viewModel.clearPlayerSpotlight()
+                            viewModel.openModal(ActiveModal.VictoryPoints)
+                        },
+                        onDismiss = { viewModel.clearPlayerSpotlight() },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 6.dp, start = 8.dp, end = 8.dp)
+                    )
+                } else if (state.inspectTarget != null && state.activeModal == null) {
+                    BoardInspectCard(
+                        state = state,
+                        target = state.inspectTarget,
+                        onDismiss = { viewModel.clearBoardInspection() },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(top = 6.dp, start = 8.dp, end = 8.dp)
+                    )
                 }
+            }
+
+            // Setup / Build Settlement Pip-Sum & Yield Preview Bar (Tap-to-Preview -> Confirm)
+            val previewVid = state.previewedVertexId
+            if (previewVid != null &&
+                (state.uiMode == UiMode.SETUP_SETTLEMENT || state.uiMode == UiMode.BUILD_SETTLEMENT) &&
+                state.activeModal == null
+            ) {
+                SettlementPreviewCard(
+                    state = state,
+                    vertexId = previewVid,
+                    isRound2City = isRound2City,
+                    onConfirm = { viewModel.confirmPreviewedVertex() },
+                    onCancel = { viewModel.clearVertexPreview() },
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(start = 10.dp, end = 10.dp, bottom = 10.dp)
+                )
             }
 
             // Active Outgoing Human Trade Offer Pill
@@ -1289,7 +1338,7 @@ private fun TopGameHud(
                                     player = p,
                                     state = state,
                                     layoutProfile = layoutProfile,
-                                    onClick = { viewModel.openModal(ActiveModal.VictoryPoints) },
+                                    onClick = { viewModel.togglePlayerSpotlight(p.id) },
                                     onPositionedCenter = { center -> onPlayerChipPositioned(p.id, center) },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -1307,7 +1356,7 @@ private fun TopGameHud(
                             player = p,
                             state = state,
                             layoutProfile = layoutProfile,
-                            onClick = { viewModel.openModal(ActiveModal.VictoryPoints) },
+                            onClick = { viewModel.togglePlayerSpotlight(p.id) },
                             onPositionedCenter = { center -> onPlayerChipPositioned(p.id, center) },
                             modifier = Modifier.weight(1f)
                         )
@@ -1390,12 +1439,14 @@ internal fun PlayerScoreSlab(
     )
     val hasHarbormaster = state.harbormasterOwner == player.id
     val hasOldBoot = state.oldBootHolderId == player.id
+    val isSpotlighted = state.spotlightPlayerId == player.id
     val borderColor = when {
+        isSpotlighted -> Amber300
         pulsed -> BronzeGoldTrim
         active -> BronzeHairlineBright
         else -> BronzeHairlineDim
     }
-    val cardBg = if (active) ObsidianMatteSelected else ObsidianMattePanel
+    val cardBg = if (active || isSpotlighted) ObsidianMatteSelected else ObsidianMattePanel
     val padH = layoutProfile?.playerSlabPadH ?: 5.dp
     val padV = layoutProfile?.playerSlabPadV ?: 2.5.dp
     val nameFontSize = layoutProfile?.playerNameFontSize ?: 10.5.sp

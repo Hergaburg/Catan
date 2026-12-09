@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -117,6 +119,62 @@ fun VictoryPointsModalContent(
     state: AppUiState,
     showHeaderSubtitle: Boolean = true
 ) {
+    var activeTab by remember { mutableIntStateOf(0) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(AncientShapes.Button)
+            .background(ObsidianMatteDeep)
+            .border(1.dp, BronzeHairlineDim, AncientShapes.Button)
+            .padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        val tabs = listOf(
+            Triple(0, "Victory Points", "vp_tab_summary"),
+            Triple(1, "Dice & Ledger", "vp_tab_dice_ledger")
+        )
+        tabs.forEach { (idx, label, tag) ->
+            val selected = activeTab == idx
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .heightIn(min = 38.dp)
+                    .clip(AncientShapes.Small)
+                    .background(if (selected) ObsidianMatteSelected else Color.Transparent)
+                    .border(
+                        width = if (selected) 1.dp else 0.dp,
+                        color = if (selected) BronzeGoldTrim else Color.Transparent,
+                        shape = AncientShapes.Small
+                    )
+                    .clickable { activeTab = idx }
+                    .testTag(tag)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AncientGlyphIcon(
+                    glyph = if (idx == 0) AncientGlyph.TROPHY else AncientGlyph.DICE,
+                    tint = if (selected) BronzeGoldTrim else Slate400,
+                    size = 13.dp
+                )
+                Text(
+                    text = label,
+                    color = if (selected) Amber200 else Slate300,
+                    fontSize = 11.sp,
+                    fontWeight = if (selected) FontWeight.Black else FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    if (activeTab == 1) {
+        DiceAndResourceLedgerContent(state = state)
+        return
+    }
+
     val revealAllSecrets = state.phase == GamePhase.GAMEOVER
     val expansion = state.board.expansionMode
     val breakdowns = remember(

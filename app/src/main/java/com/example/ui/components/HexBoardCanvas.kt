@@ -57,6 +57,7 @@ import com.example.R
 import com.example.domain.CatanRulesEngine
 import com.example.domain.ExpansionRulesEngine
 import com.example.domain.TradersRulesEngine
+import com.example.model.BoardInspectTarget
 import com.example.model.BoardPieceAnim
 import com.example.model.BoardPieceAnimKind
 import com.example.model.Building
@@ -174,6 +175,9 @@ fun HexBoardCanvas(
     highlightedRoadEdges: Set<Int> = emptySet(),
     highlightedArmyOwner: Int? = null,
     highlightedKnightVertex: Int? = null,
+    previewedVertexId: Int? = null,
+    inspectTarget: BoardInspectTarget? = null,
+    spotlightPlayerId: Int? = null,
     zoomScale: Float = 1f,
     panOffset: Offset = Offset.Zero,
     shakeOffsetPx: Offset = Offset.Zero,
@@ -182,6 +186,9 @@ fun HexBoardCanvas(
     onVertexTap: ((Int) -> Unit)? = null,
     onEdgeTap: ((Int) -> Unit)? = null,
     onHexTap: ((Int) -> Unit)? = null,
+    onInspectHex: ((Int) -> Unit)? = null,
+    onInspectHarbor: ((Int) -> Unit)? = null,
+    onClearInspection: (() -> Unit)? = null,
     onDoubleTapBoard: (() -> Unit)? = null
 ) {
     val bMinX = board.minX
@@ -515,7 +522,8 @@ fun HexBoardCanvas(
                                     }
                                 }
                                 UiMode.IDLE -> {
-                                    // Tap own Knight on board to open Knight Actions modal
+                                    // 1. Tap own Knight on board to open Knight Actions modal
+                                    var handled = false
                                     if (board.expansionMode.hasCitiesAndKnights && currentPlayer == localSeatId) {
                                         val tappedKnight = knights.entries
                                             .filter { it.value.owner == localSeatId }
@@ -525,7 +533,34 @@ fun HexBoardCanvas(
                                             hypot(tappedKnight.second.x - svgPt.x, tappedKnight.second.y - svgPt.y) <= hitTol
                                         ) {
                                             onVertexTap?.invoke(tappedKnight.first)
+                                            handled = true
                                         }
+                                    }
+                                    // 2. Tap a Harbor badge to inspect trade ratio & ownership
+                                    if (!handled && onInspectHarbor != null) {
+                                        val tappedHarbor = board.harbors
+                                            .minByOrNull { hb -> hypot(hb.dx - svgPt.x, hb.dy - svgPt.y) }
+                                        if (tappedHarbor != null &&
+                                            hypot(tappedHarbor.dx - svgPt.x, tappedHarbor.dy - svgPt.y) <= 28f
+                                        ) {
+                                            onInspectHarbor.invoke(tappedHarbor.edgeId)
+                                            handled = true
+                                        }
+                                    }
+                                    // 3. Tap any Hex to inspect odds, rolls & adjacent yields
+                                    if (!handled && onInspectHex != null) {
+                                        val tappedHex = board.hexes
+                                            .minByOrNull { h -> hypot(h.cx - svgPt.x, h.cy - svgPt.y) }
+                                        if (tappedHex != null &&
+                                            hypot(tappedHex.cx - svgPt.x, tappedHex.cy - svgPt.y) <= 46f
+                                        ) {
+                                            onInspectHex.invoke(tappedHex.id)
+                                            handled = true
+                                        }
+                                    }
+                                    // 4. Tap empty ocean to dismiss inspection / spotlight
+                                    if (!handled) {
+                                        onClearInspection?.invoke()
                                     }
                                 }
                             }
@@ -581,6 +616,9 @@ fun HexBoardCanvas(
                 highlightedRoadEdges = highlightedRoadEdges,
                 highlightedArmyOwner = highlightedArmyOwner,
                 highlightedKnightVertex = highlightedKnightVertex,
+                previewedVertexId = previewedVertexId,
+                inspectTarget = inspectTarget,
+                spotlightPlayerId = spotlightPlayerId,
                 zoomScale = zoomScale,
                 panOffset = panOffset,
                 shakeOffsetPx = shakeOffsetPx,
@@ -772,6 +810,9 @@ private fun DynamicBoardOverlayLayer(
     highlightedRoadEdges: Set<Int>,
     highlightedArmyOwner: Int?,
     highlightedKnightVertex: Int?,
+    previewedVertexId: Int?,
+    inspectTarget: BoardInspectTarget?,
+    spotlightPlayerId: Int?,
     zoomScale: Float,
     panOffset: Offset,
     shakeOffsetPx: Offset,
@@ -783,7 +824,10 @@ private fun DynamicBoardOverlayLayer(
         rolledHighlight != null ||
         highlightedRoadEdges.isNotEmpty() ||
         highlightedArmyOwner != null ||
-        highlightedKnightVertex != null
+        highlightedKnightVertex != null ||
+        previewedVertexId != null ||
+        inspectTarget != null ||
+        spotlightPlayerId != null
     val pulseState: State<Float>? = if (needsPulse) rememberBoardPulseState() else null
     // Calm living-sea & breathing amber harbor-lantern cycle (read ONLY inside DrawScope)
     val livingSeaPhaseState: State<Float> = rememberLivingSeaPhase()
@@ -1226,7 +1270,80 @@ private fun DynamicBoardOverlayLayer(
 
             when (uiMode) {
                 UiMode.SETUP_SETTLEMENT,
-                UiMode.BUILD_SETTLEMENT,
+                UiMode.BUILD_SETTLEMENT -> {
+                    // Highlight adjacent hexes of the currently previewed intersection
+                    if (previewedVertexId != null) {
+                        val pv = board.vertices.getOrNull(previewedVertexId)
+                        pv?.hexes?.forEach { hid ->
+                            val h = board.hexes.getOrNull(hid) ?: return@forEach
+                            if (h.isVisibleLand) {
+                                val hPath = buildPolygonPath(h.corners)
+                                drawPath(
+                                    path = hPath,
+                                    color = Color(0xFFD9A854).copy(alpha = 0.14f + 0.08f * pulseProgress)
+                                )
+                                drawPath(
+                                    path = hPath,
+                                    color = Color(0xFFE8C480).copy(alpha = 0.72f),
+                                    style = Stroke(width = 3.2f, join = StrokeJoin.Round)
+                                )
+                            }
+                        }
+                    }
+
+                    validVertices.forEach { vid ->
+                        val v = board.vertices[vid]
+                        val isPreviewed = vid == previewedVertexId
+                        val pipSum = v.hexes.sumOf { hid ->
+                            val h = board.hexes.getOrNull(hid)
+                            if (h != null && h.isVisibleLand) h.number?.let { PIPS[it] ?: 0 } ?: 0 else 0
+                        }
+                        val ringCol = when {
+                            isPreviewed -> Color(0xFFF3D082)
+                            pipSum >= 11 -> Color(0xFFE6BE67)
+                            pipSum >= 7 -> Color(0xFFD4A754)
+                            else -> Color(0xFFA8947C)
+                        }
+                        val outerR = if (isPreviewed) 19f * pulseScale else 14.5f * pulseScale
+                        drawCircle(
+                            color = ringCol.copy(alpha = if (isPreviewed) 0.42f else 0.24f * pulseAlpha),
+                            radius = outerR,
+                            center = Offset(v.x, v.y)
+                        )
+                        drawCircle(
+                            color = ringCol.copy(alpha = if (isPreviewed) 1f else pulseAlpha),
+                            radius = outerR,
+                            center = Offset(v.x, v.y),
+                            style = Stroke(width = if (isPreviewed) 3.4f else 2.4f)
+                        )
+                        // Smoked walnut core medallion holding the live pip-sum score
+                        val coreR = if (isPreviewed) 11.5f else 9.5f
+                        drawCircle(
+                            color = if (isPreviewed) Color(0xFF2B1F14) else Color(0xFF16110E),
+                            radius = coreR,
+                            center = Offset(v.x, v.y)
+                        )
+                        drawCircle(
+                            color = ringCol.copy(alpha = 0.9f),
+                            radius = coreR,
+                            center = Offset(v.x, v.y),
+                            style = Stroke(width = 1.3f)
+                        )
+                        labelPaint.textSize = if (isPreviewed) 11.2f else 9.6f
+                        labelPaint.color = when {
+                            isPreviewed -> android.graphics.Color.rgb(252, 232, 178)
+                            pipSum >= 11 -> android.graphics.Color.rgb(244, 210, 128)
+                            pipSum >= 7 -> android.graphics.Color.rgb(235, 224, 208)
+                            else -> android.graphics.Color.rgb(186, 172, 156)
+                        }
+                        drawContext.canvas.nativeCanvas.drawText(
+                            pipSum.toString(),
+                            v.x,
+                            v.y + (if (isPreviewed) 4.0f else 3.4f),
+                            labelPaint
+                        )
+                    }
+                }
                 UiMode.PLACE_KNIGHT,
                 UiMode.MOVE_KNIGHT_DEST,
                 UiMode.BUILD_CITY_WALL,
@@ -1236,7 +1353,6 @@ private fun DynamicBoardOverlayLayer(
                         UiMode.PLACE_KNIGHT, UiMode.MOVE_KNIGHT_DEST -> Color(0xFF7CB4CE)
                         UiMode.BUILD_CITY_WALL -> Color(0xFF4BA884)
                         UiMode.INTRIGUE_REMOVE_KNIGHT, UiMode.DESERTER_PICK_KNIGHT -> Color(0xFFD96472)
-                        else -> Color(0xFFD4A754)
                     }
                     val fillCol = ringCol.copy(alpha = 0.32f * pulseAlpha)
                     validVertices.forEach { vid ->
@@ -1553,6 +1669,116 @@ private fun DynamicBoardOverlayLayer(
                             )
                         )
                         drawBlockedBadge(v.x, v.y - 25f, "ARMY +2", labelPaint, isGoldAward = true)
+                    }
+                }
+            }
+
+            // 9. Idle Tap-to-Inspect Highlight (Hex or Harbor)
+            if (uiMode == UiMode.IDLE && inspectTarget != null) {
+                when (inspectTarget) {
+                    is BoardInspectTarget.Hex -> {
+                        val h = board.hexes.getOrNull(inspectTarget.hexId)
+                        if (h != null) {
+                            val hPath = buildPolygonPath(h.corners)
+                            drawPath(
+                                path = hPath,
+                                color = Color(0xFFE8C480).copy(alpha = 0.14f + 0.06f * pulseProgress)
+                            )
+                            drawPath(
+                                path = hPath,
+                                color = Color(0xFFE8C480).copy(alpha = 0.88f),
+                                style = Stroke(width = 3.6f, join = StrokeJoin.Round)
+                            )
+                        }
+                    }
+                    is BoardInspectTarget.Harbor -> {
+                        val hb = board.harbors.firstOrNull { it.edgeId == inspectTarget.edgeId }
+                        if (hb != null) {
+                            val v1 = board.vertices[hb.v1]
+                            val v2 = board.vertices[hb.v2]
+                            drawCircle(
+                                color = Color(0xFF7CD1CF).copy(alpha = 0.32f + 0.16f * pulseProgress),
+                                radius = 21f + 3f * pulseProgress,
+                                center = Offset(hb.dx, hb.dy),
+                                style = Stroke(width = 3f)
+                            )
+                            listOf(v1, v2).forEach { v ->
+                                drawCircle(
+                                    color = Color(0xFF7CD1CF).copy(alpha = 0.85f),
+                                    radius = 11f + 2.5f * pulseProgress,
+                                    center = Offset(v.x, v.y),
+                                    style = Stroke(width = 2.6f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 10. Player Territory Spotlight Illumination (Roads, Ships, Buildings & Knights)
+            if (spotlightPlayerId != null) {
+                val pal = players.paletteFor(spotlightPlayerId)
+                roads.forEach { (eid, owner) ->
+                    if (owner == spotlightPlayerId) {
+                        val e = board.edges.getOrNull(eid) ?: return@forEach
+                        val v1 = board.vertices[e.v1]
+                        val v2 = board.vertices[e.v2]
+                        drawLine(
+                            color = Color(0xFFE8C480).copy(alpha = 0.45f + 0.25f * pulseProgress),
+                            start = Offset(v1.x, v1.y),
+                            end = Offset(v2.x, v2.y),
+                            strokeWidth = 14f,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = pal.color,
+                            start = Offset(v1.x, v1.y),
+                            end = Offset(v2.x, v2.y),
+                            strokeWidth = 8.5f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+                ships.forEach { (eid, ship) ->
+                    if (ship.owner == spotlightPlayerId) {
+                        val e = board.edges.getOrNull(eid) ?: return@forEach
+                        val v1 = board.vertices[e.v1]
+                        val v2 = board.vertices[e.v2]
+                        drawLine(
+                            color = Color(0xFF7CD1CF).copy(alpha = 0.50f + 0.25f * pulseProgress),
+                            start = Offset(v1.x, v1.y),
+                            end = Offset(v2.x, v2.y),
+                            strokeWidth = 13f,
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+                buildings.forEach { (vid, b) ->
+                    if (b.owner == spotlightPlayerId) {
+                        val v = board.vertices[vid]
+                        val ringR = (if (b.type == BuildingType.CITY) 20f else 17f) + 4f * pulseProgress
+                        drawCircle(
+                            color = pal.color.copy(alpha = 0.28f),
+                            radius = ringR,
+                            center = Offset(v.x, v.y)
+                        )
+                        drawCircle(
+                            color = Color(0xFFE8C480).copy(alpha = 0.92f),
+                            radius = ringR,
+                            center = Offset(v.x, v.y),
+                            style = Stroke(width = 2.8f)
+                        )
+                    }
+                }
+                knights.forEach { (vid, k) ->
+                    if (k.owner == spotlightPlayerId) {
+                        val v = board.vertices[vid]
+                        drawCircle(
+                            color = Color(0xFFE8C480).copy(alpha = 0.85f),
+                            radius = 16f + 3f * pulseProgress,
+                            center = Offset(v.x, v.y),
+                            style = Stroke(width = 2.4f)
+                        )
                     }
                 }
             }

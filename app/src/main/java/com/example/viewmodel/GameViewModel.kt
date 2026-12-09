@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.audio.SoundSynthesizer
+import com.example.data.LocalCareerStatsStore
 import com.example.data.LocalSaveStore
 import com.example.domain.AiPlannedAction
 import com.example.domain.AiStrategyEngine
@@ -32,6 +33,7 @@ import com.example.model.BUILD_COST_KNIGHT
 import com.example.model.BUILD_COST_ROAD
 import com.example.model.BUILD_COST_SETTLEMENT
 import com.example.model.BUILD_COST_SHIP
+import com.example.model.BoardInspectTarget
 import com.example.model.BoardMode
 import com.example.model.BoardPieceAnim
 import com.example.model.BoardPieceAnimKind
@@ -39,6 +41,7 @@ import com.example.model.BoardRandomizerConfig
 import com.example.model.Building
 import com.example.model.BuildingType
 import com.example.model.CardDeltaPop
+import com.example.model.CareerStats
 import com.example.model.CityImprovementTrack
 import com.example.model.CommodityDeltaPop
 import com.example.model.CommodityType
@@ -72,6 +75,7 @@ import com.example.model.PIPS
 import com.example.model.PassAndPlayHandoff
 import com.example.model.PlayMode
 import com.example.model.PlayerHarvestSummary
+import com.example.model.PlayerMatchStats
 import com.example.model.PlayerState
 import com.example.model.ProgressCardDeck
 import com.example.model.ProgressCardRevealState
@@ -249,7 +253,13 @@ data class AppUiState(
     val pendingEarthquakePlayers: List<Int> = emptyList(),
     val fishPool: List<Int> = emptyList(),
     val oldBootHolderId: Int? = null,
-    val freeShipsFishLeft: Int = 0
+    val freeShipsFishLeft: Int = 0,
+    // Match telemetry, local career stats, setup preview & idle board inspection
+    val playerMatchStats: Map<Int, PlayerMatchStats> = emptyMap(),
+    val careerStats: CareerStats = CareerStats(),
+    val previewedVertexId: Int? = null,
+    val inspectTarget: BoardInspectTarget? = null,
+    val spotlightPlayerId: Int? = null
 ) {
     val isRobberLockedOut: Boolean
         get() = board.expansionMode.hasCitiesAndKnights && !firstBarbarianAttackResolved
@@ -314,6 +324,8 @@ class GameViewModel : ViewModel() {
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
     private var saveStore: LocalSaveStore? = null
+    private var careerStatsStore: LocalCareerStatsStore? = null
+    private var matchCareerRecorded: Boolean = false
     private var attachedSaveDirPath: String? = null
     private var discardDeferred: CompletableDeferred<Unit>? = null
     private var stealDeferred: CompletableDeferred<Int>? = null
@@ -508,7 +520,35 @@ class GameViewModel : ViewModel() {
         if (attachedSaveDirPath == path && saveStore != null) return
         attachedSaveDirPath = path
         saveStore = LocalSaveStore(saveDir)
+        careerStatsStore = LocalCareerStatsStore(saveDir)
+        val loadedCareer = careerStatsStore?.load() ?: CareerStats()
+        _state.update { it.copy(careerStats = loadedCareer) }
         refreshSavedSlots()
+    }
+
+    fun resetCareerStats() {
+        val cleared = careerStatsStore?.reset() ?: CareerStats()
+        SoundSynthesizer.sfxStoneButtonClick()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { it.copy(careerStats = cleared) }
+    }
+
+    private fun updatePlayerMatchStats(updates: Map<Int, (PlayerMatchStats) -> PlayerMatchStats>) {
+        if (updates.isEmpty()) return
+        _state.update { st ->
+            val map = st.playerMatchStats.toMutableMap()
+            updates.forEach { (pid, fn) ->
+                map[pid] = fn(map[pid] ?: PlayerMatchStats())
+            }
+            st.copy(playerMatchStats = map)
+        }
+    }
+
+    private fun updatePlayerMatchStat(pid: Int, transform: (PlayerMatchStats) -> PlayerMatchStats) {
+        _state.update { st ->
+            val current = st.playerMatchStats[pid] ?: PlayerMatchStats()
+            st.copy(playerMatchStats = st.playerMatchStats + (pid to transform(current)))
+        }
     }
 
     fun refreshSavedSlots() {
@@ -563,6 +603,7 @@ class GameViewModel : ViewModel() {
 
     fun loadSavedGame(slotId: String): Boolean {
         val store = saveStore ?: return false
+        matchCareerRecorded = false
         val payload = store.load(slotId) ?: return false
 
         SoundSynthesizer.soundEnabled = payload.soundEnabled
@@ -689,6 +730,10 @@ class GameViewModel : ViewModel() {
                 opponentCardAlert = null,
                 recentRolls = payload.recentRolls,
                 rollCounts = payload.rollCounts,
+                playerMatchStats = payload.playerMatchStats,
+                previewedVertexId = null,
+                inspectTarget = null,
+                spotlightPlayerId = null,
                 rivalTradeStatus = RivalTradeStatus.Idle,
                 savedSlots = store.listSummaries(),
                 ships = payload.ships,
@@ -1408,6 +1453,7 @@ class GameViewModel : ViewModel() {
     }
 
     fun returnToSetupScreen() {
+        matchCareerRecorded = false
         val currentMode = _state.value.playMode
         val preserveClientReconnect = currentMode == PlayMode.LAN_CLIENT && _state.value.phase != GamePhase.GAMEOVER
         if (currentMode.isLan) {
@@ -1468,6 +1514,10 @@ class GameViewModel : ViewModel() {
                 opponentCardAlert = null,
                 recentRolls = emptyList(),
                 rollCounts = emptyMap(),
+                playerMatchStats = emptyMap(),
+                previewedVertexId = null,
+                inspectTarget = null,
+                spotlightPlayerId = null,
                 rivalTradeStatus = RivalTradeStatus.Idle,
                 pendingAiTradeOffer = null,
                 rollHarvestBanner = null,
@@ -1502,6 +1552,7 @@ class GameViewModel : ViewModel() {
     ) {
         SoundSynthesizer.sfxStartMatch()
         emitHaptic(TactilePulse.BRONZE_CONFIRM)
+        matchCareerRecorded = false
         activeTurnJob?.cancel()
         activeTurnJob = null
         discardDeferred?.cancel()
@@ -1668,6 +1719,10 @@ class GameViewModel : ViewModel() {
                 opponentCardAlert = null,
                 recentRolls = emptyList(),
                 rollCounts = emptyMap(),
+                playerMatchStats = emptyMap(),
+                previewedVertexId = null,
+                inspectTarget = null,
+                spotlightPlayerId = null,
                 rivalTradeStatus = RivalTradeStatus.Idle,
                 pendingAiTradeOffer = null,
                 rollHarvestBanner = null,
@@ -2270,11 +2325,48 @@ class GameViewModel : ViewModel() {
                 SoundSynthesizer.sfxVictory()
                 emitHaptic(TactilePulse.HEAVY_IMPACT)
                 addLog("${p.name} wins with $vp Victory Points!", AncientGlyph.CROWN)
+                val updatedCareer = if (!matchCareerRecorded) {
+                    matchCareerRecorded = true
+                    val localPid = s.localSeatId
+                    val localVp = ExpansionRulesEngine.calcTotalVP(
+                        pid = localPid,
+                        includeSecret = true,
+                        players = s.players,
+                        buildings = s.buildings,
+                        longestRoadOwner = s.longestRoadOwner,
+                        largestArmyOwner = s.largestArmyOwner,
+                        metropolises = s.metropolises,
+                        merchant = s.merchant,
+                        harbormasterOwner = s.harbormasterOwner
+                    )
+                    val localStats = s.playerMatchStats[localPid] ?: PlayerMatchStats()
+                    careerStatsStore?.recordMatch(
+                        won = p.id == localPid,
+                        winnerName = p.name,
+                        localVp = localVp,
+                        vpTarget = s.vpTarget,
+                        turns = s.turnNumber,
+                        expansionName = s.board.expansionMode.shortLabel,
+                        playerCount = s.players.size,
+                        difficultyName = if (s.playMode == PlayMode.SOLO) s.activeAiDifficulty.label else s.playMode.name,
+                        resourcesHarvested = localStats.totalHarvested,
+                        tradesCompleted = localStats.tradesCompleted,
+                        robberSteals = localStats.cardsStolenByMe,
+                        heldLongestRoad = s.longestRoadOwner == localPid,
+                        heldLargestArmy = s.largestArmyOwner == localPid
+                    ) ?: s.careerStats
+                } else {
+                    s.careerStats
+                }
                 _state.update {
                     it.copy(
                         phase = GamePhase.GAMEOVER,
                         uiMode = UiMode.IDLE,
                         busy = false,
+                        previewedVertexId = null,
+                        inspectTarget = null,
+                        spotlightPlayerId = null,
+                        careerStats = updatedCareer,
                         activeModal = ActiveModal.Victory(p.id)
                     )
                 }
@@ -2734,6 +2826,8 @@ class GameViewModel : ViewModel() {
                     it.copy(
                         setupLastSettlement = vid,
                         setupRouteIsShip = defaultToShip,
+                        previewedVertexId = null,
+                        inspectTarget = null,
                         uiMode = UiMode.SETUP_ROAD
                     )
                 }
@@ -2743,7 +2837,7 @@ class GameViewModel : ViewModel() {
                 if (!valid.contains(vid)) return
                 recordUndoAction(s = s, actionLabel = "Settlement", restoreUiMode = UiMode.IDLE)
                 placeSettlementInternal(pid, vid, isFree = false)
-                _state.update { it.copy(uiMode = UiMode.IDLE) }
+                _state.update { it.copy(uiMode = UiMode.IDLE, previewedVertexId = null, inspectTarget = null) }
                 addLog("$who built a Settlement!", AncientGlyph.SETTLEMENT)
                 checkVictory()
             }
@@ -3352,9 +3446,104 @@ class GameViewModel : ViewModel() {
                     uiMode = UiMode.IDLE,
                     selectedMoveShipEdge = null,
                     selectedKnightVertex = null,
-                    highlightedKnightVertex = null
+                    highlightedKnightVertex = null,
+                    previewedVertexId = null
                 )
             }
+        }
+    }
+
+    // =========================================================================
+    // SETUP / BUILD PIP-SUM PREVIEW, IDLE BOARD INSPECTION & PLAYER SPOTLIGHT
+    // =========================================================================
+    fun onBoardVertexTapInteractive(vid: Int) {
+        val s = _state.value
+        val isPreviewEligible = s.uiMode == UiMode.SETUP_SETTLEMENT || s.uiMode == UiMode.BUILD_SETTLEMENT
+        if (!isPreviewEligible || !s.isLocalPlayersTurn) {
+            onVertexTapped(vid)
+            return
+        }
+        val valid = CatanRulesEngine.getValidSettlementVertices(
+            pid = s.currentPlayer,
+            isSetup = s.phase == GamePhase.SETUP,
+            board = s.board,
+            buildings = s.buildings,
+            roads = s.roads,
+            ships = s.ships,
+            knights = s.knights
+        )
+        if (vid !in valid) return
+
+        if (s.previewedVertexId == vid) {
+            // Second tap on the same intersection confirms placement immediately
+            _state.update { it.copy(previewedVertexId = null) }
+            onVertexTapped(vid)
+        } else {
+            SoundSynthesizer.sfxStoneButtonClick()
+            emitHaptic(TactilePulse.STONE_TAP)
+            _state.update { it.copy(previewedVertexId = vid, inspectTarget = null, spotlightPlayerId = null) }
+        }
+    }
+
+    fun confirmPreviewedVertex() {
+        val vid = _state.value.previewedVertexId ?: return
+        _state.update { it.copy(previewedVertexId = null) }
+        onVertexTapped(vid)
+    }
+
+    fun clearVertexPreview() {
+        if (_state.value.previewedVertexId != null) {
+            SoundSynthesizer.sfxStoneButtonClick()
+            _state.update { it.copy(previewedVertexId = null) }
+        }
+    }
+
+    fun inspectHex(hexId: Int) {
+        val s = _state.value
+        if (s.uiMode != UiMode.IDLE || hexId !in s.board.hexes.indices) return
+        val current = s.inspectTarget
+        if (current is BoardInspectTarget.Hex && current.hexId == hexId) {
+            _state.update { it.copy(inspectTarget = null) }
+            return
+        }
+        SoundSynthesizer.sfxStoneButtonClick()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { it.copy(inspectTarget = BoardInspectTarget.Hex(hexId), spotlightPlayerId = null) }
+    }
+
+    fun inspectHarbor(edgeId: Int) {
+        val s = _state.value
+        if (s.uiMode != UiMode.IDLE) return
+        if (s.board.harbors.none { it.edgeId == edgeId }) return
+        val current = s.inspectTarget
+        if (current is BoardInspectTarget.Harbor && current.edgeId == edgeId) {
+            _state.update { it.copy(inspectTarget = null) }
+            return
+        }
+        SoundSynthesizer.sfxStoneButtonClick()
+        emitHaptic(TactilePulse.STONE_TAP)
+        _state.update { it.copy(inspectTarget = BoardInspectTarget.Harbor(edgeId), spotlightPlayerId = null) }
+    }
+
+    fun clearBoardInspection() {
+        val s = _state.value
+        if (s.inspectTarget != null || s.spotlightPlayerId != null) {
+            _state.update { it.copy(inspectTarget = null, spotlightPlayerId = null) }
+        }
+    }
+
+    fun togglePlayerSpotlight(playerId: Int) {
+        val s = _state.value
+        if (playerId !in s.players.indices) return
+        SoundSynthesizer.sfxStoneButtonClick()
+        emitHaptic(TactilePulse.STONE_TAP)
+        val next = if (s.spotlightPlayerId == playerId) null else playerId
+        _state.update { it.copy(spotlightPlayerId = next, inspectTarget = null) }
+    }
+
+    fun clearPlayerSpotlight() {
+        if (_state.value.spotlightPlayerId != null) {
+            _state.update { it.copy(spotlightPlayerId = null) }
         }
     }
 
@@ -4743,9 +4932,17 @@ class GameViewModel : ViewModel() {
         val goldPicksByPlayer = mutableMapOf<Int, Int>()
         val playersWhoProduced = mutableSetOf<Int>()
 
+        val robberBlockedByPlayer = mutableMapOf<Int, Int>()
         matching.forEach { h ->
             if (s.robberHex >= 0 && h.id == s.robberHex) {
                 blockedIds.add(h.id)
+                if (h.terrain.producesResourceOrGold) {
+                    h.vertices.forEach { vid ->
+                        val b = s.buildings[vid] ?: return@forEach
+                        val lost = if (b.type == BuildingType.CITY && !isEpidemic) 2 else 1
+                        robberBlockedByPlayer[b.owner] = (robberBlockedByPlayer[b.owner] ?: 0) + lost
+                    }
+                }
                 return@forEach
             }
             if (h.terrain == TerrainType.GOLD) {
@@ -4903,6 +5100,26 @@ class GameViewModel : ViewModel() {
                 harvestGlowCommodities = localCommMap
             )
         }
+
+        // Record harvest & robber-blocked telemetry into the match ledger
+        val statUpdates = mutableMapOf<Int, (PlayerMatchStats) -> PlayerMatchStats>()
+        val affectedPids = resourceGainsByPlayer.keys + commodityGainsByPlayer.keys +
+            goldPicksByPlayer.keys + robberBlockedByPlayer.keys
+        affectedPids.forEach { pid ->
+            val resGain = (resourceGainsByPlayer[pid]?.values?.sum() ?: 0) + (goldPicksByPlayer[pid] ?: 0)
+            val commGain = commodityGainsByPlayer[pid]?.values?.sum() ?: 0
+            val blocked = robberBlockedByPlayer[pid] ?: 0
+            if (resGain > 0 || commGain > 0 || blocked > 0) {
+                statUpdates[pid] = { prev ->
+                    prev.copy(
+                        resourcesHarvested = prev.resourcesHarvested + resGain,
+                        commoditiesHarvested = prev.commoditiesHarvested + commGain,
+                        robberBlockedCards = prev.robberBlockedCards + blocked
+                    )
+                }
+            }
+        }
+        updatePlayerMatchStats(statUpdates)
 
         if (commodityGainsByPlayer.isNotEmpty()) {
             val commSummary = commodityGainsByPlayer.entries.joinToString(", ") { (pid, map) ->
@@ -5210,6 +5427,9 @@ class GameViewModel : ViewModel() {
                     } else break
                 }
                 currentPlayers[i] = p.copy(res = newRes, commodities = newComm)
+                updatePlayerMatchStat(p.id) { prev ->
+                    prev.copy(cardsDiscardedOnSeven = prev.cardsDiscardedOnSeven + mustDrop)
+                }
                 aiLogs.add("${p.name} discarded $mustDrop cards due to the 7.")
             }
         }
@@ -5412,6 +5632,9 @@ class GameViewModel : ViewModel() {
                 activeModal = if (isLocal) null else st.activeModal
             )
         }
+        updatePlayerMatchStat(actorPid) { prev ->
+            prev.copy(cardsDiscardedOnSeven = prev.cardsDiscardedOnSeven + mustDiscard)
+        }
         if (isLocal) {
             val discardedCards = buildList {
                 discardSelection.forEach { (res, qty) -> repeat(qty) { add(res) } }
@@ -5559,6 +5782,7 @@ class GameViewModel : ViewModel() {
         preferredVictimId: Int? = null
     ) {
         val prevHexId = _state.value.robberHex
+        updatePlayerMatchStat(thiefId) { prev -> prev.copy(robberMoves = prev.robberMoves + 1) }
         animateRobberMove(prevHexId, targetHexId)
 
         val s = _state.value
@@ -5722,6 +5946,12 @@ class GameViewModel : ViewModel() {
                 }
                 st.copy(players = newPlayers)
             }
+            updatePlayerMatchStats(
+                mapOf(
+                    thiefId to { prev -> prev.copy(cardsStolenByMe = prev.cardsStolenByMe + 1) },
+                    victimId to { prev -> prev.copy(cardsStolenFromMe = prev.cardsStolenFromMe + 1) }
+                )
+            )
             val revealToLocal = isLocalHudPlayer(thiefId) || isLocalHudPlayer(victimId)
             val revealedName = if (revealToLocal) stolenComm.displayName else "a commodity"
             addLog("${thief.name} stole $revealedName from ${victim.name}!", stolenComm.glyph)
@@ -5754,6 +5984,12 @@ class GameViewModel : ViewModel() {
             }
             st.copy(players = newPlayers)
         }
+        updatePlayerMatchStats(
+            mapOf(
+                thiefId to { prev -> prev.copy(cardsStolenByMe = prev.cardsStolenByMe + 1) },
+                victimId to { prev -> prev.copy(cardsStolenFromMe = prev.cardsStolenFromMe + 1) }
+            )
+        )
 
         val revealToLocal = isLocalHudPlayer(thiefId) || isLocalHudPlayer(victimId)
         val revealedName = if (revealToLocal) stolen.displayName else "a resource"
@@ -5927,6 +6163,12 @@ class GameViewModel : ViewModel() {
             )
         }
         SoundSynthesizer.sfxTradeComplete()
+        updatePlayerMatchStats(
+            mapOf(
+                pid to { prev -> prev.copy(tradesCompleted = prev.tradesCompleted + 1) },
+                rival.id to { prev -> prev.copy(tradesCompleted = prev.tradesCompleted + 1) }
+            )
+        )
         if (isLocal) {
             emitHaptic(TactilePulse.BRONZE_CONFIRM)
             activeGives.forEach { (r, qty) -> spawnCardDelta(r, -qty) }
@@ -5991,6 +6233,12 @@ class GameViewModel : ViewModel() {
             )
         }
         SoundSynthesizer.sfxTradeComplete()
+        updatePlayerMatchStats(
+            mapOf(
+                pid to { prev -> prev.copy(tradesCompleted = prev.tradesCompleted + 1) },
+                proposer.id to { prev -> prev.copy(tradesCompleted = prev.tradesCompleted + 1) }
+            )
+        )
         emitHaptic(TactilePulse.BRONZE_CONFIRM)
         val giveSummary = CatanRulesEngine.formatTradeBundle(humanGives, humanGivesComm)
         val getSummary = CatanRulesEngine.formatTradeBundle(humanReceives, humanReceivesComm)
@@ -6661,6 +6909,12 @@ class GameViewModel : ViewModel() {
             )
         }
         SoundSynthesizer.sfxTradeComplete()
+        updatePlayerMatchStats(
+            mapOf(
+                offer.proposerId to { prev -> prev.copy(tradesCompleted = prev.tradesCompleted + 1) },
+                partnerId to { prev -> prev.copy(tradesCompleted = prev.tradesCompleted + 1) }
+            )
+        )
         emitHaptic(TactilePulse.BRONZE_CONFIRM)
         val giveSummary = CatanRulesEngine.formatTradeBundle(finalGive, finalGiveComm)
         val wantSummary = CatanRulesEngine.formatTradeBundle(finalWant, finalWantComm)
@@ -6777,6 +7031,7 @@ class GameViewModel : ViewModel() {
             )
         }
         SoundSynthesizer.sfxTradeComplete()
+        updatePlayerMatchStat(pid) { prev -> prev.copy(tradesCompleted = prev.tradesCompleted + 1) }
         if (isLocal) {
             emitHaptic(TactilePulse.BRONZE_CONFIRM)
             giveRes?.let { spawnCardDelta(it, -totalGive) }
@@ -6880,6 +7135,12 @@ class GameViewModel : ViewModel() {
                 st.copy(players = newPlayers, activeModal = if (isLocal) null else st.activeModal, tradeFeedbackMsg = "")
             }
             SoundSynthesizer.sfxTradeComplete()
+            updatePlayerMatchStats(
+                mapOf(
+                    pid to { prev -> prev.copy(tradesCompleted = prev.tradesCompleted + 1) },
+                    partner.id to { prev -> prev.copy(tradesCompleted = prev.tradesCompleted + 1) }
+                )
+            )
             if (isLocal) {
                 emitHaptic(TactilePulse.BRONZE_CONFIRM)
                 activeGives.forEach { (r, qty) -> spawnCardDelta(r, -qty) }
@@ -6973,6 +7234,7 @@ class GameViewModel : ViewModel() {
             }
             st.copy(players = newPlayers, devPlayedThisTurn = true, activeModal = null)
         }
+        updatePlayerMatchStat(pid) { prev -> prev.copy(devCardsPlayed = prev.devCardsPlayed + 1) }
 
         when (card) {
             DevCardType.KNIGHT -> {
@@ -11258,6 +11520,7 @@ class GameViewModel : ViewModel() {
                 eventTickerGlyph = payload.log.firstOrNull()?.glyph,
                 recentRolls = payload.recentRolls,
                 rollCounts = payload.rollCounts,
+                playerMatchStats = payload.playerMatchStats,
                 ships = payload.ships,
                 pirateHex = payload.pirateHex,
                 shipMovedThisTurn = payload.shipMovedThisTurn,

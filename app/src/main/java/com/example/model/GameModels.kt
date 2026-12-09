@@ -914,7 +914,77 @@ sealed class ActiveModal {
     data class FishStealPicker(val targets: List<Int>) : ActiveModal()
     data object FishFreeRoadOrShipPicker : ActiveModal()
     data object FishProgressDeckPicker : ActiveModal()
+    data object CareerStats : ActiveModal()
 }
+
+// =========================================================================
+// MATCH TELEMETRY, BOARD INSPECTION & LOCAL CAREER STATS
+// =========================================================================
+data class PlayerMatchStats(
+    val resourcesHarvested: Int = 0,
+    val commoditiesHarvested: Int = 0,
+    val robberBlockedCards: Int = 0,
+    val cardsStolenByMe: Int = 0,
+    val cardsStolenFromMe: Int = 0,
+    val cardsDiscardedOnSeven: Int = 0,
+    val tradesCompleted: Int = 0,
+    val robberMoves: Int = 0,
+    val devCardsPlayed: Int = 0
+) {
+    val totalHarvested: Int get() = resourcesHarvested + commoditiesHarvested
+    val totalRobberLoss: Int get() = robberBlockedCards + cardsStolenFromMe + cardsDiscardedOnSeven
+}
+
+sealed class BoardInspectTarget {
+    data class Hex(val hexId: Int) : BoardInspectTarget()
+    data class Harbor(val edgeId: Int) : BoardInspectTarget()
+}
+
+data class MatchAwardHighlight(
+    val title: String,
+    val subtitle: String,
+    val winnerName: String,
+    val winnerId: Int?,
+    val metricText: String,
+    val glyph: AncientGlyph
+)
+
+data class MatchHistoryEntry(
+    val timestampMillis: Long,
+    val won: Boolean,
+    val winnerName: String,
+    val localVp: Int,
+    val vpTarget: Int,
+    val turns: Int,
+    val expansionName: String,
+    val playerCount: Int,
+    val difficultyName: String
+)
+
+data class CareerStats(
+    val matchesPlayed: Int = 0,
+    val matchesWon: Int = 0,
+    val currentWinStreak: Int = 0,
+    val bestWinStreak: Int = 0,
+    val totalVpEarned: Int = 0,
+    val highestVpInMatch: Int = 0,
+    val fastestWinTurns: Int? = null,
+    val totalTurnsPlayed: Int = 0,
+    val totalResourcesHarvested: Int = 0,
+    val totalTradesCompleted: Int = 0,
+    val totalRobberSteals: Int = 0,
+    val longestRoadAwards: Int = 0,
+    val largestArmyAwards: Int = 0,
+    val winsByExpansion: Map<String, Int> = emptyMap(),
+    val recentMatches: List<MatchHistoryEntry> = emptyList()
+) {
+    val winRatePercent: Int
+        get() = if (matchesPlayed <= 0) 0 else ((matchesWon * 100 + matchesPlayed / 2) / matchesPlayed)
+
+    val avgVp: Float
+        get() = if (matchesPlayed <= 0) 0f else totalVpEarned.toFloat() / matchesPlayed.toFloat()
+}
+
 
 
 
