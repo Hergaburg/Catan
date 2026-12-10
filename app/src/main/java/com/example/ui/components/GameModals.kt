@@ -29,6 +29,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -78,6 +80,7 @@ import com.example.ui.haptics.rememberAncientHaptics
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 import com.example.ui.theme.Amber200
 import com.example.ui.theme.Amber300
 import com.example.ui.theme.Amber400
@@ -3330,11 +3333,123 @@ private fun LogModalContent(state: AppUiState) {
 }
 
 @Composable
+fun GameVolumeSliderCard(
+    soundEnabled: Boolean,
+    soundVolume: Float,
+    onToggleMute: () -> Unit,
+    onVolumeChange: (Float) -> Unit,
+    onVolumeChangeFinished: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val effectiveVol = if (soundEnabled) soundVolume.coerceIn(0f, 1f) else 0f
+    val pct = (effectiveVol * 100f).roundToInt()
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(AncientShapes.Panel)
+            .background(ObsidianMatteDeep)
+            .border(1.dp, if (soundEnabled && pct > 0) BronzeHairline else BronzeHairlineDim, AncientShapes.Panel)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .testTag("game_volume_card"),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(AncientShapes.Button)
+                        .background(if (soundEnabled && pct > 0) ObsidianMatteSelected else ObsidianMatteRaised)
+                        .border(
+                            1.dp,
+                            if (soundEnabled && pct > 0) BronzeGoldTrim else BronzeHairlineDim,
+                            AncientShapes.Button
+                        )
+                        .clickable(onClick = onToggleMute)
+                        .testTag("volume_mute_toggle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AncientGlyphIcon(
+                        glyph = if (soundEnabled && pct > 0) AncientGlyph.SOUND_ON else AncientGlyph.SOUND_OFF,
+                        tint = if (soundEnabled && pct > 0) BronzeGoldTrim else Slate400,
+                        size = 16.dp,
+                        contentDescription = if (soundEnabled && pct > 0) "Mute game audio" else "Unmute game audio"
+                    )
+                }
+                Column {
+                    Text(
+                        text = "GAME VOLUME",
+                        color = Amber200,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 0.8.sp
+                    )
+                    Text(
+                        text = "Tabletop SFX & cues",
+                        color = Slate400,
+                        fontSize = 9.5.sp
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .clip(AncientShapes.Small)
+                    .background(ObsidianMatteRaised)
+                    .border(
+                        1.dp,
+                        if (soundEnabled && pct > 0) BronzeHairline else BronzeHairlineDim,
+                        AncientShapes.Small
+                    )
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = if (soundEnabled && pct > 0) "$pct%" else "Muted",
+                    color = if (soundEnabled && pct > 0) Amber300 else Rose400,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Black,
+                    modifier = Modifier.testTag("game_volume_percent_label")
+                )
+            }
+        }
+
+        Slider(
+            value = effectiveVol,
+            onValueChange = onVolumeChange,
+            onValueChangeFinished = onVolumeChangeFinished,
+            valueRange = 0f..1f,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("game_volume_slider"),
+            colors = SliderDefaults.colors(
+                thumbColor = BronzeGoldTrim,
+                activeTrackColor = Amber400,
+                inactiveTrackColor = ObsidianMatteRaised
+            )
+        )
+    }
+}
+
+@Composable
 private fun MenuModalContent(
     state: AppUiState,
     viewModel: GameViewModel
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        GameVolumeSliderCard(
+            soundEnabled = state.soundEnabled,
+            soundVolume = state.soundVolume,
+            onToggleMute = { viewModel.toggleSound() },
+            onVolumeChange = { viewModel.setSoundVolume(it, playPreviewTick = false) },
+            onVolumeChangeFinished = { viewModel.setSoundVolume(viewModel.state.value.soundVolume, playPreviewTick = true) }
+        )
         if (state.playMode == com.example.model.PlayMode.SOLO) {
             val muted = state.aiTradeOffersMuted
             Button(

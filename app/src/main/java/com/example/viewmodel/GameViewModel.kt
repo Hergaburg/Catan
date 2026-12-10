@@ -135,6 +135,7 @@ data class AppUiState(
     val seafarersScenario: SeafarersScenario = SeafarersScenario.NEW_SHORES,
     val randomizerConfig: BoardRandomizerConfig = BoardMode.BALANCED.toConfig(),
     val soundEnabled: Boolean = true,
+    val soundVolume: Float = 1.0f,
     val previewBoard: GameBoard = BoardGenerator.generateBoard(BoardMode.BALANCED.toConfig()),
     // Active game state
     val board: GameBoard = previewBoard,
@@ -844,6 +845,8 @@ class GameViewModel : ViewModel() {
         loadPersistedSoundPreference()
     }
 
+    private var lastNonZeroVolume: Float = 1.0f
+
     private fun loadPersistedSoundPreference() {
         val ctx = lanAppContext ?: return
         runCatching {
@@ -853,18 +856,25 @@ class GameViewModel : ViewModel() {
             } else {
                 !prefs.getBoolean("masterMuted", false)
             }
-            SoundSynthesizer.soundEnabled = enabled
-            _state.update { it.copy(soundEnabled = enabled) }
+            val savedVol = prefs.getFloat("soundVolume", 1.0f).coerceIn(0f, 1f)
+            if (savedVol > 0.001f) {
+                lastNonZeroVolume = savedVol
+            }
+            val effectiveEnabled = enabled && savedVol > 0.001f
+            SoundSynthesizer.masterVolume = savedVol
+            SoundSynthesizer.soundEnabled = effectiveEnabled
+            _state.update { it.copy(soundEnabled = effectiveEnabled, soundVolume = savedVol) }
         }
     }
 
-    private fun persistSoundPreference(enabled: Boolean) {
+    private fun persistSoundPreference(enabled: Boolean, volume: Float = _state.value.soundVolume) {
         val ctx = lanAppContext ?: return
         runCatching {
             ctx.getSharedPreferences("catan_audio_prefs", Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean("soundEnabled", enabled)
                 .putBoolean("masterMuted", !enabled)
+                .putFloat("soundVolume", volume.coerceIn(0f, 1f))
                 .apply()
         }
     }
@@ -943,6 +953,7 @@ class GameViewModel : ViewModel() {
      */
     fun onAppForegrounded() {
         val s = _state.value
+        SoundSynthesizer.masterVolume = s.soundVolume
         SoundSynthesizer.soundEnabled = s.soundEnabled
         when (s.playMode) {
             PlayMode.LAN_CLIENT -> {
@@ -1376,14 +1387,37 @@ class GameViewModel : ViewModel() {
     }
 
     fun toggleSound() {
-        val next = !_state.value.soundEnabled
+        val cur = _state.value
+        val next = !cur.soundEnabled
+        val nextVolume = if (next && cur.soundVolume <= 0.001f) {
+            lastNonZeroVolume.coerceIn(0.25f, 1.0f)
+        } else {
+            cur.soundVolume
+        }
+        SoundSynthesizer.masterVolume = nextVolume
         SoundSynthesizer.soundEnabled = next
-        _state.update { it.copy(soundEnabled = next) }
-        persistSoundPreference(next)
+        _state.update { it.copy(soundEnabled = next, soundVolume = nextVolume) }
+        persistSoundPreference(next, nextVolume)
         if (next) {
             SoundSynthesizer.sfxBronzeLatch()
         }
         emitHaptic(TactilePulse.STONE_TAP)
+    }
+
+    fun setSoundVolume(volume: Float, playPreviewTick: Boolean = false) {
+        val clamped = volume.coerceIn(0f, 1f)
+        if (clamped > 0.001f) {
+            lastNonZeroVolume = clamped
+        }
+        val enabled = clamped > 0.001f
+        SoundSynthesizer.masterVolume = clamped
+        SoundSynthesizer.soundEnabled = enabled
+        _state.update { it.copy(soundEnabled = enabled, soundVolume = clamped) }
+        persistSoundPreference(enabled, clamped)
+        if (playPreviewTick && enabled) {
+            SoundSynthesizer.sfxStoneButtonClick()
+            emitHaptic(TactilePulse.STONE_TAP)
+        }
     }
 
     fun openModal(modal: ActiveModal) {

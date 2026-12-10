@@ -51,6 +51,32 @@ class ThemeAndAudioExperienceUnitTest {
     }
 
     @Test
+    fun viewModel_volumeSliderScalesMasterGainAndSyncsMuteState() {
+        val vm = GameViewModel()
+        vm.setSoundVolume(0.6f)
+        assertEquals(0.6f, vm.state.value.soundVolume, 0.0001f)
+        assertEquals(0.6f, SoundSynthesizer.masterVolume, 0.0001f)
+        assertTrue(vm.state.value.soundEnabled)
+        assertTrue(SoundSynthesizer.effectiveMasterGain() in 0.40f..0.55f)
+
+        // Sliding to 0 mutes audio cleanly
+        vm.setSoundVolume(0f)
+        assertFalse(vm.state.value.soundEnabled)
+        assertFalse(SoundSynthesizer.soundEnabled)
+        assertEquals(0f, SoundSynthesizer.effectiveMasterGain(), 0.0001f)
+
+        // Tapping unmute restores previous non-zero volume (0.6f)
+        vm.toggleSound()
+        assertTrue(vm.state.value.soundEnabled)
+        assertEquals(0.6f, vm.state.value.soundVolume, 0.0001f)
+        assertEquals(0.6f, SoundSynthesizer.masterVolume, 0.0001f)
+
+        // Reset to full volume so subsequent tests start cleanly
+        vm.setSoundVolume(1.0f)
+        assertEquals(1.0f, SoundSynthesizer.effectiveMasterGain(), 0.0001f)
+    }
+
+    @Test
     fun gothicDarkenedSfxCues_stayBoundedAndClickFree() {
         val cues = listOf(
             "tradeComplete" to SoundSynthesizer.synthesizeBronzeCoins(coinCount = 3, rng = Random(821)),

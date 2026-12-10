@@ -8,6 +8,7 @@ import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.tanh
 import kotlin.random.Random
@@ -49,6 +50,9 @@ object SoundSynthesizer {
     private var _soundEnabled: Boolean = true
 
     @Volatile
+    private var _masterVolume: Float = 1.0f
+
+    @Volatile
     private var appBackgrounded: Boolean = false
 
     @Volatile
@@ -67,6 +71,19 @@ object SoundSynthesizer {
                 stopRequested.set(false)
             }
         }
+
+    var masterVolume: Float
+        get() = _masterVolume
+        set(value) {
+            _masterVolume = value.coerceIn(0f, 1f)
+        }
+
+    internal fun effectiveMasterGain(): Float {
+        if (!_soundEnabled) return 0f
+        val v = _masterVolume.coerceIn(0f, 1f)
+        if (v <= 0.001f) return 0f
+        return v.pow(1.5f).coerceIn(0f, 1f)
+    }
 
     fun onAppBackgrounded() {
         appBackgrounded = true
@@ -273,7 +290,7 @@ object SoundSynthesizer {
         cooldownMs: Long = 55L,
         hushed: Boolean = false
     ) {
-        if (!_soundEnabled || appBackgrounded || audioHardwareUnavailable || buffer.isEmpty()) return
+        if (!_soundEnabled || _masterVolume <= 0.001f || appBackgrounded || audioHardwareUnavailable || buffer.isEmpty()) return
         if (!shouldAllowTrigger(cueId, cooldownMs)) return
         stopRequested.set(false)
         ensureMixerStarted()
@@ -384,6 +401,7 @@ object SoundSynthesizer {
                 }
 
                 var currentPolyScale = 1.0f
+                var currentMasterGain = effectiveMasterGain()
                 var silentTailLeft = IDLE_HOLD_FRAMES
 
                 while (!Thread.currentThread().isInterrupted) {
@@ -405,7 +423,7 @@ object SoundSynthesizer {
                                     vIdx--
                                 }
                                 val fade = 1.0f - (i.toFloat() / MIX_FRAME_SAMPLES)
-                                mixFrame[i] = softLimitSample(sfxSum * currentPolyScale * fade)
+                                mixFrame[i] = softLimitSample(sfxSum * currentPolyScale * currentMasterGain * fade)
                             }
                             built.write(mixFrame, 0, MIX_FRAME_SAMPLES, AudioTrack.WRITE_BLOCKING)
                             for (d in 0 until STOP_FADE_DRAIN_FRAMES) {
@@ -439,9 +457,11 @@ object SoundSynthesizer {
                         activeVoices.size <= 4 -> 0.84f
                         else -> 0.72f
                     }
+                    val targetMasterGain = effectiveMasterGain()
 
                     for (i in 0 until MIX_FRAME_SAMPLES) {
                         currentPolyScale += (targetPolyScale - currentPolyScale) * 0.008f
+                        currentMasterGain += (targetMasterGain - currentMasterGain) * 0.01f
 
                         var sfxSum = 0f
                         var vIdx = activeVoices.size - 1
@@ -457,7 +477,7 @@ object SoundSynthesizer {
                             vIdx--
                         }
 
-                        mixFrame[i] = softLimitSample(sfxSum * currentPolyScale)
+                        mixFrame[i] = softLimitSample(sfxSum * currentPolyScale * currentMasterGain)
                     }
 
                     val written = built.write(mixFrame, 0, MIX_FRAME_SAMPLES, AudioTrack.WRITE_BLOCKING)

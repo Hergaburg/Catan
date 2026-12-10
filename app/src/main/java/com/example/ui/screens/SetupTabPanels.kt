@@ -42,6 +42,7 @@ import com.example.model.TimerKind
 import com.example.model.TokenColor
 import com.example.model.TurnTimerPreset
 import com.example.ui.components.AncientGlyphIcon
+import com.example.ui.components.GameVolumeSliderCard
 import com.example.ui.components.LanLobbySection
 import com.example.ui.components.PassAndPlaySeatRosterSection
 import com.example.ui.components.TokenColorSwatchGrid
@@ -736,6 +737,21 @@ internal fun RulesAndBoardSetupTabContent(
                     }
                 }
             }
+        }
+
+        // Game Audio Volume Control
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            SectionLabel("AUDIO")
+            GameVolumeSliderCard(
+                soundEnabled = state.soundEnabled,
+                soundVolume = state.soundVolume,
+                onToggleMute = { viewModel.toggleSound() },
+                onVolumeChange = { viewModel.setSoundVolume(it, playPreviewTick = false) },
+                onVolumeChangeFinished = { viewModel.setSoundVolume(viewModel.state.value.soundVolume, playPreviewTick = true) }
+            )
         }
     }
 }

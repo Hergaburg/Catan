@@ -1294,19 +1294,10 @@ private fun DynamicBoardOverlayLayer(
                     validVertices.forEach { vid ->
                         val v = board.vertices[vid]
                         val isPreviewed = vid == previewedVertexId
-                        val pipSum = v.hexes.sumOf { hid ->
-                            val h = board.hexes.getOrNull(hid)
-                            if (h != null && h.isVisibleLand) h.number?.let { PIPS[it] ?: 0 } ?: 0 else 0
-                        }
-                        val ringCol = when {
-                            isPreviewed -> Color(0xFFF3D082)
-                            pipSum >= 11 -> Color(0xFFE6BE67)
-                            pipSum >= 7 -> Color(0xFFD4A754)
-                            else -> Color(0xFFA8947C)
-                        }
-                        val outerR = if (isPreviewed) 19f * pulseScale else 14.5f * pulseScale
+                        val ringCol = if (isPreviewed) Color(0xFFF3D082) else Color(0xFFD4A754)
+                        val outerR = if (isPreviewed) 18.5f * pulseScale else 14.5f * pulseScale
                         drawCircle(
-                            color = ringCol.copy(alpha = if (isPreviewed) 0.42f else 0.24f * pulseAlpha),
+                            color = ringCol.copy(alpha = if (isPreviewed) 0.40f else 0.24f * pulseAlpha),
                             radius = outerR,
                             center = Offset(v.x, v.y)
                         )
@@ -1314,33 +1305,12 @@ private fun DynamicBoardOverlayLayer(
                             color = ringCol.copy(alpha = if (isPreviewed) 1f else pulseAlpha),
                             radius = outerR,
                             center = Offset(v.x, v.y),
-                            style = Stroke(width = if (isPreviewed) 3.4f else 2.4f)
+                            style = Stroke(width = if (isPreviewed) 3.4f else 2.5f)
                         )
-                        // Smoked walnut core medallion holding the live pip-sum score
-                        val coreR = if (isPreviewed) 11.5f else 9.5f
                         drawCircle(
-                            color = if (isPreviewed) Color(0xFF2B1F14) else Color(0xFF16110E),
-                            radius = coreR,
+                            color = if (isPreviewed) Color(0xFFFFE7AD) else ringCol.copy(alpha = 0.88f),
+                            radius = if (isPreviewed) 5.2f else 3.8f,
                             center = Offset(v.x, v.y)
-                        )
-                        drawCircle(
-                            color = ringCol.copy(alpha = 0.9f),
-                            radius = coreR,
-                            center = Offset(v.x, v.y),
-                            style = Stroke(width = 1.3f)
-                        )
-                        labelPaint.textSize = if (isPreviewed) 11.2f else 9.6f
-                        labelPaint.color = when {
-                            isPreviewed -> android.graphics.Color.rgb(252, 232, 178)
-                            pipSum >= 11 -> android.graphics.Color.rgb(244, 210, 128)
-                            pipSum >= 7 -> android.graphics.Color.rgb(235, 224, 208)
-                            else -> android.graphics.Color.rgb(186, 172, 156)
-                        }
-                        drawContext.canvas.nativeCanvas.drawText(
-                            pipSum.toString(),
-                            v.x,
-                            v.y + (if (isPreviewed) 4.0f else 3.4f),
-                            labelPaint
                         )
                     }
                 }
